@@ -278,6 +278,10 @@ class HomeComposition extends StatelessWidget {
                       management: controller.policy.clientEdition
                           ? null
                           : homeDiary,
+                      managementSignal: ManagementSignal.fromOverview(
+                        controller.project22?.overview,
+                        DateTime.now(),
+                      ),
                       child: LayoutBuilder(
                         builder: (context, content) {
                           final compact = content.maxHeight < 240;

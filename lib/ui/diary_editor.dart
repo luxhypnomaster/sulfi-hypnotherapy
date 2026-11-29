@@ -768,6 +768,7 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     if (!widget.diary.authorWorkspace) {
       return const Scaffold(
         body: Center(child: Text('Авторский режим недоступен')),
@@ -908,52 +909,54 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
                     footer: const SizedBox.shrink(),
                   ),
                 ),
-                addBlockActions(),
-                Text(
-                  '$saved · ${pages == null ? 'Расчёт страниц…' : 'Страниц: $pages'}',
-                  style: const TextStyle(fontSize: 11, color: antiqueGold),
-                ),
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  spacing: 4,
-                  children: [
-                    TextButton(
-                      onPressed: busy ? null : preview,
-                      child: const Text('Предпросмотр'),
-                    ),
-                    if (SessionScope.maybeOf(context) != null)
+                if (!keyboardVisible) addBlockActions(),
+                if (!keyboardVisible)
+                  Text(
+                    '$saved · ${pages == null ? 'Расчёт страниц…' : 'Страниц: $pages'}',
+                    style: const TextStyle(fontSize: 11, color: antiqueGold),
+                  ),
+                if (!keyboardVisible)
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 4,
+                    children: [
                       TextButton(
-                        key: const Key('diary-preview-home'),
-                        onPressed: busy ? null : previewHomeBanner,
-                        child: const Text('В баннере главной'),
+                        onPressed: busy ? null : preview,
+                        child: const Text('Предпросмотр'),
                       ),
-                    TextButton(
-                      onPressed: busy ? null : save,
-                      child: const Text('Сохранить черновик'),
-                    ),
-                    if (widget.diary.api != null &&
-                        (widget.diary.policy?.clientEdition != true))
-                      TextButton(
-                        onPressed: busy ? null : () => cloud(),
-                        child: const Text('Сохранить на Диск'),
-                      ),
-                    if (widget.diary.policy?.clientEdition != true)
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: neonLime,
-                          foregroundColor: ink,
+                      if (SessionScope.maybeOf(context) != null)
+                        TextButton(
+                          key: const Key('diary-preview-home'),
+                          onPressed: busy ? null : previewHomeBanner,
+                          child: const Text('В баннере главной'),
                         ),
-                        onPressed: busy ? null : () => cloud(publish: true),
-                        child: const Text('К публикации'),
-                      ),
-                    if (entry.status == DiaryStatus.published &&
-                        (widget.diary.policy?.clientEdition != true))
                       TextButton(
-                        onPressed: busy ? null : () => cloud(publish: false),
-                        child: const Text('Снять публикацию'),
+                        onPressed: busy ? null : save,
+                        child: const Text('Сохранить черновик'),
                       ),
-                  ],
-                ),
+                      if (widget.diary.api != null &&
+                          (widget.diary.policy?.clientEdition != true))
+                        TextButton(
+                          onPressed: busy ? null : () => cloud(),
+                          child: const Text('Сохранить на Диск'),
+                        ),
+                      if (widget.diary.policy?.clientEdition != true)
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: neonLime,
+                            foregroundColor: ink,
+                          ),
+                          onPressed: busy ? null : () => cloud(publish: true),
+                          child: const Text('К публикации'),
+                        ),
+                      if (entry.status == DiaryStatus.published &&
+                          (widget.diary.policy?.clientEdition != true))
+                        TextButton(
+                          onPressed: busy ? null : () => cloud(publish: false),
+                          child: const Text('Снять публикацию'),
+                        ),
+                    ],
+                  ),
               ],
             ),
           ),

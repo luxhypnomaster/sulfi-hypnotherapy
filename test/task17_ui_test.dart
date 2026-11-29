@@ -5,6 +5,7 @@ import 'package:sulfi_hypnotherapy/data/diary_repository.dart';
 import 'package:sulfi_hypnotherapy/services/diary_api.dart';
 import 'package:sulfi_hypnotherapy/services/diary_controller.dart';
 import 'package:sulfi_hypnotherapy/ui/diary_editor.dart';
+import 'package:sulfi_hypnotherapy/ui/diary_home.dart';
 import 'package:sulfi_hypnotherapy/ui/diary_screen.dart' show DiaryScreen;
 import 'package:sulfi_hypnotherapy/services/alchemist_catalog.dart';
 import 'package:sulfi_hypnotherapy/services/alchemist_work_queue.dart';
@@ -41,6 +42,88 @@ class EnqueueFailure17 extends DiaryApi {
 }
 
 void main() {
+  testWidgets('27 diary keyboard hides footer and keeps text and focus', (
+    t,
+  ) async {
+    final f = (await t.runAsync(Fixture15.open))!;
+    final diary = DiaryController(
+      DiaryRepository(f.db),
+      authorRepository: DiaryAuthorRepository(f.db),
+      policy: f.c.policy,
+    );
+    final entry = DiaryEntry(
+      id: 'ime27',
+      title: 'Черновик',
+      message: '',
+      blocks: const [],
+      createdAt: DateTime.utc(2026, 11, 29),
+      updatedAt: DateTime.utc(2026, 11, 29),
+    );
+    try {
+      await show15(t, f, DiaryEditor(diary: diary, entry: entry));
+      final title = find.byKey(const Key('diary-title'));
+      await t.enterText(title, 'Изменённый черновик');
+      expect(find.text('Сохранить черновик'), findsOneWidget);
+      t.view.viewInsets = const FakeViewPadding(bottom: 220);
+      await t.pump();
+      expect(find.text('Сохранить черновик'), findsNothing);
+      final field = t.widget<EditableText>(
+        find.descendant(of: title, matching: find.byType(EditableText)),
+      );
+      expect(field.focusNode.hasFocus, true);
+      expect(field.controller.text, 'Изменённый черновик');
+      expect(t.takeException(), isNull);
+      t.view.resetViewInsets();
+      await t.pump();
+      expect(find.text('Сохранить черновик'), findsOneWidget);
+    } finally {
+      t.view.resetViewInsets();
+      await t.pumpWidget(const SizedBox.shrink());
+      await io15(t);
+      diary.dispose();
+      await t.runAsync(f.close);
+    }
+  });
+  testWidgets(
+    '27 MASTER diary tab opens author list with a visible publication',
+    (t) async {
+      final f = (await t.runAsync(Fixture15.open))!;
+      final diary = DiaryController(
+        DiaryRepository(f.db),
+        authorRepository: DiaryAuthorRepository(f.db),
+        policy: f.c.policy,
+      );
+      diary.published = [
+        DiaryEntry(
+          id: 'published27',
+          message: 'Публикация',
+          createdAt: DateTime.utc(2026, 11, 29),
+          updatedAt: DateTime.utc(2026, 11, 29),
+          status: DiaryStatus.published,
+        ),
+      ];
+      try {
+        await show15(
+          t,
+          f,
+          Scaffold(
+            body: DiaryHomeBoard(diary: diary, child: const SizedBox()),
+          ),
+        );
+        expect(diary.authorWorkspace, isTrue);
+        expect(diary.currentEntry?.id, 'published27');
+        await t.tap(find.byKey(const Key('home-diary')));
+        await io15(t);
+        expect(find.byType(DiaryScreen), findsOneWidget);
+        expect(find.byType(DiaryReader), findsNothing);
+      } finally {
+        await t.pumpWidget(const SizedBox.shrink());
+        await io15(t);
+        diary.dispose();
+        await t.runAsync(f.close);
+      }
+    },
+  );
   test('17 new category resolves existing case/whitespace while legacy IDs stay unchanged', () {
     final ids = ['Индукция', 'индукция', 'Старая  категория'];
     expect(newCatalogCategory('  ИНДУКЦИЯ ', ids), 'Индукция');
