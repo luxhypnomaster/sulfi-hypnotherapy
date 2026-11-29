@@ -1,0 +1,8 @@
+00:00 +0: loading /dev/shm/task27/repo/test/task27_ratings_high_water_test.dart
+00:00 +0: /dev/shm/task27/repo/test/task27_ratings_high_water_test.dart: 27 concurrent ratings cannot lower durable revision or accept reused revision with other hashes
+00:00 +1: /dev/shm/task27/repo/test/task27_ratings_high_water_test.dart: late denial from an expired identity generation cannot invalidate the current session
+00:00 +2: loading /dev/shm/task27/repo/test/task22_runtime_test.dart
+00:03 +2: /dev/shm/task27/repo/test/task22_runtime_test.dart: 22 six real runtime intents one overview; equal revision zero extra snapshot; owner isolation/cold cache
+00:03 +3: /dev/shm/task27/repo/test/task22_runtime_test.dart: 22 local-only review opt-in queue/receipt/lost response/revoke preserves real media and tables
+00:04 +4: /dev/shm/task27/repo/test/task22_runtime_test.dart: 22 corrupt/offline overlay keeps lastGood; explicit403 hides privileged cache without deletion
+00:04 +5: All tests passed!

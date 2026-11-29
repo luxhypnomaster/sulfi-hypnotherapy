@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sulfi_hypnotherapy/models/ratings22.dart';
+import 'package:sulfi_hypnotherapy/services/alchemist_errors.dart';
 import 'package:sulfi_hypnotherapy/services/metadata_gateway.dart';
 import 'package:sulfi_hypnotherapy/services/project22_runtime.dart';
 
@@ -13,6 +14,8 @@ class _Rpc implements MetadataRpc {
   final String marker;
   final snapshotStarted = Completer<void>();
   Completer<void>? pause;
+  final headStarted = Completer<void>();
+  Completer<void>? headPause;
   Map<String, dynamic> get snapshot => {
     'schemaVersion': 22,
     'scope': 'ratings:public',
@@ -41,6 +44,12 @@ class _Rpc implements MetadataRpc {
               .millisecondsSinceEpoch,
         };
       case 'ratings.head':
+        final pending = headPause;
+        if (pending != null) {
+          headPause = null;
+          headStarted.complete();
+          await pending.future;
+        }
         final head = Map<String, dynamic>.of(snapshot)..remove('items');
         return {
           'head': {...head, 'ratingsSnapshotHash': digest22(snapshot)},
@@ -103,6 +112,41 @@ void main() {
       for (final p in runtimes) {
         p.dispose();
       }
+      await f.close();
+    }
+  });
+
+  test('late denial from an expired identity generation cannot invalidate the current session', () async {
+    final f = await Fixture15.open();
+    var generation = 1;
+    final rpc = _Rpc(1, 'current');
+    final p = Project22Runtime(
+      db: f.db,
+      rpc: rpc,
+      owner: () => 'owner-fixture',
+      epoch: () => generation,
+      scope: 'client:public',
+    );
+    try {
+      final blocker = Completer<void>();
+      rpc.headPause = blocker;
+      final old = p.execute({
+        'ownerBinding': 'owner-fixture',
+        'download': {'scope': 'client:public'},
+      }, () => false);
+      final denied = expectLater(old, throwsA(isA<AlchemistFailure>()));
+      await rpc.headStarted.future;
+      generation++;
+      p.identityChanged();
+      expect(await p.negotiate(), isTrue);
+      final currentStatus = p.status;
+      blocker.completeError(AlchemistFailure.server(403, 'SESSION_REVOKED'));
+      await denied;
+      expect(p.ready, isTrue);
+      expect(p.accessDenied, isFalse);
+      expect(p.status, currentStatus);
+    } finally {
+      p.dispose();
       await f.close();
     }
   });
