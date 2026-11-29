@@ -4,16 +4,31 @@ import {digest,validateSnapshot} from '../core/contracts.mjs';
 import {fail,checkSession} from '../core/security.mjs';
 const number=v=>Number(v);
 export class PostgresRepository {
- constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{}}={}) {Object.assign(this,{pool,clock,inject});}
- async migrate(){await this.pool.query(await readFile(new URL('../sql/001_staging.sql',import.meta.url),'utf8'));}
- async transaction(fn) {
+ constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{},googleAudience=null,ownerSubjects=[],syntheticOwner=null}={}) {
+  Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner});
+  this.ownerSubjects = new Set(ownerSubjects);
+ }
+ async migrate() {
+  const files = ['001_staging.sql','003_installation_authority.sql'];
+  const sql = await Promise.all(files.map(file => readFile(new URL('../sql/' + file,import.meta.url),'utf8')));
+  await this.transaction(async client => {
+   await client.query('SELECT pg_advisory_xact_lock(2726001)');
+   for (const migration of sql) await client.query(migration);
+  }, {applyFailureInjection: false});
+ }
+ async transaction(fn, {applyFailureInjection = true} = {}) {
   const c=await this.pool.connect();
-  try {await c.query('BEGIN ISOLATION LEVEL SERIALIZABLE');const r=await fn(c);await this.inject('beforeCommit');await c.query('COMMIT');await this.inject('afterCommit');return r;}
+  try {await c.query('BEGIN ISOLATION LEVEL SERIALIZABLE');const r=await fn(c);if(applyFailureInjection)await this.inject('beforeCommit');await c.query('COMMIT');if(applyFailureInjection)await this.inject('afterCommit');return r;}
   catch(e){try{await c.query('ROLLBACK');}catch{}throw e;}finally{c.release();}
  }
  async event(c,key,version,payload){await c.query('INSERT INTO p22_stage26.outbox(key,version,payload) VALUES($1,$2,$3) ON CONFLICT(key,version) DO NOTHING',[key,version,payload]);}
  async restore(verified,iid,requestId,{allowNew=false}={}) {
-  if(verified.kind!=='identity'||verified.iss!=='urn:alchemist:synthetic-idp'||verified.aud!=='staging26-bootstrap'||verified.exp<=this.clock()||!/^[A-Za-z0-9_-]{1,128}$/.test(iid)||!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))fail('AUTH_REQUIRED',401);
+  const expectedIssuer = this.googleAudience ? 'https://accounts.google.com' : 'urn:alchemist:synthetic-idp';
+  const expectedKind = this.googleAudience ? 'google-identity' : 'identity';
+  if(verified?.kind!==expectedKind||verified.iss!==expectedIssuer||verified.aud!==(this.googleAudience ?? 'staging26-bootstrap')||
+     !Number.isSafeInteger(verified.exp)||verified.exp<=this.clock()||typeof verified.sub!=='string'||!verified.sub||
+     typeof iid!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(iid)||
+     typeof requestId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))fail('AUTH_REQUIRED',401);
   return this.transaction(async c=>{
    let u=(await c.query('SELECT uid FROM p22_stage26.identities WHERE issuer=$1 AND subject=$2',[verified.iss,verified.sub])).rows[0];
    if(!u) {
@@ -24,21 +39,72 @@ export class PostgresRepository {
    }
    await c.query('INSERT INTO p22_stage26.installations VALUES($1,$2) ON CONFLICT DO NOTHING',[iid,u.uid]);
    if((await c.query('SELECT uid FROM p22_stage26.installations WHERE iid=$1',[iid])).rows[0].uid!==u.uid)fail('INSTALLATION_OWNER_MISMATCH',403);
+   const installation = (await c.query(
+    'SELECT blocked,generation FROM p22_stage26.installation_security WHERE iid=$1',[iid])).rows[0];
+   if (installation?.blocked) fail('INSTALLATION_BLOCKED',403);
+   const generation = installation?.generation ?? 0;
    const role=(await c.query('SELECT role_version FROM p22_stage26.authority WHERE uid=$1',[u.uid])).rows[0];
-   await c.query('INSERT INTO p22_stage26.sessions(sid,uid,iid,request_id,expires_at,role_version,scopes) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(uid,iid,request_id) DO NOTHING',[randomUUID(),u.uid,iid,requestId,this.clock()+300,role.role_version,JSON.stringify(['client:public'])]);
+   await c.query('INSERT INTO p22_stage26.sessions(sid,uid,iid,request_id,expires_at,role_version,scopes,installation_generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(uid,iid,request_id) DO NOTHING',[randomUUID(),u.uid,iid,requestId,Math.min(this.clock()+300,verified.exp),role.role_version,JSON.stringify(['client:public']),generation]);
    const r=(await c.query('SELECT sid FROM p22_stage26.sessions WHERE uid=$1 AND iid=$2 AND request_id=$3',[u.uid,iid,requestId])).rows[0];
    const session=await this.session(r.sid,c);if(session.revoked||session.expiresAt<=this.clock())fail('NEW_REQUEST_REQUIRED',409);
    await this.event(c,'session:'+session.sid,session.version,session);return session;
   });
  }
  async session(sid,c=this.pool) {
-  const r=(await c.query('SELECT s.*,a.role_version AS current_role_version,a.role,a.can_manage_subordinate_roles FROM p22_stage26.sessions s JOIN p22_stage26.authority a USING(uid) WHERE sid=$1',[sid])).rows[0];
-  return r?{sid:r.sid,uid:r.uid,iid:r.iid,expiresAt:number(r.expires_at),roleVersion:number(r.current_role_version),revoked:r.revoked||number(r.role_version)!==number(r.current_role_version),scopes:r.scopes,version:number(r.version),role:r.role,canManageSubordinateRoles:r.can_manage_subordinate_roles}:null;
+  const r=(await c.query(`SELECT s.*,a.role_version AS current_role_version,a.role,
+    a.can_manage_subordinate_roles, identity.issuer, identity.subject,
+    (COALESCE(i.blocked,false) OR COALESCE(i.generation,0) <> s.installation_generation) AS installation_denied
+    FROM p22_stage26.sessions s JOIN p22_stage26.authority a USING(uid)
+    JOIN p22_stage26.identities identity USING(uid)
+    LEFT JOIN p22_stage26.installation_security i USING(iid) WHERE sid=$1`,[sid])).rows[0];
+  if (!r) return null;
+  const validIssuer = r.issuer === (this.googleAudience ? 'https://accounts.google.com' : 'urn:alchemist:synthetic-idp');
+  const role = this.googleAudience
+   ? this.ownerSubjects.has(r.subject) ? 'OWNER' : r.role === 'OWNER' ? 'CLIENT' : r.role
+   : this.syntheticOwner
+    ? r.subject === this.syntheticOwner ? 'OWNER' : 'CLIENT'
+    : r.role;
+  return {sid:r.sid,uid:r.uid,iid:r.iid,expiresAt:number(r.expires_at),roleVersion:number(r.current_role_version),revoked:!validIssuer||r.revoked||r.installation_denied||number(r.role_version)!==number(r.current_role_version),scopes:r.scopes,version:number(r.version),role,canManageSubordinateRoles:role==='ADMIN'&&r.can_manage_subordinate_roles};
  }
  async revoke(sid) {return this.transaction(async c=>{
   const r=(await c.query('UPDATE p22_stage26.sessions SET revoked=true,version=version+1 WHERE sid=$1 AND NOT revoked RETURNING version',[sid])).rows[0];
   if(r)await this.event(c,'session:'+sid,number(r.version),await this.session(sid,c));
  });}
+ async readPublicCatalog(claims, {scope, snapshotId} = {}) {
+  if (scope !== 'client:public') fail('SCOPE_DENIED',403);
+  if (snapshotId !== undefined && (typeof snapshotId !== 'string' ||
+      !/^sha256-[a-f0-9]{64}$/.test(snapshotId))) {
+   fail('INVALID_SNAPSHOT_ID',422);
+  }
+  return this.transaction(async client => {
+   checkSession(await this.session(claims.sid,client),claims,this.clock());
+   const current = await client.query(
+    'SELECT version,payload FROM p22_stage26.heads WHERE scope=$1',[scope]);
+   const row = current.rows[0];
+   if (!row) fail('HEAD_UNAVAILABLE',404);
+   const head = row.payload;
+   if (head.scope !== scope || head.catalogRevision !== number(row.version) ||
+       !Number.isSafeInteger(head.catalogRevision) || head.catalogRevision < 1 ||
+       !/^[a-f0-9]{64}$/.test(head.snapshotHash ?? '') ||
+       head.snapshotId !== 'sha256-' + head.snapshotHash) {
+    fail('HEAD_INTEGRITY_FAILURE');
+   }
+   if (snapshotId === undefined) return head;
+   // A stale HEAD must be refreshed. Historical IDs are not a data access grant.
+   if (snapshotId !== head.snapshotId) fail('HEAD_CHANGED',409);
+   const selected = await client.query(
+    'SELECT sha,payload FROM p22_stage26.snapshots WHERE id=$1 AND scope=$2',
+    [snapshotId,scope]);
+   const snapshot = selected.rows[0];
+   if (!snapshot || snapshot.sha !== head.snapshotHash ||
+       digest(snapshot.payload) !== head.snapshotHash ||
+       snapshot.payload.scope !== scope ||
+       snapshot.payload.catalogRevision !== head.catalogRevision) {
+    fail('SNAPSHOT_INTEGRITY_FAILURE');
+   }
+   return snapshot.payload;
+  });
+ }
  async publish(claims,{requestId,snapshot,expectedRevision,ratingsRevision=null,ratingsSnapshotHash=null}) {
   validateSnapshot(snapshot);
   const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title']);
@@ -70,6 +136,25 @@ export class PostgresRepository {
   });
  }
  async pending(limit){return (await this.pool.query("SELECT id,key,version FROM p22_stage26.outbox WHERE state='PENDING' ORDER BY id LIMIT $1",[limit])).rows;}
+ async pendingPublicHead() {
+  const pending = await this.pool.query(
+   `SELECT h.version,h.payload FROM p22_stage26.heads h
+     WHERE h.scope = $1 AND EXISTS (
+      SELECT 1 FROM p22_stage26.outbox o
+      WHERE o.key = $2 AND o.state = 'PENDING' AND o.version <= h.version)`,
+   ['client:public','head:client:public']);
+  const row = pending.rows[0];
+  return row ? {version: number(row.version), head: row.payload} : null;
+ }
+ async acknowledgePublicHead(version) {
+  if (!Number.isSafeInteger(version) || version < 1) fail('INVALID_REVISION',422);
+  // An old delivery cannot acknowledge a newer committed dirty intent.
+  const result = await this.pool.query(
+   `UPDATE p22_stage26.outbox SET state = 'DELIVERED'
+     WHERE key = $1 AND version <= $2 AND state = 'PENDING'`,
+   ['head:client:public',version]);
+  return result.rowCount ?? result.affectedRows;
+ }
  async attempt(id){await this.pool.query('UPDATE p22_stage26.outbox SET attempts=attempts+1 WHERE id=$1',[id]);}
  async ack(id){await this.pool.query("UPDATE p22_stage26.outbox SET state='DELIVERED' WHERE id=$1",[id]);}
  async latestProjection(key) {

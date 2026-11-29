@@ -1,37 +1,102 @@
 import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
 import {sign,verify,secret,fail} from './core/security.mjs';
-export function handler({repository,identityKey,sessionKey,enabled=false,clock=()=>Math.floor(Date.now()/1000)}={}) {
+import {migrationOperation} from './core/staging_migration.mjs';
+export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,enabled=false,clock=()=>Math.floor(Date.now()/1000)}={}) {
  return async function(req,res) {
   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
   try {
    if(req.url==='/healthz'){if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});return reply(200,{status:'ok',environment:'staging'});}
-   if(!['/_staging/session/restore','/_staging/catalog/publish'].includes(req.url))return reply(404,{error:'NOT_FOUND'});
+   if(!['/_staging/session/restore','/_staging/session/google','/_staging/catalog/publish',
+    '/_staging/catalog/sql-head','/_staging/catalog/snapshot','/_staging/ops/migrate'].includes(req.url))return reply(404,{error:'NOT_FOUND'});
    if(req.method!=='POST')return reply(405,{error:'METHOD_NOT_ALLOWED'});
    if(!enabled||!repository)fail('STAGING_SYNTHETIC_DISABLED');
    const bearer=req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_.-]+)$/)?.[1];
+   if (req.url === '/_staging/ops/migrate') {
+    if (!applyMigration) fail('MIGRATION_WINDOW_CLOSED',403);
+    if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] ?? 0) !== 0) {
+     fail('INVALID_MIGRATION_REQUEST',422);
+    }
+    return reply(200,await applyMigration(bearer));
+   }
    // Validate before reading request body, invoking SQL, or trusting forwarded headers.
-   const isRestore=req.url.endsWith('/restore');
-   const claims=verify(bearer,isRestore?identityKey:sessionKey,{issuer:isRestore?'urn:alchemist:synthetic-idp':'urn:alchemist:staging26',audience:isRestore?'staging26-bootstrap':'protocol22-staging',kind:isRestore?'identity':'session',clock});
-   let body='';for await(const b of req){body+=b.toString();if(Buffer.byteLength(body)>32768)fail('BODY_TOO_LARGE',413);}
-   let q;try {q=JSON.parse(body);}catch {fail('INVALID_JSON',422);}
-   if(isRestore){const s=await repository.restore(claims,q.installationId,q.requestId,{allowNew:true});return reply(200,{token:sign({iss:'urn:alchemist:staging26',aud:'protocol22-staging',kind:'session',sub:s.uid,sid:s.sid,iid:s.iid,rv:s.roleVersion,scopes:s.scopes,iat:clock(),exp:s.expiresAt},sessionKey)});}
+   const googleRestore = req.url==='/_staging/session/google';
+   const syntheticRestore = req.url==='/_staging/session/restore';
+   const googleMode = typeof verifyGoogleIdentity === 'function';
+   const sessionIssuer = googleMode ? 'urn:alchemist:staging27' : 'urn:alchemist:staging26';
+   if (googleRestore && !googleMode || syntheticRestore && googleMode) fail('IDENTITY_MODE_DENIED',403);
+   const claims = googleRestore
+    ? await verifyGoogleIdentity(bearer)
+    : verify(bearer,syntheticRestore?identityKey:sessionKey,{
+      issuer:syntheticRestore?'urn:alchemist:synthetic-idp':sessionIssuer,
+      audience:syntheticRestore?'staging26-bootstrap':'protocol22-staging',
+      kind:syntheticRestore?'identity':'session',clock});
+   const chunks = [];
+   let length = 0;
+   for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 32768) fail('BODY_TOO_LARGE',413);
+    chunks.push(chunk);
+   }
+   let q;try {q=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch {fail('INVALID_JSON',422);}
+   if(!q||typeof q!=='object'||Array.isArray(q))fail('INVALID_JSON_OBJECT',422);
+   if(googleRestore || syntheticRestore){
+    const s=await repository.restore(claims,q.installationId,q.requestId,{allowNew:true});
+    const exp = Math.min(s.expiresAt, claims.exp);
+    if (exp <= clock()) fail('AUTH_REQUIRED',401);
+    const token = sign({iss:sessionIssuer,aud:'protocol22-staging',kind:'session',sub:s.uid,sid:s.sid,iid:s.iid,rv:s.roleVersion,scopes:s.scopes,iat:clock(),exp},sessionKey);
+    return reply(200, googleRestore ? {token, uid:s.uid, role:s.role, expiresAt:exp * 1000} : {token});
+   }
+   if(req.url==='/_staging/catalog/sql-head'){
+    if(Object.keys(q).some(key=>key!=='scope'))fail('INVALID_HEAD_REQUEST',422);
+    const head=await repository.readPublicCatalog(claims,{scope:q.scope});
+    return reply(200,{source:'authoritative-sql',head});
+   }
+   if(req.url==='/_staging/catalog/snapshot'){
+    if(typeof q.snapshotId!=='string'||Object.keys(q).some(key=>!['scope','snapshotId'].includes(key)))fail('INVALID_SNAPSHOT_REQUEST',422);
+    const snapshot=await repository.readPublicCatalog(claims,{scope:q.scope,snapshotId:q.snapshotId});
+    return reply(200,{snapshot});
+   }
    return reply(200,await repository.publish(claims,q));
-  }catch(e){const status=e.status||503;return reply(status,{error:e.code||'STAGING_UNAVAILABLE'});}
+  }catch(e){
+   const status = Number.isInteger(e.status) && e.status >= 400 && e.status <= 599 ? e.status : 503;
+   return reply(status,{error:/^[A-Z][A-Z_]{2,70}$/.test(e.code??'') ? e.code : 'STAGING_UNAVAILABLE'});
+  }
  };
 }
 export async function start(env=process.env) {
- let repository,identityKey,sessionKey;
- const enabled=env.P22_STAGING_SYNTHETIC==='enabled';
+ let repository,identityKey,sessionKey,verifyGoogleIdentity;
+ const synthetic=env.P22_STAGING_SYNTHETIC==='enabled';
+ const google=env.P22_STAGING_GOOGLE==='enabled';
+ if (synthetic && google) fail('IDENTITY_MODE_CONFLICT');
+ const enabled=synthetic || google;
  if(enabled){
   if(env.P22_ENVIRONMENT!=='staging'||!env.P22_STAGE26_DATABASE_URL)fail('STAGING_CONFIG_REQUIRED');
-  identityKey=secret(env.P22_SYNTHETIC_IDENTITY_KEY);sessionKey=secret(env.P22_SYNTHETIC_SESSION_KEY);
-  if(identityKey.equals(sessionKey))fail('DISTINCT_KEYS_REQUIRED');
+  let ownerSubjects;
+  if (google) {
+   const {createGoogleIdentityVerifier,parseOwnerSubjects} = await import('./adapters/google_identity.mjs');
+   ownerSubjects = parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS);
+   verifyGoogleIdentity = createGoogleIdentityVerifier({audience:env.P22_GOOGLE_WEB_AUDIENCE});
+   sessionKey = secret(env.P22_GOOGLE_SESSION_KEY);
+  } else {
+   identityKey=secret(env.P22_SYNTHETIC_IDENTITY_KEY);sessionKey=secret(env.P22_SYNTHETIC_SESSION_KEY);
+   if(identityKey.equals(sessionKey))fail('DISTINCT_KEYS_REQUIRED');
+   if(env.P22_SYNTHETIC_OWNER_SUBJECT!==undefined &&
+      !/^synthetic-[a-z0-9-]{8,64}$/.test(env.P22_SYNTHETIC_OWNER_SUBJECT))fail('SYNTHETIC_OWNER_INVALID');
+  }
   const {Pool}=await import('pg');const {PostgresRepository}=await import('./adapters/postgres.mjs');
-  repository=new PostgresRepository(new Pool({connectionString:env.P22_STAGE26_DATABASE_URL,max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:1000}));
+  repository=new PostgresRepository(new Pool({connectionString:env.P22_STAGE26_DATABASE_URL,max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:1000}),{
+   googleAudience:google ? env.P22_GOOGLE_WEB_AUDIENCE : null, ownerSubjects,
+   syntheticOwner:synthetic ? env.P22_SYNTHETIC_OWNER_SUBJECT : null});
   // Migrations are explicit, never run on startup or against a generic DATABASE_URL.
  }
- const server=createServer(handler({repository,identityKey,sessionKey,enabled}));
+ const applyMigration = synthetic && env.P22_MIGRATION_MODE === 'window'
+  ? migrationOperation({
+    repository, sha256:env.P22_MIGRATION_SHA256, until:Number(env.P22_MIGRATION_UNTIL),
+    clock:() => Math.floor(Date.now()/1000),
+  })
+  : null;
+ const server=createServer(handler({repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,enabled}));
  const port=Number(env.PORT||3000);if(!Number.isSafeInteger(port)||port<1||port>65535)fail('INVALID_PORT');
  server.listen(port,'0.0.0.0');return server;
 }
