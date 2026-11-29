@@ -228,5 +228,185 @@
       },
       "windowSeconds": 0
     }
+  },
+  {
+    "at": "2026-11-29T21:40:42.883840+00:00",
+    "op": "export",
+    "result": {
+      "exported": true
+    }
+  },
+  {
+    "at": "2026-11-29T21:42:47.950072+00:00",
+    "op": "env-readback",
+    "result": {
+      "exitCode": 0,
+      "fields": [
+        "envVars",
+        "total",
+        "serviceId",
+        "environmentId"
+      ],
+      "runtimeFlags": {
+        "P22_ENVIRONMENT": "staging",
+        "P22_MIGRATION_MODE": "off",
+        "P22_MIGRATION_UNTIL": "present",
+        "P22_STAGING_GOOGLE": "disabled",
+        "P22_STAGING_SYNTHETIC": "disabled"
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T21:42:50.137176+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:42:49.113420+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:44:29.055281+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:44:27.072418+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:45:17.315195+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:45:16.158927+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:46:06.956578+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:46:05.854392+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:46:43.855004+00:00",
+    "op": "probe",
+    "result": {
+      "step": "verify-closed",
+      "httpStatus": 403,
+      "code": "STAGING_WINDOW_CLOSED",
+      "migrations": [],
+      "elapsedMs": 1398
+    }
+  },
+  {
+    "at": "2026-11-29T21:46:46.157412+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:46:45.296795+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:46:57.386594+00:00",
+    "op": "export",
+    "result": {
+      "exported": true
+    }
+  },
+  {
+    "at": "2026-11-29T21:47:21.480939+00:00",
+    "op": "bind",
+    "result": {
+      "exitCode": 0,
+      "sanitized": {
+        "serviceId": "matches_saved",
+        "productEnvironmentId": "matches_saved",
+        "workspaceEnvironmentId": "present",
+        "ownerProductId": "matches_saved",
+        "ownerProductEnvironmentId": "matches_saved",
+        "databaseEnvironmentId": "present",
+        "providerBranchId": "matches_saved",
+        "sharingGrantId": "present",
+        "isFunctionsDefault": true,
+        "id": "present",
+        "workspaceId": "matches_saved",
+        "managedDatabaseId": "matches_saved",
+        "projectId": "matches_saved",
+        "autoInjectDbUrl": false,
+        "autoCreatePreviewBranch": false
+      },
+      "messageType": null
+    }
+  },
+  {
+    "at": "2026-11-29T21:47:24.262033+00:00",
+    "op": "binding",
+    "result": {
+      "exitCode": 0,
+      "sanitized": {
+        "bindings": [
+          {
+            "serviceId": "matches_saved",
+            "productEnvironmentId": "matches_saved",
+            "workspaceEnvironmentId": "present",
+            "ownerProductId": "matches_saved",
+            "ownerProductEnvironmentId": "matches_saved",
+            "databaseEnvironmentId": "present",
+            "providerBranchId": "matches_saved",
+            "sharingGrantId": "present",
+            "isFunctionsDefault": true,
+            "id": "present",
+            "workspaceId": "matches_saved",
+            "managedDatabaseId": "matches_saved",
+            "projectId": "matches_saved",
+            "autoInjectDbUrl": false,
+            "autoCreatePreviewBranch": false
+          }
+        ]
+      },
+      "messageType": null
+    }
+  },
+  {
+    "at": "2026-11-29T21:47:42.642236+00:00",
+    "op": "save-private",
+    "result": {
+      "savedPrivate": true,
+      "sameProjectServiceDb": true,
+      "phase": "EXECUTING",
+      "result": null,
+      "sqlObserved": "stopped"
+    }
   }
 ]
