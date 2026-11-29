@@ -14,3 +14,9 @@
 ## B1 — PREPARED, до deploy/записей
 
 Изолированный version-probe добавлен в прежнююFunction; реальные reader/publisher/adapters не изменены.11адресныхCONTROLLED testsPASS, включаяsecurity, cursor/incomplete-list, immutablebytes, lateV1, badhash/scope, high-water иcleanup/recovery. ExactproviderFunctions runtime принял2Functions/3прежнихправила. Полные69/Flutter/Android не запускались. RUN_JOURNAL_26B.json сохраняет8точныхключей(одинзаведомоmissing)до первойзаписи; одновременно≤5. NativeHTTP пока0, codeDeploy пока0. Никакого admin test-invoke/KVv2.
+
+## Возобновление 29.11.2026 — B1 deploy ожидается
+
+Read-only preflight 16:08:39–16:08:44 UTC: exact target совпал, HOBBY ACTIVE / NOT_REQUIRED, SQL stopped, прежний application deployment сохранён. Composition отличается от старого паспорта после подготовленного окна 26.11; application/source не менялись. Старое окно истекло, native HTTP и versioned writes до возобновления: 0.
+
+Новая capability только в памяти, окно до 16:32:33 UTC; runId прежнего заранее сохранённого журнала. Единственный code push: curated `d9725700e6d2beec4547dd135a71c95075a6e6e5`, source `4189d558284918e17ee04436d26e8c3ac1152996`. Все 26 runtime hashes совпали. Изменены только native probe и SOURCE_PIN; существующий auto-deploy включён, ручной второй deploy не запускается. Записи KV пока не начаты; после observed release сначала адресная recovery-cleanup.
