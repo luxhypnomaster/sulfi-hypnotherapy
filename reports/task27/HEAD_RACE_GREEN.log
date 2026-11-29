@@ -1,0 +1,18 @@
+00:00 +0: loading /dev/shm/task27/repo/test/task20_snapshot_test.dart
+00:00 +0: /dev/shm/task27/repo/test/task20_snapshot_test.dart: 27 concurrent equal revision with different bytes conflicts at commit
+00:00 +1: /dev/shm/task27/repo/test/task20_snapshot_test.dart: 20 Node/Dart canonical UTF8 JSON contract golden
+00:00 +2: /dev/shm/task27/repo/test/task20_snapshot_test.dart: 20 only verified snapshot applies vitrine config, bad bytes preserve previous
+00:00 +3: /dev/shm/task27/repo/test/task20_snapshot_test.dart: 20 SQLite: six refreshes one existing durable queue task; equal HEAD zero snapshot; cold read
+00:00 +4: /dev/shm/task27/repo/test/task20_snapshot_test.dart: 20 lastGood survives offline, bad hash, older HEAD and account swap; prepared/current atomic
+00:00 +5: /dev/shm/task27/repo/test/task20_snapshot_test.dart: 20 snapshot rejects schema, scope, cycle and missing exact dependency even when hashed
+00:00 +6: loading /dev/shm/task27/repo/test/task21_runtime_test.dart
+00:03 +6: /dev/shm/task27/repo/test/task21_runtime_test.dart: 21 actual runtime factory handshake + six queue refresh + cold/equal HEAD and no media transfer
+00:03 +7: /dev/shm/task27/repo/test/task21_runtime_test.dart: 21 STAGING MASTER draft -> prepare/commit -> CLIENT verified separate config; lost response no duplicate
+00:04 +8: /dev/shm/task27/repo/test/task21_runtime_test.dart: 21 offline/corrupt/403 keep lastGood and existing personal database/media rows intact
+00:04 +9: /dev/shm/task27/repo/test/task21_runtime_test.dart: 21 disabled/default or unsupported handshake uses no new endpoints, stale bindings rejected
+00:04 +10: /dev/shm/task27/repo/test/task21_runtime_test.dart: 21 transient capability failure has bounded retry, no permanent unsupported state
+00:04 +11: loading /dev/shm/task27/repo/test/task22_runtime_test.dart
+00:05 +11: /dev/shm/task27/repo/test/task22_runtime_test.dart: 22 six real runtime intents one overview; equal revision zero extra snapshot; owner isolation/cold cache
+00:05 +12: /dev/shm/task27/repo/test/task22_runtime_test.dart: 22 local-only review opt-in queue/receipt/lost response/revoke preserves real media and tables
+00:06 +13: /dev/shm/task27/repo/test/task22_runtime_test.dart: 22 corrupt/offline overlay keeps lastGood; explicit403 hides privileged cache without deletion
+00:06 +14: All tests passed!

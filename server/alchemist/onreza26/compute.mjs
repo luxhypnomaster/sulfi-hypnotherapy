@@ -6,7 +6,8 @@ export function handler({repository,identityKey,sessionKey,enabled=false,clock=(
   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
   try {
    if(req.url==='/healthz'){if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});return reply(200,{status:'ok',environment:'staging'});}
-   if(!['/_staging/session/restore','/_staging/catalog/publish'].includes(req.url))return reply(404,{error:'NOT_FOUND'});
+   if(!['/_staging/session/restore','/_staging/catalog/publish',
+    '/_staging/catalog/sql-head','/_staging/catalog/snapshot'].includes(req.url))return reply(404,{error:'NOT_FOUND'});
    if(req.method!=='POST')return reply(405,{error:'METHOD_NOT_ALLOWED'});
    if(!enabled||!repository)fail('STAGING_SYNTHETIC_DISABLED');
    const bearer=req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_.-]+)$/)?.[1];
@@ -15,7 +16,18 @@ export function handler({repository,identityKey,sessionKey,enabled=false,clock=(
    const claims=verify(bearer,isRestore?identityKey:sessionKey,{issuer:isRestore?'urn:alchemist:synthetic-idp':'urn:alchemist:staging26',audience:isRestore?'staging26-bootstrap':'protocol22-staging',kind:isRestore?'identity':'session',clock});
    let body='';for await(const b of req){body+=b.toString();if(Buffer.byteLength(body)>32768)fail('BODY_TOO_LARGE',413);}
    let q;try {q=JSON.parse(body);}catch {fail('INVALID_JSON',422);}
+   if(!q||typeof q!=='object'||Array.isArray(q))fail('INVALID_JSON_OBJECT',422);
    if(isRestore){const s=await repository.restore(claims,q.installationId,q.requestId,{allowNew:true});return reply(200,{token:sign({iss:'urn:alchemist:staging26',aud:'protocol22-staging',kind:'session',sub:s.uid,sid:s.sid,iid:s.iid,rv:s.roleVersion,scopes:s.scopes,iat:clock(),exp:s.expiresAt},sessionKey)});}
+   if(req.url==='/_staging/catalog/sql-head'){
+    if(Object.keys(q).some(key=>key!=='scope'))fail('INVALID_HEAD_REQUEST',422);
+    const head=await repository.readPublicCatalog(claims,{scope:q.scope});
+    return reply(200,{source:'authoritative-sql',head});
+   }
+   if(req.url==='/_staging/catalog/snapshot'){
+    if(typeof q.snapshotId!=='string'||Object.keys(q).some(key=>!['scope','snapshotId'].includes(key)))fail('INVALID_SNAPSHOT_REQUEST',422);
+    const snapshot=await repository.readPublicCatalog(claims,{scope:q.scope,snapshotId:q.snapshotId});
+    return reply(200,{snapshot});
+   }
    return reply(200,await repository.publish(claims,q));
   }catch(e){const status=e.status||503;return reply(status,{error:e.code||'STAGING_UNAVAILABLE'});}
  };

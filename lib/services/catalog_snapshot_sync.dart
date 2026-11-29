@@ -146,7 +146,13 @@ class CatalogSnapshotSync extends ChangeNotifier {
       );
       if (current.isNotEmpty) {
         final latest = jsonDecode(current.single['value'] as String);
-        if (latest['head']['catalogRevision'] >= head['catalogRevision']) {
+        final latestHead = latest['head'];
+        if (latestHead['catalogRevision'] == head['catalogRevision'] &&
+            (latestHead['snapshotHash'] != head['snapshotHash'] ||
+                latestHead['snapshotId'] != head['snapshotId'])) {
+          throw const FormatException('REVISION_CONFLICT');
+        }
+        if (latestHead['catalogRevision'] >= head['catalogRevision']) {
           return;
         }
       }

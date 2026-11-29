@@ -15,11 +15,13 @@ class Transport20 implements CatalogSnapshotTransport {
   int heads = 0, snapshots = 0, revision = 1;
   bool corrupt = false, offline = false;
   Completer<void>? gate;
+  Completer<void>? snapshotStarted, snapshotGate;
+  String timestamp = '2026-11-21T00:00:00.000Z';
   Map<String, dynamic> body(String scope) => {
     'schemaVersion': 1,
     'scope': scope,
     'catalogRevision': revision,
-    'createdAt': '2026-11-21T00:00:00.000Z',
+    'createdAt': timestamp,
     'items': <dynamic>[],
   };
   @override
@@ -41,12 +43,65 @@ class Transport20 implements CatalogSnapshotTransport {
   @override
   Future<Map<String, dynamic>> snapshot(String scope, String id) async {
     snapshots++;
-    return {...body(scope), if (corrupt) 'scope': 'wrong'};
+    final result = {...body(scope), if (corrupt) 'scope': 'wrong'};
+    snapshotStarted?.complete();
+    await snapshotGate?.future;
+    return result;
   }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    '27 concurrent equal revision with different bytes conflicts at commit',
+    () async {
+      final f = await Fixture15.open();
+      const scope = 'client:public';
+      final delayed = Transport20()
+        ..snapshotStarted = Completer<void>()
+        ..snapshotGate = Completer<void>();
+      final fast = Transport20()..timestamp = '2026-11-21T00:00:01.000Z';
+      final a = CatalogSnapshotSync(
+        db: f.db,
+        transport: delayed,
+        owner: () => 'A',
+      );
+      final b = CatalogSnapshotSync(
+        db: f.db,
+        transport: fast,
+        owner: () => 'A',
+      );
+      final row = <String, dynamic>{
+        'ownerBinding': 'A',
+        'download': {'scope': scope},
+      };
+      try {
+        final running = a.execute(row, () => false);
+        final conflict = expectLater(
+          running,
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'code',
+              'REVISION_CONFLICT',
+            ),
+          ),
+        );
+        await delayed.snapshotStarted!.future;
+        await b.execute(row, () => false);
+        delayed.snapshotGate!.complete();
+        await conflict;
+        expect(
+          (await a.lastGood(scope))!['head']['snapshotHash'],
+          contentDigest(fast.body(scope)),
+        );
+      } finally {
+        a.dispose();
+        b.dispose();
+        await f.close();
+      }
+    },
+  );
   test('20 Node/Dart canonical UTF8 JSON contract golden', () async {
     final value = jsonDecode(
       await File('test/fixtures/task20/snapshot-v1.json').readAsString(),

@@ -39,6 +39,41 @@ export class PostgresRepository {
   const r=(await c.query('UPDATE p22_stage26.sessions SET revoked=true,version=version+1 WHERE sid=$1 AND NOT revoked RETURNING version',[sid])).rows[0];
   if(r)await this.event(c,'session:'+sid,number(r.version),await this.session(sid,c));
  });}
+ async readPublicCatalog(claims, {scope, snapshotId} = {}) {
+  if (scope !== 'client:public') fail('SCOPE_DENIED',403);
+  if (snapshotId !== undefined && (typeof snapshotId !== 'string' ||
+      !/^sha256-[a-f0-9]{64}$/.test(snapshotId))) {
+   fail('INVALID_SNAPSHOT_ID',422);
+  }
+  return this.transaction(async client => {
+   checkSession(await this.session(claims.sid,client),claims,this.clock());
+   const current = await client.query(
+    'SELECT version,payload FROM p22_stage26.heads WHERE scope=$1',[scope]);
+   const row = current.rows[0];
+   if (!row) fail('HEAD_UNAVAILABLE',404);
+   const head = row.payload;
+   if (head.scope !== scope || head.catalogRevision !== number(row.version) ||
+       !Number.isSafeInteger(head.catalogRevision) || head.catalogRevision < 1 ||
+       !/^[a-f0-9]{64}$/.test(head.snapshotHash ?? '') ||
+       head.snapshotId !== 'sha256-' + head.snapshotHash) {
+    fail('HEAD_INTEGRITY_FAILURE');
+   }
+   if (snapshotId === undefined) return head;
+   // A stale HEAD must be refreshed. Historical IDs are not a data access grant.
+   if (snapshotId !== head.snapshotId) fail('HEAD_CHANGED',409);
+   const selected = await client.query(
+    'SELECT sha,payload FROM p22_stage26.snapshots WHERE id=$1 AND scope=$2',
+    [snapshotId,scope]);
+   const snapshot = selected.rows[0];
+   if (!snapshot || snapshot.sha !== head.snapshotHash ||
+       digest(snapshot.payload) !== head.snapshotHash ||
+       snapshot.payload.scope !== scope ||
+       snapshot.payload.catalogRevision !== head.catalogRevision) {
+    fail('SNAPSHOT_INTEGRITY_FAILURE');
+   }
+   return snapshot.payload;
+  });
+ }
  async publish(claims,{requestId,snapshot,expectedRevision,ratingsRevision=null,ratingsSnapshotHash=null}) {
   validateSnapshot(snapshot);
   const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title']);
@@ -70,6 +105,25 @@ export class PostgresRepository {
   });
  }
  async pending(limit){return (await this.pool.query("SELECT id,key,version FROM p22_stage26.outbox WHERE state='PENDING' ORDER BY id LIMIT $1",[limit])).rows;}
+ async pendingPublicHead() {
+  const pending = await this.pool.query(
+   `SELECT h.version,h.payload FROM p22_stage26.heads h
+     WHERE h.scope = $1 AND EXISTS (
+      SELECT 1 FROM p22_stage26.outbox o
+      WHERE o.key = $2 AND o.state = 'PENDING' AND o.version <= h.version)`,
+   ['client:public','head:client:public']);
+  const row = pending.rows[0];
+  return row ? {version: number(row.version), head: row.payload} : null;
+ }
+ async acknowledgePublicHead(version) {
+  if (!Number.isSafeInteger(version) || version < 1) fail('INVALID_REVISION',422);
+  // An old delivery cannot acknowledge a newer committed dirty intent.
+  const result = await this.pool.query(
+   `UPDATE p22_stage26.outbox SET state = 'DELIVERED'
+     WHERE key = $1 AND version <= $2 AND state = 'PENDING'`,
+   ['head:client:public',version]);
+  return result.rowCount ?? result.affectedRows;
+ }
  async attempt(id){await this.pool.query('UPDATE p22_stage26.outbox SET attempts=attempts+1 WHERE id=$1',[id]);}
  async ack(id){await this.pool.query("UPDATE p22_stage26.outbox SET state='DELIVERED' WHERE id=$1",[id]);}
  async latestProjection(key) {
