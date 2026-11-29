@@ -268,6 +268,35 @@ class Project22Runtime extends ChangeNotifier {
         if (a != owner() || stop() || closed) {
           throw const FormatException('ACCOUNT_CHANGED');
         }
+        final key = _key('ratings', a);
+        final rows = await tx.query(
+          'app_settings',
+          columns: ['value'],
+          where: 'name=?',
+          whereArgs: [key],
+        );
+        if (rows.isNotEmpty) {
+          final cached = jsonDecode(rows.single['value'] as String) as Map;
+          final saved = Map<String, dynamic>.from(cached['value'] as Map);
+          if (cached['owner'] != a || cached['hash'] != digest22(saved)) {
+            throw const FormatException('RATINGS_CACHE_INTEGRITY');
+          }
+          verifyRatings22(saved['head'], saved['snapshot']);
+          final previous = saved['head'] as Map;
+          final incoming = nextRatings?['head'] as Map?;
+          if (incoming == null ||
+              previous['ratingsRevision'] > incoming['ratingsRevision']) {
+            nextRatings = saved;
+          } else if (previous['ratingsRevision'] ==
+                  incoming['ratingsRevision'] &&
+              previous['ratingsSnapshotHash'] !=
+                  incoming['ratingsSnapshotHash']) {
+            throw const FormatException('RATINGS_REVISION_CONFLICT');
+          }
+        }
+        if (a != owner() || stop() || closed) {
+          throw const FormatException('ACCOUNT_CHANGED');
+        }
         for (final pair in [
           ('overview', nextOverview),
           ('ratings', nextRatings),

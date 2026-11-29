@@ -136,13 +136,17 @@ void main() {
       expect(q.rows.single['_work']['code'], 'APP_RESTART');
       expect(sent, 0);
       await q.enqueue('alchemist_diary_queue:short17');
-      for (var i = 0; i < 100 && sent == 0; i++) {
+      for (
+        var i = 0;
+        i < 200 && q.rows.single['_work']['phase'] != 'complete';
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
+      expect(q.rows.single['_work']['phase'], 'complete');
       expect(sent, 1);
     } finally {
       q.dispose();
-      await Future<void>.delayed(const Duration(milliseconds: 30));
       await f.close();
     }
   });

@@ -1,0 +1,5 @@
+00:00 +0: loading /dev/shm/task27/repo/test/task17_diary_test.dart
+00:00 +0: 17 G3 title + short message valid without fake blocks; published header independent of missing number
+00:00 +1: 17 G3 same verified media bytes at private path and server locator are not a working draft
+00:00 +2: 17 G2 atomic diary intent survives before pump and legacy flush cannot bypass the durable runner
+00:01 +3: All tests passed!
