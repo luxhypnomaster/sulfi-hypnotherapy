@@ -40,3 +40,9 @@ High-water downgrade/equal-revision conflict и incomplete/error/cursor-cycle no
 Deployment завершился FINISHED/SUCCEEDED (control readback16:19:41UTC). Последняя запись/recovery закончилась16:17:53UTC; после подтверждённого завершения deployment дополнительно выдержан idle60s без Function/health/SQL query.
 
 Один select #13 начался16:20:50.787568UTC:200/MAX_VISIBLE_VALID/V3, hash совпал с B2; latency1929.22ms, nativeReleaseBound=true. SQL observed/desiredstopped в точках16:18:53.997957 и16:21:02.358478UTC. Это POINT_ONLY, не непрерывный интервал. Compute global process telemetry недоступна; Usage/BFU/CU/новые денежные данные PENDING. Никакого доказательства краткого/глобального отсутствия wake нет: T26-25 PARTIAL. Повтор Function read ради того же результата не выполнялся.
+
+## B4 — cleanup и закрытие подтверждены, финальная control-plane стабилизация ожидается
+
+#14 16:21:37.453834UTC: CLEANUP_VERIFIED/8miss/0residual, только точные ключи текущего run, послеB3. Config modeoff принят16:21:49.463799UTC. Первый closure #15 через3.6s ещё200/NO_VALID_OBJECT — настройка не успела примениться к Function. Никаких новых записей; прежний журнал очищен. Это зафиксированный отрицательный результат, не закрытый PASS по одному configPUT.
+
+Readback16:22:46 показал desired/observed release match при той же application deployment. Один обоснованный повтор #16 16:22:52.844350UTC получил403/DIAGNOSTIC_WINDOW_CLOSED до expiry16:32:33. Больше closure повторов не требуется. Всего16/30 nativeHTTP, один code build. SQL по финальной промежуточной точке stopped, один прежний Service/SQL; HobbyACTIVE/NOT_REQUIRED. Штатный config rollout ещёEXECUTING, без второго code build/rollback/health/SQLquery; ждём FINISHED и затем сохраняем private passport и окончательный checkpoint.
