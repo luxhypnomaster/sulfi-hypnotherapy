@@ -4,11 +4,15 @@ import {digest,validateSnapshot} from '../core/contracts.mjs';
 import {fail,checkSession} from '../core/security.mjs';
 const number=v=>Number(v);
 export class PostgresRepository {
- constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{}}={}) {Object.assign(this,{pool,clock,inject});}
+ constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{},googleAudience=null,ownerSubjects=[],syntheticOwner=null}={}) {
+  Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner});
+  this.ownerSubjects = new Set(ownerSubjects);
+ }
  async migrate() {
   const files = ['001_staging.sql','003_installation_authority.sql'];
   const sql = await Promise.all(files.map(file => readFile(new URL('../sql/' + file,import.meta.url),'utf8')));
   await this.transaction(async client => {
+   await client.query('SELECT pg_advisory_xact_lock(2726001)');
    for (const migration of sql) await client.query(migration);
   }, {applyFailureInjection: false});
  }
@@ -19,7 +23,12 @@ export class PostgresRepository {
  }
  async event(c,key,version,payload){await c.query('INSERT INTO p22_stage26.outbox(key,version,payload) VALUES($1,$2,$3) ON CONFLICT(key,version) DO NOTHING',[key,version,payload]);}
  async restore(verified,iid,requestId,{allowNew=false}={}) {
-  if(verified.kind!=='identity'||verified.iss!=='urn:alchemist:synthetic-idp'||verified.aud!=='staging26-bootstrap'||verified.exp<=this.clock()||!/^[A-Za-z0-9_-]{1,128}$/.test(iid)||!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))fail('AUTH_REQUIRED',401);
+  const expectedIssuer = this.googleAudience ? 'https://accounts.google.com' : 'urn:alchemist:synthetic-idp';
+  const expectedKind = this.googleAudience ? 'google-identity' : 'identity';
+  if(verified?.kind!==expectedKind||verified.iss!==expectedIssuer||verified.aud!==(this.googleAudience ?? 'staging26-bootstrap')||
+     !Number.isSafeInteger(verified.exp)||verified.exp<=this.clock()||typeof verified.sub!=='string'||!verified.sub||
+     typeof iid!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(iid)||
+     typeof requestId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))fail('AUTH_REQUIRED',401);
   return this.transaction(async c=>{
    let u=(await c.query('SELECT uid FROM p22_stage26.identities WHERE issuer=$1 AND subject=$2',[verified.iss,verified.sub])).rows[0];
    if(!u) {
@@ -35,7 +44,7 @@ export class PostgresRepository {
    if (installation?.blocked) fail('INSTALLATION_BLOCKED',403);
    const generation = installation?.generation ?? 0;
    const role=(await c.query('SELECT role_version FROM p22_stage26.authority WHERE uid=$1',[u.uid])).rows[0];
-   await c.query('INSERT INTO p22_stage26.sessions(sid,uid,iid,request_id,expires_at,role_version,scopes,installation_generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(uid,iid,request_id) DO NOTHING',[randomUUID(),u.uid,iid,requestId,this.clock()+300,role.role_version,JSON.stringify(['client:public']),generation]);
+   await c.query('INSERT INTO p22_stage26.sessions(sid,uid,iid,request_id,expires_at,role_version,scopes,installation_generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(uid,iid,request_id) DO NOTHING',[randomUUID(),u.uid,iid,requestId,Math.min(this.clock()+300,verified.exp),role.role_version,JSON.stringify(['client:public']),generation]);
    const r=(await c.query('SELECT sid FROM p22_stage26.sessions WHERE uid=$1 AND iid=$2 AND request_id=$3',[u.uid,iid,requestId])).rows[0];
    const session=await this.session(r.sid,c);if(session.revoked||session.expiresAt<=this.clock())fail('NEW_REQUEST_REQUIRED',409);
    await this.event(c,'session:'+session.sid,session.version,session);return session;
@@ -43,11 +52,19 @@ export class PostgresRepository {
  }
  async session(sid,c=this.pool) {
   const r=(await c.query(`SELECT s.*,a.role_version AS current_role_version,a.role,
-    a.can_manage_subordinate_roles,
+    a.can_manage_subordinate_roles, identity.issuer, identity.subject,
     (COALESCE(i.blocked,false) OR COALESCE(i.generation,0) <> s.installation_generation) AS installation_denied
     FROM p22_stage26.sessions s JOIN p22_stage26.authority a USING(uid)
+    JOIN p22_stage26.identities identity USING(uid)
     LEFT JOIN p22_stage26.installation_security i USING(iid) WHERE sid=$1`,[sid])).rows[0];
-  return r?{sid:r.sid,uid:r.uid,iid:r.iid,expiresAt:number(r.expires_at),roleVersion:number(r.current_role_version),revoked:r.revoked||r.installation_denied||number(r.role_version)!==number(r.current_role_version),scopes:r.scopes,version:number(r.version),role:r.role,canManageSubordinateRoles:r.can_manage_subordinate_roles}:null;
+  if (!r) return null;
+  const validIssuer = r.issuer === (this.googleAudience ? 'https://accounts.google.com' : 'urn:alchemist:synthetic-idp');
+  const role = this.googleAudience
+   ? this.ownerSubjects.has(r.subject) ? 'OWNER' : r.role === 'OWNER' ? 'CLIENT' : r.role
+   : this.syntheticOwner
+    ? r.subject === this.syntheticOwner ? 'OWNER' : 'CLIENT'
+    : r.role;
+  return {sid:r.sid,uid:r.uid,iid:r.iid,expiresAt:number(r.expires_at),roleVersion:number(r.current_role_version),revoked:!validIssuer||r.revoked||r.installation_denied||number(r.role_version)!==number(r.current_role_version),scopes:r.scopes,version:number(r.version),role,canManageSubordinateRoles:role==='ADMIN'&&r.can_manage_subordinate_roles};
  }
  async revoke(sid) {return this.transaction(async c=>{
   const r=(await c.query('UPDATE p22_stage26.sessions SET revoked=true,version=version+1 WHERE sid=$1 AND NOT revoked RETURNING version',[sid])).rows[0];

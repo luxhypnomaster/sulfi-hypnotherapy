@@ -1,0 +1,18 @@
+✔ curated build is reproducible, excludes Android/GAS/tests/secrets and serves health (220.779159ms)
+✔ CORE is free of provider ctx and environment binding dependencies (5.793018ms)
+✔ verified Google signature binds issuer, audience, subject and current SQL authority (4274.495927ms)
+✔ Google and synthetic modes cannot share a process and no owner config opens no routes (1.959003ms)
+✔ migration operation denies unauthorized or expired calls before the repository (1.863413ms)
+✔ HTTP SQL HEAD and snapshot enforce current authority and reject obsolete IDs (2074.993889ms)
+✔ versioned binding uses no TTL, verifies retries and rejects incomplete listing (1.845529ms)
+✔ projection coalesces pending SQL HEAD and an old delivery leaves newer intent pending (1192.055559ms)
+✔ SQL installation block survives role and login changes; reopening needs a new session (1491.703681ms)
+✔ installation authority migration preserves a session from the previous schema (1420.511367ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 11093.336295
