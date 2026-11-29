@@ -1,12 +1,14 @@
 import {fail} from '../core/security.mjs';
+import {createDriveAccessToken} from './drive_oauth.mjs';
 
 const origin = 'https://www.googleapis.com';
 const resumePath = '/upload/drive/v3/files';
-const metadataFields = 'id,parents,trashed,shared,mimeType,size,sha256Checksum,permissions(id,type,role)';
+const metadataFields = 'id,parents,trashed,shared,mimeType,size,sha256Checksum,permissions(id,type,role,allowFileDiscovery)';
 const idPattern = /^[\w-]{1,180}$/;
 const shaPattern = /^[a-f0-9]{64}$/;
 const mimePattern = /^(audio\/(mpeg|mp4|aac|wav|ogg)|video\/(mp4|webm|quicktime)|image\/(png|jpeg|webp)|application\/zip)$/;
 export const driveChunkBytes = 256 * 1024;
+const grantLifetimeMs = 15 * 60 * 1000;
 const isId = value => typeof value === 'string' && idPattern.test(value);
 
 function validateDescriptor(value) {
@@ -14,6 +16,13 @@ function validateDescriptor(value) {
      typeof value.mime !== 'string' || !mimePattern.test(value.mime) ||
      typeof value.sha256 !== 'string' || !shaPattern.test(value.sha256)) {
   fail('INVALID_DESCRIPTOR',422);
+ }
+}
+
+function validateGrant(id, expiresAtMs, now) {
+ if (!isId(id) || !Number.isSafeInteger(expiresAtMs) ||
+     expiresAtMs <= now || expiresAtMs > now + grantLifetimeMs) {
+  fail('DRIVE_GRANT_INVALID',422);
  }
 }
 
@@ -50,10 +59,12 @@ async function jsonBody(response) {
 }
 
 export class DriveBinaryStore {
- constructor({folderId, ownerPermissionId, accessToken, request = fetch}) {
+ constructor({folderId, ownerPermissionId, accessToken, oauth, request = fetch, clock = Date.now}) {
+  if (oauth !== undefined && accessToken !== undefined) fail('DRIVE_GATEWAY_CONFIG_REQUIRED');
+  const credential = oauth === undefined ? accessToken : createDriveAccessToken(oauth);
   if (!isId(folderId) || !isId(ownerPermissionId) ||
-      typeof accessToken !== 'function') fail('DRIVE_GATEWAY_CONFIG_REQUIRED');
-  Object.assign(this,{folderId,ownerPermissionId,accessToken,request});
+      typeof credential !== 'function') fail('DRIVE_GATEWAY_CONFIG_REQUIRED');
+  Object.assign(this,{folderId,ownerPermissionId,accessToken:credential,request,clock});
  }
 
  async #send(endpoint, options = {}) {
@@ -73,35 +84,70 @@ export class DriveBinaryStore {
   return response;
  }
 
- async readMetadata(id) {
+ async #readMetadata(id, publicRead = false) {
   if (!isId(id)) fail('DRIVE_ID_INVALID');
   const params = new URLSearchParams({fields:metadataFields});
   const response = await this.#send(origin+'/drive/v3/files/'+encodeURIComponent(id)+'?'+params);
   if (response.status === 404) fail('DRIVE_FILE_NOT_FOUND',404);
   if (response.status !== 200) fail('DRIVE_METADATA_FAILED');
   const row = await jsonBody(response);
-  const owner = row?.permissions?.[0];
-  if (row?.id !== id || row.trashed !== false || row.shared !== false ||
-      !Array.isArray(row.permissions) || row.permissions.length !== 1 ||
-      owner?.id !== this.ownerPermissionId || owner.role !== 'owner' || owner.type !== 'user') {
+  const permissions = Array.isArray(row?.permissions) ? row.permissions : [];
+  const owner = permissions.find(permission => permission?.id === this.ownerPermissionId &&
+   permission.type === 'user' && permission.role === 'owner');
+  const links = permissions.filter(permission => permission?.type === 'anyone' &&
+   permission.role === 'reader' && permission.allowFileDiscovery === false);
+  if (row?.id !== id || row.trashed !== false || row.shared !== publicRead ||
+      !owner || permissions.length !== (publicRead ? 2 : 1) ||
+      links.length !== (publicRead ? 1 : 0)) {
    fail('DRIVE_PRIVATE_SCOPE');
   }
   return row;
  }
 
  async checkFolder() {
-  const folder = await this.readMetadata(this.folderId);
+  const folder = await this.#readMetadata(this.folderId);
   if (folder.mimeType !== 'application/vnd.google-apps.folder') fail('DRIVE_FOLDER_REQUIRED');
  }
 
- async checkFile(id, descriptor, verifyHash = false) {
-  const row = await this.readMetadata(id);
+ async #checkFile(id, descriptor, verifyHash, publicRead = false) {
+  const row = await this.#readMetadata(id, publicRead);
   if (!Array.isArray(row.parents) || row.parents.length !== 1 ||
       row.parents[0] !== this.folderId || row.mimeType !== descriptor.mime ||
       row.size !== String(descriptor.byteLength)) fail('DRIVE_METADATA_MISMATCH');
   if (verifyHash && (!shaPattern.test(row.sha256Checksum ?? '') ||
       row.sha256Checksum !== descriptor.sha256)) fail('DRIVE_CHECKSUM_MISMATCH',422);
   return row;
+ }
+
+ // These offers are issued only by the operation that already admitted the
+ // immutable package. Neither method grants Drive permissions.
+ async offerPublicDownload(fileId, descriptor, {assetRevisionId, expiresAtMs}) {
+  validateDescriptor(descriptor);
+  validateGrant(assetRevisionId, expiresAtMs, this.clock());
+  await this.checkFolder();
+  await this.#checkFile(fileId, descriptor, true, true);
+  return {
+   kind:'drive-public-v1',fileId,assetRevisionId,expiresAtMs,
+   byteLength:descriptor.byteLength,sha256:descriptor.sha256,
+   url:'https://drive.google.com/uc?export=download&id='+encodeURIComponent(fileId),
+  };
+ }
+
+ offerDirectUpload(privateLocation, descriptor, {sessionId, expiresAtMs}) {
+  validateDescriptor(descriptor);
+  validateGrant(sessionId,expiresAtMs,this.clock());
+  if (!isId(privateLocation?.fileId)) fail('DRIVE_ID_INVALID');
+  const url = validateLocation(privateLocation.privateSessionUrl);
+  return {kind:'drive-resumable-v1',sessionId,expiresAtMs,
+   byteLength:descriptor.byteLength,sha256:descriptor.sha256,url:url.href};
+ }
+
+ async verifyDirectUpload(privateLocation, descriptor) {
+  validateDescriptor(descriptor);
+  if (!isId(privateLocation?.fileId)) fail('DRIVE_ID_INVALID');
+  await this.checkFolder();
+  await this.#checkFile(privateLocation.fileId, descriptor, true);
+  return {byteLength:descriptor.byteLength,sha256:descriptor.sha256};
  }
 
  // Caller persists this private result in the authorized SQL operation, never in wire DTOs.
@@ -159,7 +205,7 @@ export class DriveBinaryStore {
   }
   if (result.status === 404 || result.status === 410) {
    // A provider commit may already exist after a lost final response.
-   try { await this.checkFile(privateLocation.fileId, descriptor, true); }
+   try { await this.#checkFile(privateLocation.fileId, descriptor, true); }
    catch (error) {
     if (error.code === 'DRIVE_FILE_NOT_FOUND') fail('DRIVE_UPLOAD_EXPIRED',410);
     throw error;
@@ -168,7 +214,7 @@ export class DriveBinaryStore {
    if (![200,201].includes(result.status)) fail('DRIVE_WRITE_FAILED');
    const receipt = await jsonBody(result);
    if (receipt.id !== privateLocation.fileId) fail('DRIVE_FILE_ID_MISMATCH');
-   await this.checkFile(privateLocation.fileId, descriptor, true);
+   await this.#checkFile(privateLocation.fileId, descriptor, true);
   }
   return {offset:descriptor.byteLength,committed:true};
  }
@@ -179,7 +225,7 @@ export class DriveBinaryStore {
       !Number.isSafeInteger(length) || length < 1 || length > driveChunkBytes ||
       offset + length > descriptor.byteLength) fail('DRIVE_RANGE_INVALID',422);
   await this.checkFolder();
-  await this.checkFile(fileId, descriptor, true);
+  await this.#checkFile(fileId, descriptor, true);
   const end = offset+length-1;
   const result = await this.#send(origin+'/drive/v3/files/'+encodeURIComponent(fileId)+'?alt=media',{
    headers:{Range:'bytes='+offset+'-'+end},

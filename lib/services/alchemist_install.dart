@@ -11,22 +11,36 @@ import 'alchemist_api.dart';
 import 'alchemist_diagnostics.dart';
 import 'alchemist_errors.dart';
 import 'diary_api.dart';
+import 'drive_direct_transfer.dart';
 import 'capsule_service.dart';
 import 'local_content_catalog.dart';
 
 /// Remote bytes become a verified selection capsule; the existing transactional
 /// importer remains the only writer of installed library/module/template data.
 class AlchemistInstall {
-  AlchemistInstall(this.service, this.api);
+  AlchemistInstall(
+    this.service,
+    this.api, {
+    this.directDrive = DriveDirectTransfer.enabled
+        ? const DriveDirectTransfer()
+        : null,
+  });
   final CapsuleService service;
   final AlchemistApi api;
+  final DriveDirectTransfer? directDrive;
   static final _active = <String, Future<File>>{};
-  Future<Map<String, dynamic>> _finalize(Map<String, dynamic> asset) async {
+  Future<Map<String, dynamic>> _finalize(
+    Map<String, dynamic> asset,
+    void Function() check,
+  ) async {
+    check();
+    final owner = api.ownerBinding ?? 'public';
     final receipt = await api.call('media.finalizeDownload', {
       'assetRevisionId': asset['assetRevisionId'],
       'sha256': asset['sha256'],
       'byteLength': asset['byteLength'],
     });
+    check();
     if (receipt['verified'] != true ||
         receipt['assetRevisionId'] != asset['assetRevisionId']) {
       throw const AlchemistFailure(
@@ -38,9 +52,9 @@ class AlchemistInstall {
     }
     await service.database.insert('app_settings', {
       'name':
-          'alchemist_download_receipt:${api.ownerBinding ?? 'public'}:${asset['assetRevisionId']}:${asset['sha256']}',
+          'alchemist_download_receipt:$owner:${asset['assetRevisionId']}:${asset['sha256']}',
       'value': jsonEncode({
-        'ownerBinding': api.ownerBinding ?? 'public',
+        'ownerBinding': owner,
         'assetRevisionId': asset['assetRevisionId'],
         'sha256': asset['sha256'],
         'byteLength': asset['byteLength'],
@@ -57,7 +71,7 @@ class AlchemistInstall {
     void Function(int, int)? progress,
   }) {
     final key =
-        '${service.library.directory.parent.path}:${api.ownerBinding ?? 'public'}:${asset['assetRevisionId']}:${asset['sha256']}';
+        '${service.library.directory.parent.path}:${api.ownerBinding ?? 'public'}:${api.identityEpoch?.call()}:${asset['assetRevisionId']}:${asset['sha256']}';
     final existing = _active[key];
     if (existing != null) return existing;
     late Future<File> pending;
@@ -78,6 +92,20 @@ class AlchemistInstall {
     bool Function()? interrupted,
     void Function(int, int)? progress,
   }) async {
+    final scope = api.currentIdentityScope, epoch = api.identityEpoch?.call();
+    void check() {
+      if (scope != api.currentIdentityScope ||
+          epoch != api.identityEpoch?.call()) {
+        throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+      }
+      if (interrupted?.call() == true) {
+        throw const FormatException(
+          'Загрузка приостановлена. Можно продолжить.',
+        );
+      }
+    }
+
+    check();
     final hash = asset['sha256'] as String, size = asset['byteLength'] as int;
     if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(hash) || size <= 0) {
       throw const FormatException('Некорректный файл сервера');
@@ -88,7 +116,7 @@ class AlchemistInstall {
           await f.exists() &&
           await f.length() == size &&
           (await sha256.bind(f.openRead()).first).toString() == hash) {
-        await _finalize(asset);
+        await _finalize(asset, check);
         progress?.call(size, size);
         return f;
       }
@@ -135,7 +163,7 @@ class AlchemistInstall {
     if (await file.exists() &&
         await file.length() == size &&
         (await sha256.bind(file.openRead()).first).toString() == hash) {
-      await _finalize(asset);
+      await _finalize(asset, check);
       progress?.call(size, size);
       return file;
     }
@@ -200,51 +228,21 @@ class AlchemistInstall {
       await out.setPosition(offset);
       progress?.call(offset, size);
       while (offset < size) {
-        if (interrupted?.call() == true) {
-          throw const FormatException(
-            'Загрузка приостановлена. Можно продолжить.',
-          );
-        }
-        Map<String, dynamic> chunk;
+        check();
         final clock = Stopwatch()..start();
-        try {
-          chunk = await api.call('media.downloadChunk', {
-            'assetRevisionId': revision,
-            'offset': offset,
-            'length': 262144,
-          });
-        } on AlchemistFailure catch (e) {
-          if (const [
-            'DRIVE_RANGE_FAILED',
-            'DRIVE_RANGE_SIZE',
-            'UNKNOWN_OPERATION',
-            'OPERATION_NOT_FOUND',
-            'OPERATION_NOT_SUPPORTED',
-          ].contains(e.code)) {
-            throw const AlchemistFailure(
-              'Сервер не поддержал проверяемую докачку. Установка не завершена.',
-              501,
-              'CHUNK_RESUME_UNAVAILABLE',
-              DiaryFailure.blocked,
-            );
-          }
-          rethrow;
-        }
-        final bytes = base64Decode(chunk['base64'] as String);
         final expected = (size - offset).clamp(0, 262144);
+        final direct = await directDrive?.download(
+          asset,
+          offset,
+          expected,
+          check,
+        );
+        check();
+        final bytes =
+            direct ??
+            await _gatewayChunk(revision, offset, expected, size, hash);
         final chunkHash = sha256.convert(bytes).toString();
-        if (chunk['offset'] != offset ||
-            chunk['byteLength'] != size ||
-            chunk['sha256'] != hash ||
-            bytes.length != expected ||
-            chunkHash != chunk['chunkSha256']) {
-          throw const FormatException('Повреждённый блок загрузки');
-        }
-        if (interrupted?.call() == true) {
-          throw const FormatException(
-            'Загрузка приостановлена до сохранения блока',
-          );
-        }
+        check();
         await out.writeFrom(bytes);
         await out.flush();
         chunks.add({
@@ -274,10 +272,52 @@ class AlchemistInstall {
         'Контрольная сумма загрузки не совпала; неполный материал не установлен',
       );
     }
-    state['receipt'] = await _finalize(asset);
+    state['receipt'] = await _finalize(asset, check);
     state['verified'] = true;
     await save();
     return file;
+  }
+
+  Future<List<int>> _gatewayChunk(
+    String revision,
+    int offset,
+    int expected,
+    int size,
+    String hash,
+  ) async {
+    final Map<String, dynamic> chunk;
+    try {
+      chunk = await api.call('media.downloadChunk', {
+        'assetRevisionId': revision,
+        'offset': offset,
+        'length': 262144,
+      });
+    } on AlchemistFailure catch (e) {
+      if (const [
+        'DRIVE_RANGE_FAILED',
+        'DRIVE_RANGE_SIZE',
+        'UNKNOWN_OPERATION',
+        'OPERATION_NOT_FOUND',
+        'OPERATION_NOT_SUPPORTED',
+      ].contains(e.code)) {
+        throw const AlchemistFailure(
+          'Сервер не поддержал проверяемую докачку. Установка не завершена.',
+          501,
+          'CHUNK_RESUME_UNAVAILABLE',
+          DiaryFailure.blocked,
+        );
+      }
+      rethrow;
+    }
+    final bytes = base64Decode(chunk['base64'] as String);
+    if (chunk['offset'] != offset ||
+        chunk['byteLength'] != size ||
+        chunk['sha256'] != hash ||
+        bytes.length != expected ||
+        sha256.convert(bytes).toString() != chunk['chunkSha256']) {
+      throw const FormatException('Повреждённый блок загрузки');
+    }
+    return bytes;
   }
 
   Future<void> install(
@@ -285,10 +325,12 @@ class AlchemistInstall {
     bool Function()? interrupted,
     void Function(int, int)? progress,
   }) async {
-    final identityScope = api.currentIdentityScope;
+    final identityScope = api.currentIdentityScope,
+        epoch = api.identityEpoch?.call();
     bool cancelled() =>
         interrupted?.call() == true ||
-        identityScope != api.currentIdentityScope;
+        identityScope != api.currentIdentityScope ||
+        epoch != api.identityEpoch?.call();
     void check() {
       if (cancelled()) {
         throw const FormatException('Установка приостановлена');

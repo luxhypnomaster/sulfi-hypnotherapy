@@ -5,6 +5,12 @@ import 'dart:io';
 import 'alchemist_diagnostics.dart';
 import 'diary_api.dart';
 
+typedef AlchemistBytesResponse = ({
+  int status,
+  List<int> bytes,
+  Map<String, String> headers,
+});
+
 /// Bounded response and keep-alive pool per HTTP override (native app / tests).
 /// Cookies/authorization are not installed on the pool; each request is fresh.
 class AlchemistHttp {
@@ -21,6 +27,28 @@ class AlchemistHttp {
     Map<String, String> headers,
     String? body,
   ) async {
+    final response = await requestBytes(
+      method,
+      uri,
+      headers,
+      bytes: body == null ? null : utf8.encode(body),
+      envelope: body,
+    );
+    return DiaryResponse(
+      response.status,
+      utf8.decode(response.bytes),
+      headers: response.headers,
+    );
+  }
+
+  Future<AlchemistBytesResponse> requestBytes(
+    String method,
+    Uri uri,
+    Map<String, String> headers, {
+    List<int>? bytes,
+    int maxBytes = 2 * 1024 * 1024,
+    String? envelope,
+  }) async {
     HttpClient create() => HttpClient()
       ..connectionTimeout = const Duration(seconds: 15)
       ..idleTimeout = const Duration(seconds: 30)
@@ -32,7 +60,7 @@ class AlchemistHttp {
     final clock = Stopwatch()..start();
     String? trace, op;
     try {
-      final m = body == null ? null : jsonDecode(body);
+      final m = envelope == null ? null : jsonDecode(envelope);
       if (m is Map) {
         trace = m['traceId'] as String?;
         op = m['operation'] as String?;
@@ -56,25 +84,31 @@ class AlchemistHttp {
       measure('connect_including_dns_tls');
       request.followRedirects = false;
       headers.forEach(request.headers.set);
-      if (body != null) request.add(utf8.encode(body));
+      if (bytes != null) {
+        if (envelope == null) request.contentLength = bytes.length;
+        request.add(bytes);
+      }
       final response = await request.close().timeout(responseTimeout);
       measure('headers');
-      final bytes = <int>[];
+      final received = <int>[];
       await for (final chunk in response.timeout(const Duration(seconds: 30))) {
-        bytes.addAll(chunk);
-        if (bytes.length > 2 * 1024 * 1024) {
+        if (received.length + chunk.length > maxBytes) {
           throw const DiaryApiException('Слишком большой ответ сервера');
         }
+        received.addAll(chunk);
       }
       measure('body');
-      return DiaryResponse(
-        response.statusCode,
-        utf8.decode(bytes),
+      return (
+        status: response.statusCode,
+        bytes: received,
         headers: {
           if (response.headers.value('location') case final String value)
             'location': value,
           if (response.headers.contentType?.mimeType case final String mime)
             'content-type': mime,
+          for (final name in ['content-range', 'range'])
+            if (response.headers.value(name) case final String value)
+              name: value,
         },
       );
     } catch (e) {

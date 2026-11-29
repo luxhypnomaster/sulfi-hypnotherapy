@@ -105,3 +105,66 @@ test('malformed ranges and private credential failures are rejected without leak
  adapter.accessToken = async () => { throw new Error('private provider failure'); };
  await assert.rejects(adapter.allocateId(), {message:'DRIVE_AUTH_REQUIRED'});
 });
+
+test('public offer requires an exact immutable object and explicit link ACL', async () => {
+ const {adapter,descriptor,folder,file,control} = fixture();
+ control.exists = true;
+ const request = {assetRevisionId:'revision-fixture',expiresAtMs:Date.now()+60_000};
+ await assert.rejects(adapter.offerPublicDownload(file.id,descriptor,request),{code:'DRIVE_PRIVATE_SCOPE'});
+ file.shared = true;
+ file.permissions = [...file.permissions,{type:'anyone',role:'reader',allowFileDiscovery:false}];
+ const offer = await adapter.offerPublicDownload(file.id,descriptor,request);
+ assert.equal(offer.url,'https://drive.google.com/uc?export=download&id=fixture-file');
+ assert.equal(offer.sha256,descriptor.sha256);
+ assert.equal(offer.assetRevisionId,request.assetRevisionId);
+ assert.equal(offer.expiresAtMs,request.expiresAtMs);
+ assert.equal(control.reads,0);
+ await assert.rejects(adapter.offerPublicDownload(file.id,descriptor,{...request,expiresAtMs:1}),
+  {code:'DRIVE_GRANT_INVALID'});
+ await assert.rejects(adapter.readRange(file.id,descriptor,0,3),{code:'DRIVE_PRIVATE_SCOPE'});
+ file.parents = ['foreign'];
+ await assert.rejects(adapter.offerPublicDownload(file.id,descriptor,request),{code:'DRIVE_METADATA_MISMATCH'});
+ assert.equal(folder.shared,false);
+});
+
+test('direct upload offer exposes only one session and independent readback validates the object', async () => {
+ const {adapter,descriptor,file,control} = fixture();
+ const location = await adapter.begin(descriptor, await adapter.allocateId());
+ const offer = adapter.offerDirectUpload(location,descriptor,{
+  sessionId:'operation-upload',expiresAtMs:Date.now()+60_000,
+ });
+ assert.deepEqual(Object.keys(offer).sort(),
+  ['byteLength','expiresAtMs','kind','sessionId','sha256','url'].sort());
+ assert.equal(offer.url,location.privateSessionUrl);
+ await assert.rejects(adapter.verifyDirectUpload(location,descriptor),{code:'DRIVE_FILE_NOT_FOUND'});
+ control.exists = true;
+ assert.deepEqual(await adapter.verifyDirectUpload(location,descriptor),{
+  byteLength:descriptor.byteLength,sha256:descriptor.sha256,
+ });
+ file.sha256Checksum = 'b'.repeat(64);
+ await assert.rejects(adapter.verifyDirectUpload(location,descriptor),{code:'DRIVE_CHECKSUM_MISMATCH'});
+ assert.equal(control.reads,0);
+});
+
+test('Drive server refresh uses only a single-file scope and checks scope again on renewal', async () => {
+ const {createDriveAccessToken} = await import('../adapters/drive_oauth.mjs');
+ const scope = 'https://www.googleapis.com/auth/drive.file';
+ let token = 'fixture-access-one', scopes = [scope], tokenChecks = 0, grants = 0;
+ const acquire = createDriveAccessToken({
+  clientId:'fixture-client',clientSecret:'fixture-secret',refreshToken:'fixture-refresh',
+ },{
+  createClient:() => ({
+   setCredentials(value) { assert.deepEqual(value,{refresh_token:'fixture-refresh'}); },
+   async getAccessToken() { grants++; return {token}; },
+   async getTokenInfo(value) { assert.equal(value,token); tokenChecks++; return {scopes}; },
+  }),
+ });
+ assert.deepEqual(await Promise.all([acquire(),acquire()]),[token,token]);
+ assert.equal(grants,1);
+ assert.equal(await acquire(),token);
+ assert.equal(tokenChecks,1);
+ token = 'fixture-access-two';
+ scopes = [scope,'https://www.googleapis.com/auth/drive'];
+ await assert.rejects(acquire(),{code:'DRIVE_SCOPE_MISMATCH'});
+ assert.equal(tokenChecks,2);
+});
