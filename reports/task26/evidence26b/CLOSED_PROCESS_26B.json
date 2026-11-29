@@ -1,0 +1,9 @@
+{
+  "closed": true,
+  "exitCode": 0,
+  "at": "2026-11-29T16:28:17.508349+00:00",
+  "secretValuesPersisted": false,
+  "source": "observed controller close=true and PTY exit0",
+  "cleanupVerifiedBeforeClose": true,
+  "modeOff403BeforeExpiry": true
+}

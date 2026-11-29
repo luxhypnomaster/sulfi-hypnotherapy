@@ -432,3 +432,10 @@ MASTER25/26→27 и CLIENT25→27: native PASS. Пара APK27 независи�
 - Курсы (точные ссылки/курсор/установка через очередь №18), семь разделов управления, пакетные metadata-правки и категории. Флаг SULFI_PROJECT22 по умолчанию OFF.
 - Требуют продолжения: production adapter/полный GAS+Drive backup gate, автоматическая рематериализация official зависимостей, merge категорий/запланированный backup, утверждённая Rubedo-графика; реальные аккаунты/live не заявлены.
 - APK/Gradle/эмуляторы/телефоны в №22 отложены владельцем. Подробная матрица и фактические проверки: reports/task22.
+
+### №26-Б — versioned KV (изолированный STAGING)
+
+- [x] Ограниченный protected probe с заранее сохранённым журналом, live list/get/delete, V1/V2/V3 и lateV1, no-TTL recovery, адресная cleanup и modeoff403.
+- [x] Адресные11CONTROLLED tests и отдельный контракт будущего versioned adapter; действующие core guards сохранены.
+- [ ] Доказать полный no-wake по интерваловой телеметрии всех Compute/SQL; Usage/расход PENDING.
+- [ ] Отдельно согласовать wiring реального adapter/publisher и concurrent/region/SQL freshness guarantees. Не включать автоматически.

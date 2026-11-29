@@ -1,0 +1,116 @@
+[
+  {
+    "at": "2026-11-29T16:08:44.513140+00:00",
+    "op": "preflight",
+    "result": {
+      "status": "RESUME_PREFLIGHT_PASS",
+      "checks": {
+        "project": true,
+        "service": true,
+        "deployment": true,
+        "sourceBranch": true,
+        "sql": true,
+        "environment": true
+      },
+      "workspace": {
+        "at": "2026-11-29T16:08:39.795332+00:00",
+        "httpStatus": 200,
+        "bytes": 502
+      },
+      "project": {
+        "at": "2026-11-29T16:08:40.950647+00:00",
+        "httpStatus": 200,
+        "bytes": 5044
+      },
+      "service": {
+        "at": "2026-11-29T16:08:41.523341+00:00",
+        "httpStatus": 200,
+        "bytes": 533
+      },
+      "serving": {
+        "at": "2026-11-29T16:08:42.457139+00:00",
+        "httpStatus": 200,
+        "bytes": 1421
+      },
+      "sql": {
+        "at": "2026-11-29T16:08:43.413157+00:00",
+        "httpStatus": 200,
+        "bytes": 8090
+      },
+      "environment": {
+        "at": "2026-11-29T16:08:44.082409+00:00",
+        "httpStatus": 200,
+        "bytes": 1183
+      },
+      "phase": "FINISHED",
+      "result": "SUCCEEDED",
+      "sqlObserved": "stopped",
+      "sqlDesired": "stopped",
+      "plan": "HOBBY",
+      "settlementMode": "NOT_REQUIRED",
+      "autoDeployExpected": true,
+      "compositionSameAsPassport": false,
+      "noNativeHTTP": true
+    }
+  },
+  {
+    "at": "2026-11-29T16:11:22.530144+00:00",
+    "op": "last",
+    "result": [
+      {
+        "at": "2026-11-29T16:08:44.513140+00:00",
+        "op": "preflight",
+        "result": {
+          "status": "RESUME_PREFLIGHT_PASS",
+          "checks": {
+            "project": true,
+            "service": true,
+            "deployment": true,
+            "sourceBranch": true,
+            "sql": true,
+            "environment": true
+          },
+          "workspace": {
+            "at": "2026-11-29T16:08:39.795332+00:00",
+            "httpStatus": 200,
+            "bytes": 502
+          },
+          "project": {
+            "at": "2026-11-29T16:08:40.950647+00:00",
+            "httpStatus": 200,
+            "bytes": 5044
+          },
+          "service": {
+            "at": "2026-11-29T16:08:41.523341+00:00",
+            "httpStatus": 200,
+            "bytes": 533
+          },
+          "serving": {
+            "at": "2026-11-29T16:08:42.457139+00:00",
+            "httpStatus": 200,
+            "bytes": 1421
+          },
+          "sql": {
+            "at": "2026-11-29T16:08:43.413157+00:00",
+            "httpStatus": 200,
+            "bytes": 8090
+          },
+          "environment": {
+            "at": "2026-11-29T16:08:44.082409+00:00",
+            "httpStatus": 200,
+            "bytes": 1183
+          },
+          "phase": "FINISHED",
+          "result": "SUCCEEDED",
+          "sqlObserved": "stopped",
+          "sqlDesired": "stopped",
+          "plan": "HOBBY",
+          "settlementMode": "NOT_REQUIRED",
+          "autoDeployExpected": true,
+          "compositionSameAsPassport": false,
+          "noNativeHTTP": true
+        }
+      }
+    ]
+  }
+]
