@@ -439,3 +439,7 @@ MASTER25/26→27 и CLIENT25→27: native PASS. Пара APK27 независи�
 - [x] Адресные11CONTROLLED tests и отдельный контракт будущего versioned adapter; действующие core guards сохранены.
 - [ ] Доказать полный no-wake по интерваловой телеметрии всех Compute/SQL; Usage/расход PENDING.
 - [ ] Отдельно согласовать wiring реального adapter/publisher и concurrent/region/SQL freshness guarantees. Не включать автоматически.
+
+### №27 · P22 STAGING / MASTER / CLIENT
+
+- [ ] Довести интеграцию и совместимое обновление APK после P0-проверок. [Аудит и критерии](reports/task27/AUDIT_A.md).
