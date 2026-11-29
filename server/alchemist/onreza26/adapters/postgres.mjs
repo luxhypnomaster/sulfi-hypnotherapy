@@ -5,10 +5,16 @@ import {fail,checkSession} from '../core/security.mjs';
 const number=v=>Number(v);
 export class PostgresRepository {
  constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{}}={}) {Object.assign(this,{pool,clock,inject});}
- async migrate(){await this.pool.query(await readFile(new URL('../sql/001_staging.sql',import.meta.url),'utf8'));}
- async transaction(fn) {
+ async migrate() {
+  const files = ['001_staging.sql','003_installation_authority.sql'];
+  const sql = await Promise.all(files.map(file => readFile(new URL('../sql/' + file,import.meta.url),'utf8')));
+  await this.transaction(async client => {
+   for (const migration of sql) await client.query(migration);
+  }, {applyFailureInjection: false});
+ }
+ async transaction(fn, {applyFailureInjection = true} = {}) {
   const c=await this.pool.connect();
-  try {await c.query('BEGIN ISOLATION LEVEL SERIALIZABLE');const r=await fn(c);await this.inject('beforeCommit');await c.query('COMMIT');await this.inject('afterCommit');return r;}
+  try {await c.query('BEGIN ISOLATION LEVEL SERIALIZABLE');const r=await fn(c);if(applyFailureInjection)await this.inject('beforeCommit');await c.query('COMMIT');if(applyFailureInjection)await this.inject('afterCommit');return r;}
   catch(e){try{await c.query('ROLLBACK');}catch{}throw e;}finally{c.release();}
  }
  async event(c,key,version,payload){await c.query('INSERT INTO p22_stage26.outbox(key,version,payload) VALUES($1,$2,$3) ON CONFLICT(key,version) DO NOTHING',[key,version,payload]);}
@@ -24,16 +30,24 @@ export class PostgresRepository {
    }
    await c.query('INSERT INTO p22_stage26.installations VALUES($1,$2) ON CONFLICT DO NOTHING',[iid,u.uid]);
    if((await c.query('SELECT uid FROM p22_stage26.installations WHERE iid=$1',[iid])).rows[0].uid!==u.uid)fail('INSTALLATION_OWNER_MISMATCH',403);
+   const installation = (await c.query(
+    'SELECT blocked,generation FROM p22_stage26.installation_security WHERE iid=$1',[iid])).rows[0];
+   if (installation?.blocked) fail('INSTALLATION_BLOCKED',403);
+   const generation = installation?.generation ?? 0;
    const role=(await c.query('SELECT role_version FROM p22_stage26.authority WHERE uid=$1',[u.uid])).rows[0];
-   await c.query('INSERT INTO p22_stage26.sessions(sid,uid,iid,request_id,expires_at,role_version,scopes) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(uid,iid,request_id) DO NOTHING',[randomUUID(),u.uid,iid,requestId,this.clock()+300,role.role_version,JSON.stringify(['client:public'])]);
+   await c.query('INSERT INTO p22_stage26.sessions(sid,uid,iid,request_id,expires_at,role_version,scopes,installation_generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(uid,iid,request_id) DO NOTHING',[randomUUID(),u.uid,iid,requestId,this.clock()+300,role.role_version,JSON.stringify(['client:public']),generation]);
    const r=(await c.query('SELECT sid FROM p22_stage26.sessions WHERE uid=$1 AND iid=$2 AND request_id=$3',[u.uid,iid,requestId])).rows[0];
    const session=await this.session(r.sid,c);if(session.revoked||session.expiresAt<=this.clock())fail('NEW_REQUEST_REQUIRED',409);
    await this.event(c,'session:'+session.sid,session.version,session);return session;
   });
  }
  async session(sid,c=this.pool) {
-  const r=(await c.query('SELECT s.*,a.role_version AS current_role_version,a.role,a.can_manage_subordinate_roles FROM p22_stage26.sessions s JOIN p22_stage26.authority a USING(uid) WHERE sid=$1',[sid])).rows[0];
-  return r?{sid:r.sid,uid:r.uid,iid:r.iid,expiresAt:number(r.expires_at),roleVersion:number(r.current_role_version),revoked:r.revoked||number(r.role_version)!==number(r.current_role_version),scopes:r.scopes,version:number(r.version),role:r.role,canManageSubordinateRoles:r.can_manage_subordinate_roles}:null;
+  const r=(await c.query(`SELECT s.*,a.role_version AS current_role_version,a.role,
+    a.can_manage_subordinate_roles,
+    (COALESCE(i.blocked,false) OR COALESCE(i.generation,0) <> s.installation_generation) AS installation_denied
+    FROM p22_stage26.sessions s JOIN p22_stage26.authority a USING(uid)
+    LEFT JOIN p22_stage26.installation_security i USING(iid) WHERE sid=$1`,[sid])).rows[0];
+  return r?{sid:r.sid,uid:r.uid,iid:r.iid,expiresAt:number(r.expires_at),roleVersion:number(r.current_role_version),revoked:r.revoked||r.installation_denied||number(r.role_version)!==number(r.current_role_version),scopes:r.scopes,version:number(r.version),role:r.role,canManageSubordinateRoles:r.can_manage_subordinate_roles}:null;
  }
  async revoke(sid) {return this.transaction(async c=>{
   const r=(await c.query('UPDATE p22_stage26.sessions SET revoked=true,version=version+1 WHERE sid=$1 AND NOT revoked RETURNING version',[sid])).rows[0];

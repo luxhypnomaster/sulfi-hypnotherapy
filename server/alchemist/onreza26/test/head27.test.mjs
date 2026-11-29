@@ -103,3 +103,70 @@ test('projection coalesces pending SQL HEAD and an old delivery leaves newer int
   const pending = await data.repo.pending(16);
   assert.ok(pending.some(row => row.key.startsWith('session:')));
 });
+
+test('SQL installation block survives role and login changes; reopening needs a new session', async t => {
+  const data = await fixture();
+  t.after(() => data.close());
+  const scope = 'client:public';
+  const claims = data.claims(data.session);
+  await data.owner();
+  await data.repo.publish(claims, {
+    requestId: 'before-block', snapshot: data.snapshot(), expectedRevision: 0,
+  });
+  assert.equal((await data.repo.readPublicCatalog(claims, {scope})).catalogRevision, 1);
+  await data.pool.query(
+    'INSERT INTO p22_stage26.installation_security(iid,blocked,generation) VALUES($1,true,1)',
+    [data.session.iid]);
+  await assert.rejects(data.repo.readPublicCatalog(claims, {scope}), {code: 'SESSION_REVOKED'});
+  await assert.rejects(
+    data.repo.restore(data.proof(), data.session.iid, 'refresh-after-block'), {code: 'INSTALLATION_BLOCKED'});
+  await data.pool.query(
+    "UPDATE p22_stage26.authority SET role='ADMIN',role_version=role_version+1 WHERE uid=$1",
+    [data.session.uid]);
+  await assert.rejects(
+    data.repo.restore(data.proof(), data.session.iid, 'new-role-login'), {code: 'INSTALLATION_BLOCKED'});
+  const other = await data.repo.restore(data.proof(), 'installation_b', 'new-device');
+  assert.equal(other.uid, data.session.uid);
+  assert.equal((await data.repo.readPublicCatalog(data.claims(other), {scope})).catalogRevision, 1);
+  await assert.rejects(
+    data.repo.restore(data.proof(), data.session.iid, 'still-blocked'), {code: 'INSTALLATION_BLOCKED'});
+
+  // An explicit fixture state transition represents the future audited OWNER command.
+  await data.pool.query(
+    'UPDATE p22_stage26.installation_security SET blocked=false,generation=2 WHERE iid=$1',
+    [data.session.iid]);
+  assert.equal((await data.repo.session(data.session.sid)).revoked, true);
+  const reopened = await data.repo.restore(data.proof(), data.session.iid, 'new-after-unblock');
+  assert.equal(reopened.revoked, false);
+  assert.equal(reopened.uid, data.session.uid);
+  await data.repo.migrate();
+  assert.equal((await data.repo.session(data.session.sid)).revoked, true);
+  assert.equal((await data.repo.session(reopened.sid)).revoked, false);
+});
+
+test('installation authority migration preserves a session from the previous schema', async t => {
+  const {PGlite} = await import('@electric-sql/pglite');
+  const {readFile} = await import('node:fs/promises');
+  const {PostgresRepository} = await import('../adapters/postgres.mjs');
+  const db = new PGlite();
+  t.after(() => db.close());
+  const client = {
+    query: async (sql, args) => args ? db.query(sql, args) : (await db.exec(sql)).at(-1),
+    release() {},
+  };
+  await db.exec(await readFile(new URL('../sql/001_staging.sql', import.meta.url), 'utf8'));
+  await db.exec(`
+    INSERT INTO p22_stage26.identities VALUES ('old-uid','urn:alchemist:synthetic-idp','synthetic-old');
+    INSERT INTO p22_stage26.authority(uid) VALUES ('old-uid');
+    INSERT INTO p22_stage26.installations VALUES ('old-install','old-uid');
+    INSERT INTO p22_stage26.sessions(sid,uid,iid,request_id,expires_at,role_version,scopes)
+     VALUES ('old-session','old-uid','old-install','old-request',2000000000,1,'["client:public"]');
+  `);
+  const repository = new PostgresRepository({query: client.query, connect: async () => client});
+  await repository.migrate();
+  const session = await repository.session('old-session');
+  assert.equal(session.uid, 'old-uid');
+  assert.equal(session.iid, 'old-install');
+  assert.equal(session.revoked, false);
+  assert.deepEqual(session.scopes, ['client:public']);
+});
