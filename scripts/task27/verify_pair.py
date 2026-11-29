@@ -32,13 +32,29 @@ def verify(path, edition, tools, unsigned_smoke):
     require(metadata is not None, "APK_PACKAGE_METADATA_MISSING")
     package, code, version = metadata.groups()
     require(package == PACKAGES[edition] and int(code) > 29, "APK_IDENTITY_CHANGED")
-    require("sdkVersion:'24'" in result and "targetSdkVersion:'36'" in result, "APK_SDK_DRIFT")
+    require(re.search(r"^(?:minSdkVersion|sdkVersion):'24'$", result, re.MULTILINE)
+            and "targetSdkVersion:'36'" in result, "APK_SDK_DRIFT")
     require("application-debuggable" not in result, "APK_DEBUGGABLE")
     resources = subprocess.run(
         [str(tools / "aapt2"), "dump", "resources", str(path)],
         check=True, text=True, capture_output=True,
     ).stdout
-    require(("mipmap/ic_launcher_client" in resources) == (edition == "client"),
+    icon_name = "ic_launcher_client" if edition == "client" else "ic_launcher"
+    icon = re.search(
+        rf"\bresource\s+(0x[0-9a-fA-F]+)\s+(?:[^\s:]+:)?mipmap/{icon_name}\b",
+        resources,
+    )
+    manifest = subprocess.run(
+        [str(tools / "aapt2"), "dump", "xmltree", "--file", "AndroidManifest.xml", str(path)],
+        check=True, text=True, capture_output=True,
+    ).stdout
+    reference = re.search(
+        r"\bA:\s+(?:http://schemas\.android\.com/apk/res/)?android:icon"
+        r"(?:\([^)]*\))?=@(0x[0-9a-fA-F]+)", manifest,
+    )
+    require(icon is not None and reference is not None and
+            int(icon.group(1), 16) == int(reference.group(1), 16) and
+            ("mipmap/ic_launcher_client" in resources) == (edition == "client"),
             "APK_ICON_RESOURCE_DRIFT")
     signer = subprocess.run(
         [str(tools / "apksigner"), "verify", "--verbose", "--print-certs", str(path)],
