@@ -19,7 +19,16 @@
   "temporaryTTLSeconds": 1200,
   "noTTLAllowedOnlyAfterVerifiedCleanup": true,
   "writesStarted": false,
-  "cleanup": "NOT_STARTED",
+  "cleanup": {
+    "status": "CLEANUP_VERIFIED",
+    "verifiedMiss": 8,
+    "residualLabels": [],
+    "scopeOnlyCurrentRun": true,
+    "nativeReleaseBound": true
+  },
   "crashRecovery": "reuse this runId with server run binding, fresh memory capability; fixed cleanup only before any new experiment",
-  "containsCredentialsOrProviderIDs": false
+  "containsCredentialsOrProviderIDs": false,
+  "nativeHTTP": 4,
+  "lastRequestAt": "2026-11-29T16:15:22.416430+00:00",
+  "cleanupAt": "2026-11-29T16:15:10.846488+00:00"
 }

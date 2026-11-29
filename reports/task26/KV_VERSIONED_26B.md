@@ -20,3 +20,9 @@
 Read-only preflight 16:08:39–16:08:44 UTC: exact target совпал, HOBBY ACTIVE / NOT_REQUIRED, SQL stopped, прежний application deployment сохранён. Composition отличается от старого паспорта после подготовленного окна 26.11; application/source не менялись. Старое окно истекло, native HTTP и versioned writes до возобновления: 0.
 
 Новая capability только в памяти, окно до 16:32:33 UTC; runId прежнего заранее сохранённого журнала. Единственный code push: curated `d9725700e6d2beec4547dd135a71c95075a6e6e5`, source `4189d558284918e17ee04436d26e8c3ac1152996`. Все 26 runtime hashes совпали. Изменены только native probe и SOURCE_PIN; существующий auto-deploy включён, ручной второй deploy не запускается. Записи KV пока не начаты; после observed release сначала адресная recovery-cleanup.
+
+## B1 — LIVE PASS 29.11, 16:15 UTC
+
+Один Git build curated d972570, source4189d55: LIVE; serving observed указывает новый deployment. Завершение control-plane transition ещё ожидается, второй deploy не запускался. Native Functions bound=true.
+
+Запросы 1–4: отказ без capability401; неизвестная операция422; обязательная recovery cleanup вернула CLEANUP_VERIFIED/8miss/0residual; native list пустого run-prefix дал complete=true/pages1. Записей пока0. Реальный cursor и версия будут проверены в B2. Старые reader/publisher/HEAD guards сохранены. Отдельная capability не является NRZ_TOKEN, окно до16:32:33UTC. Журнал с точными ключами обновлён на Drive перед первыми записями.
