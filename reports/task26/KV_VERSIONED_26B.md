@@ -26,3 +26,11 @@ Read-only preflight 16:08:39–16:08:44 UTC: exact target совпал, HOBBY AC
 Один Git build curated d972570, source4189d55: LIVE; serving observed указывает новый deployment. Завершение control-plane transition ещё ожидается, второй deploy не запускался. Native Functions bound=true.
 
 Запросы 1–4: отказ без capability401; неизвестная операция422; обязательная recovery cleanup вернула CLEANUP_VERIFIED/8miss/0residual; native list пустого run-prefix дал complete=true/pages1. Записей пока0. Реальный cursor и версия будут проверены в B2. Старые reader/publisher/HEAD guards сохранены. Отдельная capability не является NRZ_TOKEN, окно до16:32:33UTC. Журнал с точными ключами обновлён на Drive перед первыми записями.
+
+## B2 — LIVE + CONTROLLED PASS 29.11, 16:17:53 UTC
+
+Native запросы5–12: seed V1/V2/neighbor → V2; sweep удалил только V1; publish V3 сохранил V2; late identical V1 → снова V3; второй sweep удалил только V1. Пагинация limit2 реально дала2–3страницы. Два объекта с bad hash/wrong scope отклонены, missing объект отклонён; invalid fixtures удалены в finally. Максимум5ключей одновременно.
+
+Отдельная no-TTL запись создана после проверенного cleanup, точный ключ уже в Git/Drive журнале. После повторного чтения журнала controller выполнил live recovery: wasPresent=true, deletion/miss verified. Это проверка восстановления по журналу (CONTROLLED recovery orchestration + LIVE get/delete), не принудительная авария ONREZA и не доказательство бесконечного хранения.
+
+High-water downgrade/equal-revision conflict и incomplete/error/cursor-cycle no-cleanup — CONTROLLED, ранее11 testsPASS; provider lag не имитируется как LIVE. Выбор max visible и cleanup на текущем регионе не гарантируют SQL freshness/global consistency. V2/V3/neighbor оставлены доB3, остальные ключи удалены. Всего12/30nativeHTTP, повторных code deploy0. Следующий шаг: естественный idle, один select, затемB4cleanup/closure.
