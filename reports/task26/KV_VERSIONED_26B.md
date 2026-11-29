@@ -34,3 +34,9 @@ Native запросы5–12: seed V1/V2/neighbor → V2; sweep удалил то
 Отдельная no-TTL запись создана после проверенного cleanup, точный ключ уже в Git/Drive журнале. После повторного чтения журнала controller выполнил live recovery: wasPresent=true, deletion/miss verified. Это проверка восстановления по журналу (CONTROLLED recovery orchestration + LIVE get/delete), не принудительная авария ONREZA и не доказательство бесконечного хранения.
 
 High-water downgrade/equal-revision conflict и incomplete/error/cursor-cycle no-cleanup — CONTROLLED, ранее11 testsPASS; provider lag не имитируется как LIVE. Выбор max visible и cleanup на текущем регионе не гарантируют SQL freshness/global consistency. V2/V3/neighbor оставлены доB3, остальные ключи удалены. Всего12/30nativeHTTP, повторных code deploy0. Следующий шаг: естественный idle, один select, затемB4cleanup/closure.
+
+## B3 — native read PASS / no-wake PARTIAL
+
+Deployment завершился FINISHED/SUCCEEDED (control readback16:19:41UTC). Последняя запись/recovery закончилась16:17:53UTC; после подтверждённого завершения deployment дополнительно выдержан idle60s без Function/health/SQL query.
+
+Один select #13 начался16:20:50.787568UTC:200/MAX_VISIBLE_VALID/V3, hash совпал с B2; latency1929.22ms, nativeReleaseBound=true. SQL observed/desiredstopped в точках16:18:53.997957 и16:21:02.358478UTC. Это POINT_ONLY, не непрерывный интервал. Compute global process telemetry недоступна; Usage/BFU/CU/новые денежные данные PENDING. Никакого доказательства краткого/глобального отсутствия wake нет: T26-25 PARTIAL. Повтор Function read ради того же результата не выполнялся.

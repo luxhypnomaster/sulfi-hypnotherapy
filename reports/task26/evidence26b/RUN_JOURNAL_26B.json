@@ -28,7 +28,7 @@
   },
   "crashRecovery": "reuse this runId with server run binding, fresh memory capability; fixed cleanup only before any new experiment",
   "containsCredentialsOrProviderIDs": false,
-  "nativeHTTP": 12,
-  "lastRequestAt": "2026-11-29T16:17:51.655252+00:00",
+  "nativeHTTP": 13,
+  "lastRequestAt": "2026-11-29T16:20:50.787436+00:00",
   "cleanupAt": "2026-11-29T16:15:10.846488+00:00"
 }
