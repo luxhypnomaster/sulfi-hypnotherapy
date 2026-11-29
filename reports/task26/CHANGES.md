@@ -1,3 +1,13 @@
+# Дополнение №26-Б · 29.11.2026
+
+Изменён только существующий native-probe.nrz-fn.mjs: fixed kv-versioned operation, server-boundrunId, whitelist8journalkeys, immutable≤512Bdocs, scoped boundedlist, numericmaxvalid/hash/scopeverification, controlledhigh-water, verifiedsweepV1, known-keyfallback, exactcleanup8keys иотдельныйnoTTLrecovery. Прежние sql-read/kv-order и общиеauth/expiry/method/path/bodyguards сохранены; liveстарыеsql/orderопыты не повторялись. Реальные core/reader.mjs, publisher.mjs, adapters/kv.mjs иroutes не изменены.
+
+Добавлены version_probe26b.test.mjs, saved-observations verifier scripts/task26/verify_trace26b.py, versionedcontract, checkpoints/evidence. Единственный deploy curated d972570/source4189d55: два файла nativeprobe/SOURCE_PIN. Config window временный, modeoff подтверждён403. Новых ресурсов илиизменений приложений/main/GAS6 нет.
+
+---
+
+# История
+
 # Выполненные изменения разрешённого продолжения
 
 - Scoped owner exception в stagingTargetPlan: только совпавшие workspace/project, Hobby, logicalEnvironment=staging; без глобального fallback на Production или upgrade.

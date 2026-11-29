@@ -1,3 +1,18 @@
+# Итог после №26-Б: 26 критериев, 11PASS /15PARTIAL
+
+Прежние22строки не изменены. Статусы PASS относятся к ограниченному эксперименту и указанному уровню доказательств, не полномуP22/Android.
+
+|ID|Статус|Уровень|Факт|
+|---|---|---|---|
+|T26-23|PASS|LIVE+DOCUMENTED|Real limit2 pages2/3; neighbor filtered; omittedttl write/get/delete verified; no indefinite persistence/global consistency claim|
+|T26-24|PASS|LIVE+CONTROLLED|V1/V2/V3 lateV1 and invalid fixtures LIVE; incomplete/cycle/highwater controlled; maxvisible not SQLfresh; real publisher disabled|
+|T26-25|PARTIAL|LIVE|V3 read200 1929.22ms; SQLstopped pointsonly; allCompute interval unavailable; UsagePENDING; no full no-wake PASS|
+|T26-26|PASS|LIVE+CONTROLLED|16/30nativeHTTP max5keys onecodebuild; 8miss; modeoff403 after propagation; HOBBY ACTIVE same resources SQLstopped; credentials closed separately|
+
+---
+
+# Сохранённая матрица предыдущего этапа
+
 # Итоговая текущая матрица22
 
 8PASS /14PARTIAL; уровеньLOCAL/LIVE указан в строке. Это не готовность всегоP22 илиAndroid.

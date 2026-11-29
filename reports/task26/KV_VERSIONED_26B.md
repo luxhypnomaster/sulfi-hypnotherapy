@@ -46,3 +46,7 @@ Deployment завершился FINISHED/SUCCEEDED (control readback16:19:41UTC)
 #14 16:21:37.453834UTC: CLEANUP_VERIFIED/8miss/0residual, только точные ключи текущего run, послеB3. Config modeoff принят16:21:49.463799UTC. Первый closure #15 через3.6s ещё200/NO_VALID_OBJECT — настройка не успела примениться к Function. Никаких новых записей; прежний журнал очищен. Это зафиксированный отрицательный результат, не закрытый PASS по одному configPUT.
 
 Readback16:22:46 показал desired/observed release match при той же application deployment. Один обоснованный повтор #16 16:22:52.844350UTC получил403/DIAGNOSTIC_WINDOW_CLOSED до expiry16:32:33. Больше closure повторов не требуется. Всего16/30 nativeHTTP, один code build. SQL по финальной промежуточной точке stopped, один прежний Service/SQL; HobbyACTIVE/NOT_REQUIRED. Штатный config rollout ещёEXECUTING, без второго code build/rollback/health/SQLquery; ждём FINISHED и затем сохраняем private passport и окончательный checkpoint.
+
+## B4 — FINAL
+
+Финальныйcontrolreadback FINISHED/SUCCEEDED; тотжекод/deployment, одинпрежнийService/SQL, SQLstopped/0.25CU, HobbyACTIVE/NOT_REQUIRED. Очистка8miss иmodeoff403 подтверждены доexpiry. Секретныйпроцесс закрытпослесохраненияprivateпаспортa. См. FINAL_TRACE иотдельный CLOSED_PROCESS receipt. T26-23/24/26 PASSвграницахопыта, T26-25 PARTIAL. NativeHTTP16, codebuild1, maxkeys5.

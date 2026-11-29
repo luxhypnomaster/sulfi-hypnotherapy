@@ -1,3 +1,26 @@
+# №26-Б — завершён узкий эксперимент, общий результат PARTIAL · 29.11.2026
+
+B0–B4 выполнены в прежнем protocol22-staging/Hobby. T26-23 PASS, T26-24 PASS в границах синтетического эксперимента, T26-25 PARTIAL, T26-26 PASS. Предыдущие22критерия не пересматривались: итоговая матрица26 — 11PASS/15PARTIAL. Это не готовность полного P22.
+
+- Native list/get/delete подтверждены на настоящем Function binding; limit2 дал2–3страницы, соседний scope исключён. Никаких KVv2/admin test-invoke.
+- Неизменяемые V1/V2/V3: max visible выбран численно; late identicalV1 не вытеснилаV3; оба sweep удаляли толькоV1 с сохранением проверенныхV2/V3. Badhash/wrong scope/missing отклонены, фикстуры убраны.
+- Native set без ttl принят, отдельная запись найдена и удалена по заранее сохранённому журналу. Бесконечная долговечность не доказана. Recovery orchestration CONTROLLED, реальныеget/delete LIVE, авария провайдера не инсценировалась.
+- После окончания deployment и idle60s один Function-only select вернулV3: 16:20:50.787568UTC,1929.22ms. SQL stopped до/после; непрерывной телеметрии SQL и всех Compute нет. No-wake PARTIAL, Usage/BFU/CU/денежная стоимость PENDING.
+- Все8точных ключей журнала проверены отсутствующими. Modeoff: первый слишком ранний запрос ещё200; после readback применения второй получил403 в16:22:52UTC доexpiry16:32:33. Config propagation не равна мгновенному закрытию. Всего16/30nativeHTTP, максимум5ключей, один code build; повторного deploy/rollback нет.
+- Финальный control readback FINISHED/SUCCEEDED, тот же deployment, один существующийService/SQL, SQLstopped/0.25CU, HOBBY ACTIVE/NOT_REQUIRED. Постоянные размеры/idle, тарифы/ACL и ресурсы не менялись. Секреты только в закрытом процессе; закрытый паспорт обновлён отдельно.
+
+Исходный application code: `4189d558284918e17ee04436d26e8c3ac1152996`; curated deployment commit: `d9725700e6d2beec4547dd135a71c95075a6e6e5`. PR77 остаётся OPEN DRAFT, base feat/task22-server-ratings-admin; main/GAS6/Android/№25 не затронуты. 26 runtime file hashes сверены до push; provider serving/deployment provenance подтверждена, но независимого скачивания и побайтовой проверки provider runtime image нет.
+
+Проверки: ранее сохранённые11адресныхCONTROLLED Node tests PASS, provider CLI принял2Functions/3правила. Без повторных69/Flutter/APK/Android прогонов. Дополнительно выполнен проверяемый аудит сохранённых live observations, не физический или новый provider тест.
+
+Осталось: глобальная process/event telemetry для no-wake; multi-region/lag/concurrent publishers, SQL freshness и wiring реального versioned adapter. Существующие reader/publisher guards не ослаблены. Минимальный следующий шаг будущего№27 — согласовать versioned contract и достаточную provider telemetry, затем отдельный adapter gate. №27 сейчас не создавался. [Контракт](../../docs/task26/VERSIONED_KV_CONTRACT_26B.md).
+
+Доказательства: KV_VERSIONED_26B.md, evidence26b/FINAL_TRACE_26B.json, RUN_JOURNAL_26B.json, OBSERVATION_AUDIT_26B.json и checkpoint-файлыB0–B4. [PR77](https://github.com/luxhypnomaster/sulfi-hypnotherapy/pull/77) · [Drive](https://drive.google.com/drive/folders/1h0KUMDdr6eh86QZF00SRHd7GaxxoFylE).
+
+---
+
+# История №26/26-А (сохранена без переоценки прежних критериев)
+
 # Окончательный readback разрешённого продолжения
 
 25.11.2026 19:34UTC: повторный deploy, откат официальным CLI и возврат завершены. Наблюдается второй Git deployment, FINISHED/SUCCEEDED/activeEverywhere=true. Проверены health200 и закрытая диагностика 403. SQL observed/desiredstopped. Один Service,3deploymentrecords (незавершённая исходная CLI +2Git); откат не создавал новый build. Новые composition IDs после активации отличаются от исходных retainedrelease IDs — проверены фактически обслуживающие deployment/member.

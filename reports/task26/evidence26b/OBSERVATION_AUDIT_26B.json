@@ -1,0 +1,7 @@
+{
+  "status": "PASS_SAVED_OBSERVATIONS_AUDIT",
+  "nativeHTTP": 16,
+  "cleanupMisses": 8,
+  "noWake": "PARTIAL_INSUFFICIENT_INTERVAL_TELEMETRY",
+  "testsArePhysicalAndroid": false
+}

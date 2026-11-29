@@ -1,3 +1,17 @@
+# №26-Б — новые проверки
+
+- CONTROLLED: 11PASS/0FAIL/0SKIP в сохранённом TARGETED_TESTS_26B.log (26.11); существующие3security + новые8versioning checks. Повтор на неизменённом коде не выполнялся.
+- CLI official runtime:2Functions/3rules приняты, CLI_FUNCTION_CHECK_26B.json. Это локальный runtime acceptance, не LIVE invocation.
+- LIVE29.11:16nativeHTTP. Защита401/422; recoverycleanup8miss; listlimit2иcursor; V1/V2/V3; lateV1; verifiedV1sweep; badhash/scope/missing; отдельныйnoTTLget/delete; одинpost-idlereadV3; финальнаяcleanup8miss; первыйclosureслишкомранний200, одинобоснованныйповторпослеreadback403.
+- No-wake PARTIAL:1929.22ms не доказываетсон. SQLbefore/afterstopped, intervalcoveragePOINT_ONLY; ComputeintervalUNAVAILABLE. Usage/BFU/CU/moneyPENDING.
+- АудитFINAL_TRACE скриптомverify_trace26b.py: PASS_SAVED_OBSERVATIONS_AUDIT. Это проверка полноты сохранённых наблюдений, не дополнительныйE2E.
+- Finite Git auto-deploy один: ожидаемое штатное300sнаблюдение; последующийmodeoffconfigrollout неcodebuild. Ручнойduplicate deploy/rollback/repeatedhealth/SELECT1/orderперепроверки не запускались. Двеclosureпроверки отличались состоянием примененияконфигурации; слепыхповторовсбоев нет.
+- Flutter/APK/Gradle/emulator/Android иполные69Node tests NOT_RUN в26-Б: внеузкойзадачи/коднеизменён. Не заявленыrealIAM/SQLmigration/outbox/HEAD/clientP22PASS.
+
+---
+
+# История
+
 # Окончательный readback разрешённого продолжения
 
 25.11.2026 19:34UTC: повторный deploy, откат официальным CLI и возврат завершены. Наблюдается второй Git deployment, FINISHED/SUCCEEDED/activeEverywhere=true. Проверены health200 и закрытая диагностика 403. SQL observed/desiredstopped. Один Service,3deploymentrecords (незавершённая исходная CLI +2Git); откат не создавал новый build. Новые composition IDs после активации отличаются от исходных retainedrelease IDs — проверены фактически обслуживающие deployment/member.

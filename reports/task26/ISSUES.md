@@ -1,3 +1,17 @@
+# Актуальный остаток №26-Б · 29.11.2026
+
+1. T26-25 PARTIAL: нет non-waking interval coverage всех Compute процессов и SQLevents. До/послеstopped недостаточно. API/панельUsage/денежныеполяPENDING, повторногобиллинговогоисследования нет.
+2. Региональная list/get видимость и concurrent publishers не дают гарантированно последнюю SQLrevision. Clienthigh-waterтолькомодель; приложение/реальныйpublisher/adapterнеподключены. Hashнеподтверждаетавтора.
+3. NoTTLsignature/get/delete/recovery подтверждены; бессрочнаядолговечность/аварияпровайдеранепроверены. РеальномуHEAD TTLнельзянавязыватьиздиагностики.
+4. ConfigPUT200 неозначаетнемедленныйmodeoff. Слишкомраннийclosureчерез3.6sдал200; послеdesired/observedmatchполучен403 доexpiry. Независимыйexpiryобязателен; никакихновыхпроб/rollbackпослезакрытия.
+5. ProviderprovenanceпоGit/deployment/serving, независимыйhashimageнеполучен. Предыдущие22критериясохраненыкакбыли. НетAndroid/fullP22приёмки.
+
+Cleanup/closure подтверждены; остаточныхключейнет. Прежнийreleasepinсохранёнвзакрытомпаспорте. NRZ_TOKEN/отдельнаяcapabilityнепубликовались. Дополнительныхдействийвладельцадлязакрытияопытанетребуется.
+
+---
+
+# Исторические блокеры и их состояние на прежних этапах
+
 # Актуальные ограничения после развёртывания
 
 RESOLVED: токен, выбор target на Hobby (узкое разрешение владельца), создание постоянных ресурсов, native SQL connect из ONREZA, HTTPS минимум, curated provider-side Git build. Не требовать новый токен/Pro/ПК.
