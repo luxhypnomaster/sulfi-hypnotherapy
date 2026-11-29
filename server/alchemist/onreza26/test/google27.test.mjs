@@ -94,3 +94,13 @@ test('migration operation denies unauthorized or expired calls before the reposi
  await assert.rejects(invoke(token),{code:'MIGRATION_WINDOW_CLOSED'});
  assert.equal(calls,1);
 });
+
+test('the runtime synthetic window expires before credentials or SQL are accessed', async t => {
+ const server = createServer(handler({enabled:true,repository:{},syntheticUntil:999,clock:()=>1000}));
+ t.after(() => new Promise(resolve => server.close(resolve)));
+ server.listen(0,'127.0.0.1');
+ await once(server,'listening');
+ const response = await fetch('http://127.0.0.1:'+server.address().port+'/_staging/session/restore',{method:'POST'});
+ assert.equal(response.status,403);
+ assert.equal((await response.json()).error,'STAGING_WINDOW_CLOSED');
+});

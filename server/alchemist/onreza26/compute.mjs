@@ -2,7 +2,7 @@ import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
 import {sign,verify,secret,fail} from './core/security.mjs';
 import {migrationOperation} from './core/staging_migration.mjs';
-export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,enabled=false,clock=()=>Math.floor(Date.now()/1000)}={}) {
+export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
  return async function(req,res) {
   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
   try {
@@ -11,6 +11,11 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
     '/_staging/catalog/sql-head','/_staging/catalog/snapshot','/_staging/ops/migrate'].includes(req.url))return reply(404,{error:'NOT_FOUND'});
    if(req.method!=='POST')return reply(405,{error:'METHOD_NOT_ALLOWED'});
    if(!enabled||!repository)fail('STAGING_SYNTHETIC_DISABLED');
+   if (syntheticUntil !== null &&
+       (!Number.isSafeInteger(syntheticUntil) || syntheticUntil <= clock() ||
+        syntheticUntil > clock() + 1200)) {
+    fail('STAGING_WINDOW_CLOSED',403);
+   }
    const bearer=req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_.-]+)$/)?.[1];
    if (req.url === '/_staging/ops/migrate') {
     if (!applyMigration) fail('MIGRATION_WINDOW_CLOSED',403);
@@ -96,7 +101,10 @@ export async function start(env=process.env) {
     clock:() => Math.floor(Date.now()/1000),
   })
   : null;
- const server=createServer(handler({repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,enabled}));
+ const server=createServer(handler({
+  repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,enabled,
+  syntheticUntil:synthetic ? Number(env.P22_MIGRATION_UNTIL) : null,
+ }));
  const port=Number(env.PORT||3000);if(!Number.isSafeInteger(port)||port<1||port>65535)fail('INVALID_PORT');
  server.listen(port,'0.0.0.0');return server;
 }
