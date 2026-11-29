@@ -13,13 +13,14 @@ class Course22Store {
   Course22Store(this.db, {required this.owner});
   final Database db;
   final String? Function() owner;
-  String _key(String id) => 'course22:${digest22([owner(), id])}';
+  String _key(String id, String? account) =>
+      'course22:${digest22([account, id])}';
   Future<Map<String, dynamic>?> load(String id) async {
     final a = owner(),
         r = await db.query(
           'app_settings',
           where: 'name=?',
-          whereArgs: [_key(id)],
+          whereArgs: [_key(id, a)],
         );
     if (a != owner() || r.isEmpty) return null;
     return Map<String, dynamic>.from(jsonDecode(r.single['value'] as String));
@@ -40,29 +41,36 @@ class Course22Store {
         )) {
       throw const FormatException('COURSE_SCHEMA');
     }
-    final a = owner(), old = await load(definition['contentId']);
-    if (old != null &&
-        old['definition']['revisionId'] != definition['revisionId']) {
-      throw const FormatException('COURSE_REVISION_REQUIRES_NEW_RUN');
-    }
+    final a = owner();
+    final key = _key(definition['contentId'], a);
     final hash = digest22(definition);
-    if (old != null && old['hash'] != hash) {
-      throw const FormatException('IMMUTABLE_COURSE_CONFLICT');
-    }
     await db.transaction((tx) async {
       if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+      final existing = await tx.query(
+        'app_settings',
+        where: 'name=?',
+        whereArgs: [key],
+      );
+      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+      if (existing.isNotEmpty) {
+        final old = jsonDecode(existing.single['value'] as String);
+        if (old['definition']['revisionId'] != definition['revisionId']) {
+          throw const FormatException('COURSE_REVISION_REQUIRES_NEW_RUN');
+        }
+        if (old['hash'] != hash) {
+          throw const FormatException('IMMUTABLE_COURSE_CONFLICT');
+        }
+        return; // Idempotent fetch never rewrites progress or execution bindings.
+      }
       await tx.insert('app_settings', {
-        'name': _key(definition['contentId']),
-        'value': jsonEncode(
-          old ??
-              {
-                'definition': definition,
-                'hash': hash,
-                'cursor': 0,
-                'completed': <String>[],
-              },
-        ),
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
+        'name': key,
+        'value': jsonEncode({
+          'definition': definition,
+          'hash': hash,
+          'cursor': 0,
+          'completed': <String>[],
+        }),
+      });
     });
   }
 
@@ -115,7 +123,7 @@ class Course22Store {
       final rows = await tx.query(
         'app_settings',
         where: 'name=?',
-        whereArgs: [_key(id)],
+        whereArgs: [_key(id, a)],
       );
       if (rows.isEmpty || a != owner()) {
         throw const FormatException('COURSE_SCOPE');
@@ -138,7 +146,7 @@ class Course22Store {
       c['cursor'] = cursor + 1;
       c['completed'] = [...c['completed'], run.id];
       await tx.insert('app_settings', {
-        'name': _key(id),
+        'name': _key(id, a),
         'value': jsonEncode(c),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     });
@@ -154,7 +162,7 @@ class Course22Store {
       final rows = await tx.query(
         'app_settings',
         where: 'name=?',
-        whereArgs: [_key(id)],
+        whereArgs: [_key(id, a)],
       );
       if (rows.isEmpty || a != owner()) {
         throw const FormatException('COURSE_SCOPE');
@@ -179,7 +187,7 @@ class Course22Store {
       }
       c['bindings'] = {...?c['bindings'], run.id: binding};
       await tx.insert('app_settings', {
-        'name': _key(id),
+        'name': _key(id, a),
         'value': jsonEncode(c),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     });

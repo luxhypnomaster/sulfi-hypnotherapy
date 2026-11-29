@@ -114,6 +114,42 @@ void main() {
       await f.close();
     }
   });
+  test('27 concurrent editions cannot overwrite an installed course', () async {
+    final f = await Fixture15.open();
+    try {
+      final store = Course22Store(f.db, owner: () => 'fixture-account');
+      Future<String> install(String revision) async {
+        try {
+          await store.installDefinition({
+            'contentId': 'one-course',
+            'revisionId': revision,
+            'programs': [
+              {'contentId': 'program', 'revisionId': 'r1', 'sha256': 'a' * 64},
+            ],
+          });
+          return revision;
+        } on FormatException catch (e) {
+          return e.message;
+        }
+      }
+
+      final outcomes = await Future.wait([
+        install('edition-1'),
+        install('edition-2'),
+      ]);
+      expect(
+        outcomes.where((r) => r == 'COURSE_REVISION_REQUIRES_NEW_RUN'),
+        hasLength(1),
+      );
+      final accepted = outcomes.singleWhere((r) => r.startsWith('edition-'));
+      expect(
+        (await store.load('one-course'))!['definition']['revisionId'],
+        accepted,
+      );
+    } finally {
+      await f.close();
+    }
+  });
   test('22 playback intervals merge repetition; seek/discontinuity and pause never invent exposure', () {
     final p = Playback22Evidence();
     p.sample('A', 0, 0, playing: true, durationMs: 1000);

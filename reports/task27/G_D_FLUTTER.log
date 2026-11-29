@@ -1,0 +1,23 @@
+00:00 +0: loading /dev/shm/task27/repo/test/task22_models_test.dart
+00:00 +0: /dev/shm/task27/repo/test/task22_models_test.dart: 22 Node/Dart milli golden; null professional/weighted and N1 preliminary
+00:00 +1: /dev/shm/task27/repo/test/task22_models_test.dart: 22 exact course cursor/binding survives cold store; skip/early exit no advance; deletion/forks protected
+00:00 +2: /dev/shm/task27/repo/test/task22_models_test.dart: 27 concurrent editions cannot overwrite an installed course
+00:00 +3: /dev/shm/task27/repo/test/task22_models_test.dart: 22 playback intervals merge repetition; seek/discontinuity and pause never invent exposure
+00:00 +4: /dev/shm/task27/repo/test/task22_models_test.dart: 22 actual SessionEngine sampled playback checkpoint preserves SQLite/history; no seek listening inflation
+00:00 +5: loading /dev/shm/task27/repo/test/task23_preservation_test.dart
+00:01 +5: /dev/shm/task27/repo/test/task23_preservation_test.dart: 23 schema6→9 and second cold start retain full synthetic graph and exact frozen payloads
+00:02 +6: /dev/shm/task27/repo/test/task23_preservation_test.dart: 23 schema7→9 and second cold start retain full synthetic graph and exact frozen payloads
+00:02 +7: /dev/shm/task27/repo/test/task23_preservation_test.dart: 23 schema8→9 and second cold start retain full synthetic graph and exact frozen payloads
+00:02 +8: /dev/shm/task27/repo/test/task23_preservation_test.dart: 23 schema9→9 and second cold start retain full synthetic graph and exact frozen payloads
+00:02 +9: /dev/shm/task27/repo/test/task23_preservation_test.dart: 23 wrong-path duplicate SQLite alias never creates empty replacement or selects owner by filename
+00:02 +10: /dev/shm/task27/repo/test/task23_preservation_test.dart: 23 background rejects old schema before opening source RW or modifying journal
+00:02 +11: /dev/shm/task27/repo/test/task23_preservation_test.dart: 23 existing verified same-owner aliases export only A then only B; logout/malformed hint preserve local data
+00:03 +12: /dev/shm/task27/repo/test/task23_preservation_test.dart: 23 mutation at transaction hook rolls back every row and newly materialized file
+00:03 +13: /dev/shm/task27/repo/test/task23_preservation_test.dart: 23 already-imported preview cannot mask later DB or audio mutation
+00:03 +14: /dev/shm/task27/repo/test/task23_preservation_test.dart: 23 account switch during export refuses mixed-owner output and leaves every original unchanged
+00:03 +15: /dev/shm/task27/repo/test/task23_preservation_test.dart: 23 missing audio and unknown media do not erase catalog on cold initialization
+00:03 +16: loading /dev/shm/task27/repo/test/task25_integration_test.dart
+00:04 +16: /dev/shm/task27/repo/test/task25_integration_test.dart: 25 installed program keeps exact module/media after author edit; offline execution, history and paused queue survive cold reopen
+00:04 +17: /dev/shm/task27/repo/test/task25_integration_test.dart: 25 MASTER ignores available candidate22 backend when both feature flags are OFF
+00:05 +18: /dev/shm/task27/repo/test/task25_integration_test.dart: 25 CLIENT ignores available candidate22 backend when both feature flags are OFF
+00:05 +19: All tests passed!
