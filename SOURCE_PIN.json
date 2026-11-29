@@ -1,7 +1,7 @@
 {
   "task": 26,
   "logicalEnvironment": "staging",
-  "sourceSHA": "20da5a2d6113d425fa89b95f70ef7e8ea2f4aada",
+  "sourceSHA": "19d45b06a75f390acf3043d245f85eb801a8186d",
   "runtimeFiles": {
     ".gitignore": "05fe7a628802f976b8ae34365446aecda0a7bc06c61dbd4bbc9b7b4f02a08b75",
     "build.mjs": "834ee50c7e9a09ded89943535d9927cbb83e0817e25a592bbbacb91577e5a2a6",
@@ -16,7 +16,7 @@
     "onreza26/adapters/postgres.mjs": "9959390494e9a1890b6f752e37fd159a127b363d076a8192082ff118e1550c72",
     "onreza26/adapters/staging_target26.mjs": "3051fcb2456e880a61b96437b69714cda409ab372796e0c91dc4fdeea00c2c7b",
     "onreza26/adapters/versioned_head.mjs": "d6e7f41142fe1e3dfd57c92207e8bbc55697b11f19062bc39a1bf726193549d3",
-    "onreza26/compute.mjs": "827cb5b64c41a3501a9bc7624b9f1e6ba3dbe84ff1e2935a459617dbf9fb9494",
+    "onreza26/compute.mjs": "cb112e745bca4d297683b6ac2b42ceeda7f662e3d48abfeda7b8abb4c353dca0",
     "onreza26/core/billing26a.mjs": "175f53c7ad6e6dcf9942f169a8650e7c82999ad6a4b3a1f4689a3da8bea76e36",
     "onreza26/core/budget.mjs": "e2dd8db50ffbc9463bc835dbdec99eff86805df9a815346eff32bd1c47aa44e9",
     "onreza26/core/contracts.mjs": "bcce186523695e5fe6c380735fd1d87c1a9f55870d5847686a03e1ec86bf8df6",
