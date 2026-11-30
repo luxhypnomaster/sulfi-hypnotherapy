@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import test from 'node:test';
 import {handler,start} from '../compute.mjs';
-import {driveOAuthBootstrap,driveSetupPath as path} from '../core/drive_oauth_bootstrap.mjs';
+import {driveOAuthBootstrap,driveSetupPath as path,driveBootstrapWindowMs} from '../core/drive_oauth_bootstrap.mjs';
 import {driveOAuthVault} from '../adapters/drive_oauth_vault.mjs';
 import {googleDriveOwner} from '../adapters/drive_oauth_owner.mjs';
 import {driveFileScope} from '../adapters/drive_oauth.mjs';
@@ -12,7 +12,7 @@ import {fixture} from './support.mjs';
 
 const origin='https://staging.example.test';
 
-async function browser(t) {
+async function browser(t,windowMs=15*60_000) {
  let now=Date.now(), expectedChallenge, exchanges=0, selected=0, record;
  const vault={load:async()=>record,save:async value=>{record=value;}};
  const google={
@@ -34,7 +34,7 @@ async function browser(t) {
    return owner;
   },
  };
- const setup=driveOAuthBootstrap({origin,until:now+15*60_000,clock:()=>now,
+ const setup=driveOAuthBootstrap({origin,until:now+windowMs,clock:()=>now,
   appId:'123',pickerKey:'fixture-browser-key-123456',folderId:'fixture-folder',google,vault});
  const server=createServer(handler({driveSetup:setup}));
  server.listen(0,'127.0.0.1');
@@ -53,6 +53,7 @@ test('bounded browser OAuth uses PKCE, exact owner and selected folder without r
  const page=await b.send('');
  assert.match(await page.text(),/Продолжить в Google/);
  assert.equal(page.headers.get('referrer-policy'),'same-origin');
+ assert.match(page.headers.get('content-security-policy'),/form-action 'self' https:\/\/accounts\.google\.com;/);
  assert.equal((await b.send('/start',{method:'POST'})).status,403);
  assert.equal((await b.send('/start',{method:'POST',headers:{origin:'null'}})).status,403);
  assert.equal((await b.send('/start',{method:'POST',headers:{origin:'https://unexpected.test'}})).status,403);
@@ -72,6 +73,7 @@ test('bounded browser OAuth uses PKCE, exact owner and selected folder without r
  assert.equal(selected.status,200);
  assert.equal(selected.headers.get('cache-control'),'no-store');
  assert.equal(selected.headers.get('referrer-policy'),'origin');
+ assert.match(selected.headers.get('content-security-policy'),/form-action 'self';/);
  const html=await selected.text();
  assert.match(html,/history.replaceState/);
  assert.match(html,/fixture-picker-token/);
@@ -91,6 +93,20 @@ test('bounded browser OAuth uses PKCE, exact owner and selected folder without r
  assert.equal((await finish('fixture-folder')).status,403);
  b.advance(16*60_000);
  assert.equal((await b.send('')).status,410);
+});
+
+test('bootstrap accepts a three-hour absolute window and expires without renewal',async t=>{
+ assert.equal(driveBootstrapWindowMs,3*60*60_000);
+ const b=await browser(t,driveBootstrapWindowMs);
+ assert.equal((await b.send('')).status,200);
+ b.advance(31*60_000);
+ assert.equal((await b.send('')).status,200);
+ b.advance(driveBootstrapWindowMs-31*60_000);
+ assert.equal((await b.send('')).status,410);
+ const now=Date.now();
+ assert.throws(()=>driveOAuthBootstrap({origin,until:now+driveBootstrapWindowMs+1,
+  clock:()=>now,appId:'123',pickerKey:'fixture-browser-key-123456',
+  folderId:'fixture-folder',google:{},vault:{}}),{code:'DRIVE_SETUP_CONFIG_REQUIRED'});
 });
 
 test('vault migration is opt-in and ciphertext rejects substitution and overwrite',async t=>{

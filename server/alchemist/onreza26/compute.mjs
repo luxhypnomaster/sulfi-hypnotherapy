@@ -2,7 +2,7 @@ import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
 import {sign,verify,secret,fail} from './core/security.mjs';
 import {migrationOperation} from './core/staging_migration.mjs';
-import {driveOAuthBootstrap,driveSetupPath} from './core/drive_oauth_bootstrap.mjs';
+import {driveOAuthBootstrap,driveSetupPath,driveBootstrapWindowMs} from './core/drive_oauth_bootstrap.mjs';
 import {googleDriveOwner} from './adapters/drive_oauth_owner.mjs';
 import {StagingAdmin} from './adapters/staging_admin.mjs';
 import {PackageAdmission} from './adapters/package_admission.mjs';
@@ -99,7 +99,7 @@ export async function start(env=process.env) {
  const driveDeadline=Number(env.P22_DRIVE_BOOTSTRAP_UNTIL_MS);
  const startupTime=Date.now();
  const configureDrive=env.P22_DRIVE_BOOTSTRAP==='enabled' &&
-  Number.isSafeInteger(driveDeadline) && driveDeadline>startupTime && driveDeadline<=startupTime+30*60_000;
+  Number.isSafeInteger(driveDeadline) && driveDeadline>startupTime && driveDeadline<=startupTime+driveBootstrapWindowMs;
  if (enabled || configureDrive) {
   if (env.P22_ENVIRONMENT!=='staging'||!env.P22_STAGE26_DATABASE_URL) fail('STAGING_CONFIG_REQUIRED');
   const {Pool}=await import('pg');
