@@ -2,14 +2,17 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {digest,validateSnapshot} from '../core/contracts.mjs';
 import {fail,checkSession} from '../core/security.mjs';
+import {transferDescriptor} from '../core/package_manifest.mjs';
 const number=v=>Number(v);
 export class PostgresRepository {
  constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{},googleAudience=null,ownerSubjects=[],syntheticOwner=null}={}) {
   Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner});
   this.ownerSubjects = new Set(ownerSubjects);
  }
- async migrate() {
+ async migrate({driveVault=false,packageAdmission=false} = {}) {
   const files = ['001_staging.sql','003_installation_authority.sql'];
+  if (driveVault) files.push('004_drive_oauth_vault.sql');
+  if (packageAdmission) files.push('005_package_admission.sql');
   const sql = await Promise.all(files.map(file => readFile(new URL('../sql/' + file,import.meta.url),'utf8')));
   await this.transaction(async client => {
    await client.query('SELECT pg_advisory_xact_lock(2726001)');
@@ -64,7 +67,7 @@ export class PostgresRepository {
    : this.syntheticOwner
     ? r.subject === this.syntheticOwner ? 'OWNER' : 'CLIENT'
     : r.role;
-  return {sid:r.sid,uid:r.uid,iid:r.iid,expiresAt:number(r.expires_at),roleVersion:number(r.current_role_version),revoked:!validIssuer||r.revoked||r.installation_denied||number(r.role_version)!==number(r.current_role_version),scopes:r.scopes,version:number(r.version),role,canManageSubordinateRoles:role==='ADMIN'&&r.can_manage_subordinate_roles};
+  return {sid:r.sid,uid:r.uid,iid:r.iid,expiresAt:number(r.expires_at),roleVersion:number(r.current_role_version),revoked:!validIssuer||r.revoked||r.installation_denied||number(r.role_version)!==number(r.current_role_version),scopes:r.scopes,version:number(r.version),installationGeneration:number(r.installation_generation),role,canManageSubordinateRoles:role==='ADMIN'&&r.can_manage_subordinate_roles};
  }
  async revoke(sid) {return this.transaction(async c=>{
   const r=(await c.query('UPDATE p22_stage26.sessions SET revoked=true,version=version+1 WHERE sid=$1 AND NOT revoked RETURNING version',[sid])).rows[0];
@@ -107,8 +110,8 @@ export class PostgresRepository {
  }
  async publish(claims,{requestId,snapshot,expectedRevision,ratingsRevision=null,ratingsSnapshotHash=null}) {
   validateSnapshot(snapshot);
-  const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title']);
-  if(Object.keys(snapshot).some(k=>!top.has(k))||snapshot.items.some(r=>!r.contentId.startsWith('synthetic-')||Object.keys(r).some(k=>!itemKeys.has(k))||r.dependencies.some(d=>Object.keys(d).some(k=>!['contentId','revisionId','sha256'].includes(k)))))fail('SYNTHETIC_PUBLIC_SCHEMA_REQUIRED',422);
+  const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title','byteLength','mime']);
+  if(Object.keys(snapshot).some(k=>!top.has(k))||snapshot.items.some(r=>!r.contentId.startsWith('synthetic-')||Object.keys(r).some(k=>!itemKeys.has(k))||((r.mime!==undefined||r.byteLength!==undefined)&&!transferDescriptor(r))||r.dependencies.some(d=>Object.keys(d).some(k=>!['contentId','revisionId','sha256'].includes(k)))))fail('SYNTHETIC_PUBLIC_SCHEMA_REQUIRED',422);
   if(snapshot.scope!=='client:public'||!/^[A-Za-z0-9_-]{1,128}$/.test(requestId)||!Number.isSafeInteger(expectedRevision)||expectedRevision<0||
    (ratingsRevision!==null&&(!Number.isSafeInteger(ratingsRevision)||ratingsRevision<1||!/^[a-f0-9]{64}$/.test(ratingsSnapshotHash||'')))||ratingsRevision===null&&ratingsSnapshotHash!==null)fail('INVALID_PUBLICATION',422);
   // A new ratings HEAD cannot be asserted by a caller without verified ratings storage.
