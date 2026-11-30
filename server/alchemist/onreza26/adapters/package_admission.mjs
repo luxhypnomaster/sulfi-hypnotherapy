@@ -6,8 +6,9 @@ const authorRoles=new Set(['OWNER','ADMIN','AUTHOR']);
 const ttlSec=900;
 
 export class PackageAdmission {
- constructor(repository) {
+ constructor(repository,{requireCommittedMedia=false}={}) {
   this.repository=repository;
+  this.requireCommittedMedia=requireCommittedMedia;
  }
  async #actor(claims,db) {
   const row=await this.repository.session(claims.sid,db);
@@ -70,6 +71,11 @@ export class PackageAdmission {
    const published=binaries.get(key(file));
    if (published?.sha256!==file.sha256 || published.byteLength!==file.byteLength ||
        published.mime!==file.mime) fail('PACKAGE_FILE_NOT_PUBLISHED',403);
+   if (this.requireCommittedMedia) {
+    const row=(await db.query('SELECT 1 FROM p22_stage26.published_media WHERE content_id=$1 AND revision_id=$2 AND sha256=$3 AND byte_length=$4 AND mime=$5',
+     [file.contentId,file.revisionId,file.sha256,file.byteLength,file.mime])).rows[0];
+    if (!row) fail('PACKAGE_MEDIA_NOT_COMMITTED',409);
+   }
   }
  }
  async admit(claims,body) {
@@ -114,28 +120,39 @@ export class PackageAdmission {
    return result;
   });
  }
- async authorizeFile(claims,body) {
-  const allowed=new Set(['operationId','contentId','revisionId','manifestHash']);
-  if (!body || Object.keys(body).length!==allowed.size ||
-      Object.keys(body).some(key=>!allowed.has(key)) || !identifier(body.operationId) ||
-      !identifier(body.contentId) || !identifier(body.revisionId) ||
-      typeof body.manifestHash!=='string' || !/^[a-f0-9]{64}$/.test(body.manifestHash)) {
+ async withPackage(claims,{operationId,manifestHash},direction,action) {
+  if (!identifier(operationId) || typeof manifestHash!=='string' || !/^[a-f0-9]{64}$/.test(manifestHash)) {
    fail('PACKAGE_OPERATION_INVALID',422);
   }
   return this.repository.transaction(async db=>{
    const actor=await this.#actor(claims,db);
-   const row=await this.#load(actor,body.operationId,db);
+   const row=(await db.query(
+    'SELECT * FROM p22_stage26.package_admissions WHERE uid=$1 AND iid=$2 AND operation_id=$3 FOR UPDATE',
+    [actor.uid,actor.iid,operationId],
+   )).rows[0];
    if (!row) fail('PACKAGE_NOT_FOUND',404);
    this.#check(row,actor);
-   if (row.manifest_hash!==body.manifestHash) fail('PACKAGE_IDEMPOTENCY_CONFLICT',409);
+   if (row.manifest_hash!==manifestHash) fail('PACKAGE_IDEMPOTENCY_CONFLICT',409);
+   if (direction && direction!==row.direction) fail('PACKAGE_DIRECTION_DENIED',403);
    const admission=this.#admission(row);
    if (admission.state!=='admitted') fail('PACKAGE_NOT_ACTIVE',409);
    if (row.direction==='download') await this.#sameHead(db,row.manifest.snapshotId);
-   const file=row.manifest.manifest.files.find(item=>
-    item.contentId===body.contentId && item.revisionId===body.revisionId);
-   if (!file) fail('PACKAGE_FILE_NOT_ADMITTED',403);
-   return {...admission,file};
+   return action(db,actor,admission,row.manifest.manifest.files);
   });
+ }
+ async withFile(claims,body,direction,action) {
+  const allowed=new Set(['operationId','contentId','revisionId','manifestHash']);
+  if (!body || Object.keys(body).length!==allowed.size ||
+      Object.keys(body).some(key=>!allowed.has(key)) || !identifier(body.contentId) ||
+      !identifier(body.revisionId)) fail('PACKAGE_OPERATION_INVALID',422);
+  return this.withPackage(claims,body,direction,(db,actor,admission,files)=>{
+   const file=files.find(item=>item.contentId===body.contentId && item.revisionId===body.revisionId);
+   if (!file) fail('PACKAGE_FILE_NOT_ADMITTED',403);
+   return action(db,actor,{...admission,file});
+  });
+ }
+ async authorizeFile(claims,body) {
+  return this.withFile(claims,body,null,(_db,_actor,file)=>file);
  }
 
 }

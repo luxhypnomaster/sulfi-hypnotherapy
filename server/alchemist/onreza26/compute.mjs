@@ -7,12 +7,14 @@ import {googleDriveOwner} from './adapters/drive_oauth_owner.mjs';
 import {StagingAdmin} from './adapters/staging_admin.mjs';
 import {PackageAdmission} from './adapters/package_admission.mjs';
 import {driveProbeControl,driveProbePath} from './core/drive_probe_control.mjs';
-import {driveOAuthVault} from './adapters/drive_oauth_vault.mjs';
+import {DriveBinaryStore,driveChunkBytes} from './adapters/drive_binary.mjs';
+import {PackageMedia,packageMediaPath} from './adapters/package_media.mjs';
+import {driveOAuthVault,vaultDriveCredential} from './adapters/drive_oauth_vault.mjs';
 
 const adminRoutes = new Set(['/_staging/admin/overview','/_staging/admin/installation']);
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
-export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,driveProbe=null,packageGate=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,driveProbe=null,packageGate=null,packageMedia=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
  return async function(req,res) {
   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
   try {
@@ -21,7 +23,8 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
    if(req.url==='/healthz'){if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});return reply(200,{status:'ok',environment:'staging'});}
    if(!['/_staging/session/restore','/_staging/session/google','/_staging/catalog/publish',
     '/_staging/catalog/sql-head','/_staging/catalog/snapshot','/_staging/ops/migrate'].includes(req.url)
-    && !(packageGate && transferRoutes.has(req.url)) && !(admin && adminRoutes.has(req.url)))return reply(404,{error:'NOT_FOUND'});
+    && !(packageMedia && (packageMediaPath(req.url)||req.url==='/_staging/catalog/publish-committed')) && !(packageGate && transferRoutes.has(req.url)) && !(admin && adminRoutes.has(req.url)))return reply(404,{error:'NOT_FOUND'});
+   if(packageMedia && req.url==='/_staging/catalog/publish')return reply(404,{error:'NOT_FOUND'});
    if(req.method!=='POST')return reply(405,{error:'METHOD_NOT_ALLOWED'});
    if(!enabled||!repository)fail('STAGING_SYNTHETIC_DISABLED');
    if (syntheticUntil !== null &&
@@ -49,11 +52,13 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
       issuer:syntheticRestore?'urn:alchemist:synthetic-idp':sessionIssuer,
       audience:syntheticRestore?'staging26-bootstrap':'protocol22-staging',
       kind:syntheticRestore?'identity':'session',clock});
+   const maxBody=packageMedia && req.url==='/_staging/transfer/upload-chunk'
+    ? 4*Math.ceil(driveChunkBytes/3)+2048 : 32768;
    const chunks = [];
    let length = 0;
    for await (const chunk of req) {
     length += chunk.length;
-    if (length > 32768) fail('BODY_TOO_LARGE',413);
+    if (length > maxBody) fail('BODY_TOO_LARGE',413);
     chunks.push(chunk);
    }
    let q;try {q=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch {fail('INVALID_JSON',422);}
@@ -65,6 +70,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
     const token = sign({iss:sessionIssuer,aud:'protocol22-staging',kind:'session',sub:s.uid,sid:s.sid,iid:s.iid,rv:s.roleVersion,scopes:s.scopes,iat:clock(),exp},sessionKey);
     return reply(200, googleRestore ? {token, uid:s.uid, role:s.role, expiresAt:exp * 1000} : {token});
    }
+   if(req.url==='/_staging/catalog/publish-committed') return reply(200,await repository.publish(claims,q,{committedMedia:true}));
    if(req.url==='/_staging/catalog/sql-head'){
     if(Object.keys(q).some(key=>key!=='scope'))fail('INVALID_HEAD_REQUEST',422);
     const head=await repository.readPublicCatalog(claims,{scope:q.scope});
@@ -79,6 +85,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
     return reply(200,req.url.endsWith('/overview') ? await admin.overview(claims,q)
      : await admin.setInstallation(claims,q));
    }
+   if(packageMedia && packageMediaPath(req.url)) return reply(200,await packageMedia.handle(claims,req.url.split('/').at(-1),q));
    if(transferRoutes.has(req.url)){
     const result=req.url.endsWith('/admit') ? await packageGate.admit(claims,q)
      : req.url.endsWith('/file') ? await packageGate.authorizeFile(claims,q)
@@ -132,6 +139,7 @@ export async function start(env=process.env) {
     clock:() => Math.floor(Date.now()/1000),
     driveVault:env.P22_DRIVE_VAULT_MIGRATION==='enabled',
     packageAdmission:env.P22_PACKAGE_MIGRATION==='enabled',
+    packageMedia:env.P22_PACKAGE_MEDIA_MIGRATION==='enabled',
   })
   : null;
  if (configureDrive) {
@@ -157,10 +165,25 @@ export async function start(env=process.env) {
    google:googleDriveOwner({clientId,clientSecret,folderId,technicalId,ownerEmail,
     redirectUri:stagingOrigin+driveSetupPath+'/callback'}),vault});
  }
+ const packageGate=enabled && env.P22_PACKAGE_ADMISSION==='enabled' ? new PackageAdmission(repository,{requireCommittedMedia:env.P22_PACKAGE_MEDIA==='enabled'}) : null;
+ let packageMedia;
+ if (packageGate && env.P22_PACKAGE_MEDIA==='enabled') {
+  const key=secret(env.P22_DRIVE_VAULT_KEY),clientId=env.P22_DRIVE_CLIENT_ID,folderId=env.P22_DRIVE_PROBE_FOLDER_ID;
+  if (clientId===env.P22_GOOGLE_WEB_AUDIENCE || !/^48133443133-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId ?? '') ||
+      !env.P22_DRIVE_CLIENT_SECRET || !/^[A-Za-z0-9_-]{1,180}$/.test(folderId ?? '')) fail('DRIVE_GATEWAY_CONFIG_REQUIRED');
+  const vault=driveOAuthVault({pool,key,clientId,folderId});
+  let store;
+  async function getStore() {
+   return store ??= vaultDriveCredential(vault,{clientId,clientSecret:env.P22_DRIVE_CLIENT_SECRET})
+    .then(credentials=>new DriveBinaryStore({folderId,...credentials}))
+    .catch(error=>{store=undefined;throw error;});
+  }
+  packageMedia=new PackageMedia(packageGate,getStore,key);
+ }
  const server=createServer(handler({
   repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,driveProbe:driveProbeControl(env),enabled,
   admin:enabled && env.P22_STAGING_ADMIN==='enabled' ? new StagingAdmin(repository) : null,
-  packageGate:enabled && env.P22_PACKAGE_ADMISSION==='enabled' ? new PackageAdmission(repository) : null,
+  packageGate,packageMedia,
   syntheticUntil:synthetic ? Number(env.P22_MIGRATION_UNTIL) : null,
  }));
  const port=Number(env.PORT||3000);if(!Number.isSafeInteger(port)||port<1||port>65535)fail('INVALID_PORT');

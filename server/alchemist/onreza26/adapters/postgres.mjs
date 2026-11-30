@@ -9,10 +9,11 @@ export class PostgresRepository {
   Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner});
   this.ownerSubjects = new Set(ownerSubjects);
  }
- async migrate({driveVault=false,packageAdmission=false} = {}) {
+ async migrate({driveVault=false,packageAdmission=false,packageMedia=false} = {}) {
   const files = ['001_staging.sql','003_installation_authority.sql'];
   if (driveVault) files.push('004_drive_oauth_vault.sql');
-  if (packageAdmission) files.push('005_package_admission.sql');
+  if (packageAdmission || packageMedia) files.push('005_package_admission.sql');
+  if (packageMedia) files.push('006_package_media.sql');
   const sql = await Promise.all(files.map(file => readFile(new URL('../sql/' + file,import.meta.url),'utf8')));
   await this.transaction(async client => {
    await client.query('SELECT pg_advisory_xact_lock(2726001)');
@@ -108,20 +109,34 @@ export class PostgresRepository {
    return snapshot.payload;
   });
  }
- async publish(claims,{requestId,snapshot,expectedRevision,ratingsRevision=null,ratingsSnapshotHash=null}) {
+ async publish(claims,{requestId,snapshot,expectedRevision,ratingsRevision=null,ratingsSnapshotHash=null},{committedMedia=false}={}) {
   validateSnapshot(snapshot);
   const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title','byteLength','mime']);
-  if(Object.keys(snapshot).some(k=>!top.has(k))||snapshot.items.some(r=>!r.contentId.startsWith('synthetic-')||Object.keys(r).some(k=>!itemKeys.has(k))||((r.mime!==undefined||r.byteLength!==undefined)&&!transferDescriptor(r))||r.dependencies.some(d=>Object.keys(d).some(k=>!['contentId','revisionId','sha256'].includes(k)))))fail('SYNTHETIC_PUBLIC_SCHEMA_REQUIRED',422);
+  if(Object.keys(snapshot).some(k=>!top.has(k))||snapshot.items.some(r=>(!committedMedia&&!r.contentId.startsWith('synthetic-'))||Object.keys(r).some(k=>!itemKeys.has(k))||((r.mime!==undefined||r.byteLength!==undefined)&&!transferDescriptor(r))||r.dependencies.some(d=>Object.keys(d).some(k=>!['contentId','revisionId','sha256'].includes(k)))))fail(committedMedia?'INVALID_PUBLICATION':'SYNTHETIC_PUBLIC_SCHEMA_REQUIRED',422);
   if(snapshot.scope!=='client:public'||!/^[A-Za-z0-9_-]{1,128}$/.test(requestId)||!Number.isSafeInteger(expectedRevision)||expectedRevision<0||
    (ratingsRevision!==null&&(!Number.isSafeInteger(ratingsRevision)||ratingsRevision<1||!/^[a-f0-9]{64}$/.test(ratingsSnapshotHash||'')))||ratingsRevision===null&&ratingsSnapshotHash!==null)fail('INVALID_PUBLICATION',422);
   // A new ratings HEAD cannot be asserted by a caller without verified ratings storage.
   if(ratingsRevision!==null)fail('RATINGS_ADAPTER_REQUIRED',503);
-  const fingerprint=digest({snapshot,expectedRevision}),receiptKey=claims.sub+':'+requestId;
+  const fingerprint=digest({snapshot,expectedRevision}),receiptKey=(committedMedia?'catalog-media:':'')+claims.sub+':'+requestId;
   return this.transaction(async c=>{
    const actor=await this.session(claims.sid,c);checkSession(actor,claims,this.clock());
-   if(!['OWNER','ADMIN','AUTHOR'].includes(actor.role))fail('PUBLISH_DENIED',403);
+   if(!(committedMedia?['OWNER','ADMIN']:['OWNER','ADMIN','AUTHOR']).includes(actor.role))fail('PUBLISH_DENIED',403);
    const oldReceipt=(await c.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[receiptKey])).rows[0];
    if(oldReceipt){if(oldReceipt.fingerprint!==fingerprint)fail('IDEMPOTENCY_CONFLICT',409);return oldReceipt.payload;}
+   if (committedMedia) {
+    for (const item of snapshot.items) {
+     const {title,...immutable}=item;
+     const reference=[item.contentId,item.revisionId,digest(immutable)];
+     await c.query('INSERT INTO p22_stage26.catalog_media_revisions VALUES($1,$2,$3) ON CONFLICT DO NOTHING',reference);
+     const matched=(await c.query('SELECT 1 FROM p22_stage26.catalog_media_revisions WHERE content_id=$1 AND revision_id=$2 AND fingerprint=$3',reference)).rows[0];
+     if (!matched) fail('CATALOG_MEDIA_REVISION_CONFLICT',409);
+     if (item.mime!==undefined) {
+      const binary=(await c.query('SELECT 1 FROM p22_stage26.published_media WHERE content_id=$1 AND revision_id=$2 AND sha256=$3 AND byte_length=$4 AND mime=$5',
+       [item.contentId,item.revisionId,item.sha256,item.byteLength,item.mime])).rows[0];
+      if (!binary) fail('PACKAGE_MEDIA_NOT_COMMITTED',409);
+     }
+    }
+   }
    const current=(await c.query('SELECT * FROM p22_stage26.heads WHERE scope=$1 FOR UPDATE',[snapshot.scope])).rows[0];
    const contentHash=digest({schemaVersion:snapshot.schemaVersion,scope:snapshot.scope,items:snapshot.items});
    if(current?.content_hash===contentHash){await c.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3)',[receiptKey,fingerprint,current.payload]);return current.payload;}
