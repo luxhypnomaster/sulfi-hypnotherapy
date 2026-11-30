@@ -24,12 +24,13 @@ async function form(req) {
 }
 
 export function driveOAuthBootstrap({
- origin, until, appId, pickerKey, folderId, google, vault, clock=Date.now,
+ origin, until, appId, pickerKey, folderId, google, vault, rotationExpected=null, clock=Date.now,
 }) {
  const target = new URL(origin);
  if (target.origin!==origin || target.protocol!=='https:' ||
      !/^[0-9]+$/.test(appId ?? '') || !/^[A-Za-z0-9_-]{20,100}$/.test(pickerKey ?? '') ||
      !/^[A-Za-z0-9_-]{1,180}$/.test(folderId ?? '') ||
+     (rotationExpected!==null && !/^[a-f0-9]{64}$/.test(rotationExpected)) ||
      !Number.isSafeInteger(until) || until <= clock() || until > clock()+30*60_000) {
   fail('DRIVE_SETUP_CONFIG_REQUIRED');
  }
@@ -115,7 +116,8 @@ export function driveOAuthBootstrap({
     try {
      const grant=await google.exchange(codes[0],pending.verifier);
      if (clock()>=pending.expires) fail('DRIVE_SETUP_EXPIRED',410);
-     if (await vault.load()) fail('DRIVE_VAULT_ALREADY_CONFIGURED',409);
+     if (rotationExpected) await vault.checkRotation(grant.ownerPermissionId,rotationExpected);
+     else if (await vault.load()) fail('DRIVE_VAULT_ALREADY_CONFIGURED',409);
      if (clock()>=pending.expires) fail('DRIVE_SETUP_EXPIRED',410);
      active={id:random(),grant,expires:pending.expires};
      attempt=active;
@@ -150,7 +152,9 @@ export function driveOAuthBootstrap({
     try {
      const ownerPermissionId=await google.verifyFolder(active.grant.accessToken,active.grant.ownerPermissionId);
      if (clock()>=active.expires) fail('DRIVE_SETUP_EXPIRED',410);
-     await vault.save({ownerPermissionId,refreshToken:active.grant.refreshToken});
+     const grant={ownerPermissionId,refreshToken:active.grant.refreshToken};
+     if (rotationExpected) await vault.replace(grant,rotationExpected);
+     else await vault.save(grant);
     } catch (error) {
      active.saving=false;
      throw error;

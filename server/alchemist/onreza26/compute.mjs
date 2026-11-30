@@ -10,7 +10,7 @@ import {driveOAuthVault} from './adapters/drive_oauth_vault.mjs';
 
 const adminRoutes = new Set(['/_staging/admin/overview','/_staging/admin/installation']);
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
-const stagingOrigin = 'https://protocol22-staging-protokol22.onreza.app';
+const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
 export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,packageGate=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
  return async function(req,res) {
   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
@@ -133,6 +133,10 @@ export async function start(env=process.env) {
   })
   : null;
  if (configureDrive) {
+  const stagingOrigin=env.P22_DRIVE_ORIGIN ?? defaultDriveOrigin;
+  if (!/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(stagingOrigin)) {
+   fail('DRIVE_SETUP_ORIGIN_REQUIRED');
+  }
   if (synthetic || google) fail('DRIVE_BOOTSTRAP_REQUIRES_ISOLATED_WINDOW');
   const {
    P22_DRIVE_CLIENT_ID:clientId, P22_DRIVE_CLIENT_SECRET:clientSecret,
@@ -147,6 +151,7 @@ export async function start(env=process.env) {
   const vault=driveOAuthVault({pool,key:secret(env.P22_DRIVE_VAULT_KEY),clientId,folderId});
   driveSetup=driveOAuthBootstrap({origin:stagingOrigin,until:driveDeadline,
    appId,folderId,pickerKey:env.P22_DRIVE_PICKER_KEY,
+   rotationExpected:env.P22_DRIVE_ROTATE_EXPECTED ?? null,
    google:googleDriveOwner({clientId,clientSecret,folderId,technicalId,ownerEmail,
     redirectUri:stagingOrigin+driveSetupPath+'/callback'}),vault});
  }

@@ -21,6 +21,10 @@ PORT=3000
 P22_DRIVE_BOOTSTRAP=disabled
 P22_DRIVE_VAULT_MIGRATION=disabled
 P22_DRIVE_BOOTSTRAP_UNTIL_MS=0
+# Optional exact HTTPS origin. Omit to retain the existing STAGING domain.
+# P22_DRIVE_ORIGIN=https://drive-staging.example.test
+# Optional SHA-256 of the current encrypted refresh token. Omit for first enrollment.
+# P22_DRIVE_ROTATE_EXPECTED=
 P22_DRIVE_VAULT_KEY=
 P22_DRIVE_CLIENT_ID=
 P22_DRIVE_CLIENT_SECRET=

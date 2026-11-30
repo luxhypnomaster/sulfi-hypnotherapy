@@ -111,6 +111,26 @@ test('vault migration is opt-in and ciphertext rejects substitution and overwrit
  await assert.rejects(vault.load(),{code:'DRIVE_VAULT_INTEGRITY'});
 });
 
+test('reauthorization replaces one expected ciphertext for the same owner',async t=>{
+ const sample=await fixture();
+ t.after(sample.close);
+ await sample.repo.migrate({driveVault:true});
+ const vault=driveOAuthVault({pool:sample.pool,key:randomBytes(32),clientId:'fixture-client',folderId:'fixture-folder'});
+ const original={ownerPermissionId:'owner-1',refreshToken:'fixture-original'};
+ const next={...original,refreshToken:'fixture-rotated'};
+ await vault.save(original);
+ const {rows}=await sample.pool.query('SELECT encrypted_refresh_token FROM p22_stage26.drive_oauth_vault');
+ const expected=createHash('sha256').update(rows[0].encrypted_refresh_token).digest('hex');
+ await assert.rejects(vault.replace({...next,ownerPermissionId:'different-owner'},expected),{code:'DRIVE_VAULT_ROTATION_STALE'});
+ await assert.rejects(vault.replace(next,'unset'),{code:'DRIVE_VAULT_ROTATION_CONFIG'});
+ assert.deepEqual(await vault.load(),original);
+ await vault.checkRotation(next.ownerPermissionId,expected);
+ await vault.replace(next,expected);
+ assert.deepEqual(await vault.load(),next);
+ await assert.rejects(vault.replace(original,expected),{code:'DRIVE_VAULT_ROTATION_STALE'});
+ assert.deepEqual(await vault.load(),next);
+});
+
 test('Google authorization URL requests only offline drive.file and validates selected folder',async()=>{
  const folder={id:'fixture-folder',name:'temp',shared:false,trashed:false,isAppAuthorized:true,
   mimeType:'application/vnd.google-apps.folder',parents:['fixture-parent'],
@@ -159,4 +179,31 @@ test('restarting after enrollment expiry keeps health available and does not req
  const origin='http://127.0.0.1:'+port;
  assert.equal((await fetch(origin+'/healthz')).status,200);
  assert.equal((await fetch(origin+path)).status,404);
+});
+
+test('deployment configuration derives Google callback only from an exact HTTPS OAuth origin',async t=>{
+ const flags={P22_ENVIRONMENT:'staging',P22_DRIVE_BOOTSTRAP:'enabled',
+  P22_DRIVE_BOOTSTRAP_UNTIL_MS:String(Date.now()+60_000),P22_STAGE26_DATABASE_URL:'postgresql://localhost/unused',
+  P22_DRIVE_PICKER_APP_ID:'48133443133',P22_DRIVE_CLIENT_ID:'48133443133-fixture.apps.googleusercontent.com',
+  P22_DRIVE_CLIENT_SECRET:'fixture-secret',P22_DRIVE_PICKER_KEY:'fixture-browser-key-123456',
+  P22_DRIVE_VAULT_KEY:randomBytes(32).toString('base64'),P22_DRIVE_OWNER_EMAIL:'owner@example.test',
+  P22_DRIVE_PROBE_FOLDER_ID:'folder',P22_DRIVE_PROBE_TECHNICAL_ID:'parent'};
+ for(const badOrigin of ['http://drive.example.test','https://drive.example.test/path','https://a@drive.example.test']){
+  await assert.rejects(start({...flags,P22_DRIVE_ORIGIN:badOrigin}),{code:'DRIVE_SETUP_ORIGIN_REQUIRED'});
+ }
+ const reservation=createServer();
+ reservation.listen(0,'127.0.0.1');
+ await once(reservation,'listening');
+ const port=reservation.address().port;
+ await new Promise(resolve=>reservation.close(resolve));
+ const configured='https://drive.example.test';
+ const server=await start({...flags,PORT:String(port),P22_DRIVE_ORIGIN:configured});
+ await once(server,'listening');
+ t.after(()=>{server.closeAllConnections();server.close();});
+ const url='http://127.0.0.1:'+port+path+'/start';
+ const post=origin=>fetch(url,{method:'POST',headers:{origin},redirect:'manual'});
+ assert.equal((await post(origin)).status,403);
+ const result=await post(configured);
+ assert.equal(result.status,303);
+ assert.equal(new URL(result.headers.get('location')).searchParams.get('redirect_uri'),configured+path+'/callback');
 });
