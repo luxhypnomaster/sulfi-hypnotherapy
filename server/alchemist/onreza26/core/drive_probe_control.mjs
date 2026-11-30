@@ -15,6 +15,9 @@ const fields={
  'probe-failure-before-cleanup':['code'],
  'synthetic-cleanup-error':['syntheticFileId','code'],
  'session-shape':['code','queryKeys'],
+ 'private-uri-issue':['http'],
+ 'private-uri-unverified':['code'],
+ 'private-uri-anonymous-range':['http','byteMatch','partialAllowed','redirect','expiryVerified'],
  blocked:['code'],
 };
 function report(stdout) {
@@ -40,7 +43,8 @@ function report(stdout) {
 export function driveProbeControl(env,{clock=Date.now,launch=execFile}={}) {
  const expires=Number(env.P22_DRIVE_PROBE_UNTIL_MS);
  const digest=env.P22_DRIVE_PROBE_AUTH_SHA256;
- if (env.P22_ENVIRONMENT!=='staging' || env.P22_DRIVE_PROBE_MODE!=='private-only' ||
+ const mode=env.P22_DRIVE_PROBE_MODE;
+ if (env.P22_ENVIRONMENT!=='staging' || !['private-only','private-uri'].includes(mode) ||
      env.P22_DRIVE_BOOTSTRAP==='enabled' || env.P22_STAGING_SYNTHETIC==='enabled' ||
      env.P22_STAGING_GOOGLE==='enabled' || !env.P22_STAGE26_DATABASE_URL ||
      !/^[a-f0-9]{64}$/.test(digest ?? '') || !Number.isSafeInteger(expires) ||
@@ -65,7 +69,7 @@ export function driveProbeControl(env,{clock=Date.now,launch=execFile}={}) {
   launch(process.execPath,[probeFile],{
    maxBuffer:128*1024,
    env:{...env,P22_DRIVE_PROBE:'synthetic-permanent-storage',P22_DRIVE_CREDENTIAL_SOURCE:'vault',
-    P22_DRIVE_PROBE_PRIVATE_URI:'disabled',P22_DRIVE_PROBE_LINK:'disabled'},
+    P22_DRIVE_PROBE_PRIVATE_URI:mode==='private-uri'?'synthetic-only':'disabled',P22_DRIVE_PROBE_LINK:'disabled'},
   },(error,stdout)=>{
    const evidence=report(stdout);
    outcome={status:error?'FAILED':'FINISHED',evidence};

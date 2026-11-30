@@ -34,4 +34,16 @@ test('Drive probe runs once with a bounded private-only capability and reports a
  now=300000;
  assert.throws(()=>invoke('GET'),{code:'DRIVE_PROBE_EXPIRED'});
  assert.equal(launches,1);
+
+ now=200000;
+ const uriProbe=driveProbeControl({...env,P22_DRIVE_PROBE_MODE:'private-uri'},{clock:()=>now,
+  launch:(_program,_args,options,done)=>{
+   assert.equal(options.env.P22_DRIVE_PROBE_PRIVATE_URI,'synthetic-only');
+   assert.equal(options.env.P22_DRIVE_PROBE_LINK,'disabled');
+   done(null,'{"step":"private-uri-anonymous-range","byteMatch":true,"uri":"not for evidence"}');
+  }});
+ const auth={authorization:'Bearer '+cap};
+ uriProbe({method:'POST',headers:auth},()=>{});
+ assert.deepEqual(uriProbe({method:'GET',headers:auth},(_status,body)=>body).evidence,
+  [{step:'private-uri-anonymous-range',byteMatch:true}]);
 });
