@@ -36,7 +36,7 @@ function fixture() {
    assert.equal(url.pathname,'/upload/drive/v3/files');
    if (opts.method==='POST') {
     assert.deepEqual(JSON.parse(opts.body).parents,[folder.id]);
-    return new Response(null,{headers:{Location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_protocol=resumable&upload_id='+('s'.repeat(240))}});
+    return new Response(null,{headers:{Location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&session_crd=server-only-fixture&upload_id='+('s'.repeat(240))}});
    }
    assert.equal(opts.method,'PUT');
    if (control.exists && control.loseCommit) return new Response(null,{status:410});
@@ -83,7 +83,7 @@ test('untrusted locations, changed ACL, foreign parent and mismatched checksum c
  const {adapter,descriptor,folder,file,control} = fixture();
  await assert.rejects(adapter.upload({fileId:file.id,privateSessionUrl:'https://invalid.example/upload'},descriptor),
   {code:'DRIVE_SESSION_SCOPE'});
- for (const parameter of ['upload_protocol=media','upload_protocol=resumable&upload_protocol=resumable','unrelated=resumable']) {
+ for (const parameter of ['session_crd=bad%20value','session_crd=first&session_crd=second','unrelated=resumable']) {
   const privateSessionUrl='https://www.googleapis.com/upload/drive/v3/files?upload_id=fixture&'+parameter;
   await assert.rejects(adapter.upload({fileId:file.id,privateSessionUrl},descriptor),{code:'DRIVE_SESSION_SCOPE'});
  }
@@ -139,7 +139,9 @@ test('direct upload offer exposes only one session and independent readback vali
  });
  assert.deepEqual(Object.keys(offer).sort(),
   ['byteLength','expiresAtMs','kind','sessionId','sha256','url'].sort());
- assert.equal(offer.url,location.privateSessionUrl);
+ assert.equal(new URL(location.privateSessionUrl).searchParams.get('session_crd'),'server-only-fixture');
+ assert.equal(new URL(offer.url).searchParams.has('session_crd'),false);
+ assert.equal(new URL(offer.url).searchParams.get('upload_id'),new URL(location.privateSessionUrl).searchParams.get('upload_id'));
  await assert.rejects(adapter.verifyDirectUpload(location,descriptor),{code:'DRIVE_FILE_NOT_FOUND'});
  control.exists = true;
  assert.deepEqual(await adapter.verifyDirectUpload(location,descriptor),{

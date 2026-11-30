@@ -105,7 +105,7 @@ async function probe() {
     }
    }
   }
- } else if ([401,403].includes(status.status)) {
+ } else if ([400,401,403,404].includes(status.status) && !status.headers.has('location')) {
   // Separate provider capability evidence; the status-only request sent no bytes.
   providerOffset = (await adapter.upload(locator,descriptor)).offset;
   if (providerOffset !== 0) throw scopeError('UNEXPECTED_PROVIDER_OFFSET');
@@ -252,7 +252,7 @@ async function probe() {
 }
 probe().catch(error => {
  if (error.code==='DRIVE_SESSION_SCOPE' &&
-     ['INVALID_LENGTH','INVALID_URL','ORIGIN_OR_PATH','OPAQUE_ID','QUERY_FIELDS','UPLOAD_TYPE'].includes(error.sessionReason)) {
+     ['INVALID_LENGTH','INVALID_URL','ORIGIN_OR_PATH','OPAQUE_ID','QUERY_FIELDS','UPLOAD_TYPE','PRIVATE_CREDENTIAL_SHAPE'].includes(error.sessionReason)) {
   record('session-shape',{code:error.sessionReason,queryKeys:error.queryKeys});
  }
  record('blocked',{code:/^[A-Z][A-Z0-9_]{2,64}$/.test(error?.code ?? '')

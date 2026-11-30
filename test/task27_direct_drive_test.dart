@@ -173,6 +173,21 @@ void main() {
       expired['directDownload']['expiresAtMs'] = 1;
       expect(await redirect.download(expired, 0, _chunk, () {}), isNull);
       expect(requests, 1);
+
+      await expectLater(
+        redirect.upload(
+          {
+            'kind': 'drive-resumable-v1',
+            'url': 'https://www.googleapis.com/upload/drive/v3/files?upload_id=fixture&session_crd=fixture-private',
+            'expiresAtMs': DateTime.now().millisecondsSinceEpoch + 60000,
+          },
+          mime: 'audio/wav',
+          size: _payload.length,
+          check: () {},
+        ),
+        throwsA(isA<Exception>()),
+      );
+      expect(requests, 1);
     },
   );
 
@@ -223,7 +238,7 @@ void main() {
                   'sha256': _hash,
                   'expiresAtMs': _expiry,
                   'url':
-                      'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_protocol=resumable&upload_id=${'s' * 240}',
+                      'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=${'s' * 240}',
                 },
               });
             case 'media.commitUpload':

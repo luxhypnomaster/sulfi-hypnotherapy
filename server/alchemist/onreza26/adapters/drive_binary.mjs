@@ -37,17 +37,19 @@ function validateLocation(value) {
      endpoint.username || endpoint.password || endpoint.hash) reject('ORIGIN_OR_PATH');
  const uploadId = endpoint.searchParams.getAll('upload_id');
  const uploadType = endpoint.searchParams.getAll('uploadType');
- const uploadProtocol = endpoint.searchParams.getAll('upload_protocol');
+ const sessionCredentials = endpoint.searchParams.getAll('session_crd');
  // Provider-issued upload capabilities are longer than Drive object IDs.
  if (uploadId.length !== 1 || !/^[A-Za-z0-9_-]{1,512}$/.test(uploadId[0])) reject('OPAQUE_ID');
- if ([...endpoint.searchParams.keys()].some(k => !['uploadType','upload_id','upload_protocol'].includes(k))) {
+ if ([...endpoint.searchParams.keys()].some(k => !['uploadType','upload_id','session_crd'].includes(k))) {
   const queryKeys=[...new Set(endpoint.searchParams.keys())]
    .map(key=>/^[A-Za-z][A-Za-z_-]{0,29}$/.test(key) ? key : 'REDACTED').slice(0,10);
   reject('QUERY_FIELDS',queryKeys);
  }
- if ([uploadType,uploadProtocol].some(v=>v.length>1 || (v.length===1 && v[0]!=='resumable'))) {
+ if (uploadType.length>1 || (uploadType.length===1 && uploadType[0]!=='resumable')) {
   reject('UPLOAD_TYPE');
  }
+ if (sessionCredentials.length>1 ||
+     sessionCredentials.some(value=>!(/^[A-Za-z0-9_.~+/=-]{1,1500}$/).test(value))) reject('PRIVATE_CREDENTIAL_SHAPE');
  return endpoint;
 }
 
@@ -147,6 +149,8 @@ export class DriveBinaryStore {
   validateGrant(sessionId,expiresAtMs,this.clock());
   if (!isId(privateLocation?.fileId)) fail('DRIVE_ID_INVALID');
   const url = validateLocation(privateLocation.privateSessionUrl);
+  // The provider-specific credential is server-only, even in Testing.
+  url.searchParams.delete('session_crd');
   return {kind:'drive-resumable-v1',sessionId,expiresAtMs,
    byteLength:descriptor.byteLength,sha256:descriptor.sha256,url:url.href};
  }
