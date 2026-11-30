@@ -96,7 +96,10 @@ export async function start(env=process.env) {
  const google=env.P22_STAGING_GOOGLE==='enabled';
  if (synthetic && google) fail('IDENTITY_MODE_CONFLICT');
  const enabled=synthetic || google;
- const configureDrive=env.P22_DRIVE_BOOTSTRAP==='enabled';
+ const driveDeadline=Number(env.P22_DRIVE_BOOTSTRAP_UNTIL_MS);
+ const startupTime=Date.now();
+ const configureDrive=env.P22_DRIVE_BOOTSTRAP==='enabled' &&
+  Number.isSafeInteger(driveDeadline) && driveDeadline>startupTime && driveDeadline<=startupTime+30*60_000;
  if (enabled || configureDrive) {
   if (env.P22_ENVIRONMENT!=='staging'||!env.P22_STAGE26_DATABASE_URL) fail('STAGING_CONFIG_REQUIRED');
   const {Pool}=await import('pg');
@@ -142,7 +145,7 @@ export async function start(env=process.env) {
       !/^[A-Za-z0-9_-]{1,180}$/.test(technicalId ?? '') ||
       !/^[^@\s]+@[^@\s]+$/.test(ownerEmail ?? '')) fail('DRIVE_SETUP_CONFIG_REQUIRED');
   const vault=driveOAuthVault({pool,key:secret(env.P22_DRIVE_VAULT_KEY),clientId,folderId});
-  driveSetup=driveOAuthBootstrap({origin:stagingOrigin,until:Number(env.P22_DRIVE_BOOTSTRAP_UNTIL_MS),
+  driveSetup=driveOAuthBootstrap({origin:stagingOrigin,until:driveDeadline,
    appId,folderId,pickerKey:env.P22_DRIVE_PICKER_KEY,
    google:googleDriveOwner({clientId,clientSecret,folderId,technicalId,ownerEmail,
     redirectUri:stagingOrigin+driveSetupPath+'/callback'}),vault});

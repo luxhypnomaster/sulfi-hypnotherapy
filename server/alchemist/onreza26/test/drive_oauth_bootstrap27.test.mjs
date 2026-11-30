@@ -3,7 +3,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import test from 'node:test';
-import {handler} from '../compute.mjs';
+import {handler,start} from '../compute.mjs';
 import {driveOAuthBootstrap,driveSetupPath as path} from '../core/drive_oauth_bootstrap.mjs';
 import {driveOAuthVault} from '../adapters/drive_oauth_vault.mjs';
 import {googleDriveOwner} from '../adapters/drive_oauth_owner.mjs';
@@ -144,4 +144,19 @@ test('deactivated bootstrap route has no side effect',async t=>{
  await once(server,'listening');
  t.after(()=>{server.closeAllConnections();server.close();});
  assert.equal((await fetch('http://127.0.0.1:'+server.address().port+path)).status,404);
+});
+
+test('restarting after enrollment expiry keeps health available and does not require SQL or credentials',async t=>{
+ const reservation=createServer();
+ reservation.listen(0,'127.0.0.1');
+ await once(reservation,'listening');
+ const port=reservation.address().port;
+ await new Promise(resolve=>reservation.close(resolve));
+ const server=await start({PORT:String(port),P22_ENVIRONMENT:'staging',
+  P22_DRIVE_BOOTSTRAP:'enabled',P22_DRIVE_BOOTSTRAP_UNTIL_MS:String(Date.now()-1000)});
+ await once(server,'listening');
+ t.after(()=>{server.closeAllConnections();server.close();});
+ const origin='http://127.0.0.1:'+port;
+ assert.equal((await fetch(origin+'/healthz')).status,200);
+ assert.equal((await fetch(origin+path)).status,404);
 });
