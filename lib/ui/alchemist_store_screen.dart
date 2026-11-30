@@ -130,11 +130,21 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
         );
         if (selected == null || !sameIdentity()) return;
       }
-      await widget.controller.queueP22Package(
+      final task = await widget.controller.queueP22Package(
         P22PackageTransfer.downloadCommand(view, choice),
         title: choice['title'] as String? ?? choice['contentId'] as String,
         capsuleSelection: selected == null ? null : [selected],
       );
+      if (!mounted || !sameIdentity()) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => AlchemistSyncScreen(
+            controller: widget.controller,
+            focusName: task,
+          ),
+        ),
+      );
+      if (sameIdentity()) await widget.controller.reload();
     } catch (failure) {
       if (mounted) {
         setState(() => error = AlchemistFailure.from(failure).message);

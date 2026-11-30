@@ -225,4 +225,61 @@ void main() {
     expect(exchanges, 1);
     expect(requests, 4);
   });
+
+  test(
+    'P22 package RPC requires a live worker network lease around every request',
+    () async {
+      final f = await Fixture15.open();
+      addTearDown(f.close);
+      var allowed = true, revokeDuringRequest = false, transfers = 0;
+      final now = DateTime.utc(2026, 11, 30);
+      final client = P22StagingClient(
+        db: f.db,
+        owner: () => 'fixture-owner',
+        epoch: () => 1,
+        clock: () => now,
+        googleCredential: () async => 'fixture-identity',
+        requireNetworkLease: () async {
+          if (!allowed) {
+            throw const AlchemistFailure(
+              'Ожидает подключение',
+              0,
+              'WAITING_NETWORK',
+              DiaryFailure.network,
+              true,
+            );
+          }
+        },
+        request: (_, uri, _, _) async {
+          if (uri.path.endsWith('/session/google')) {
+            return DiaryResponse(
+              200,
+              jsonEncode({
+                'token': 'fixture-session',
+                'expiresAt': now.millisecondsSinceEpoch + 240000,
+              }),
+            );
+          }
+          transfers++;
+          if (revokeDuringRequest) allowed = false;
+          return const DiaryResponse(200, '{"verified":true}');
+        },
+      );
+      final blocked = isA<AlchemistFailure>().having(
+        (e) => e.code,
+        'code',
+        'WAITING_NETWORK',
+      );
+      Future<Map<String, dynamic>> transfer() =>
+          client.transfer(P22TransferAction.finishPackage, const {});
+      expect((await transfer())['verified'], isTrue);
+      allowed = false;
+      await expectLater(transfer(), throwsA(blocked));
+      expect(transfers, 1);
+      allowed = true;
+      revokeDuringRequest = true;
+      await expectLater(transfer(), throwsA(blocked));
+      expect(transfers, 2);
+    },
+  );
 }

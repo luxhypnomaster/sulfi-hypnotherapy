@@ -59,6 +59,7 @@ class SessionController extends ChangeNotifier {
     this.snapshotTransport,
     this.metadataRpc,
     this.project22Rpc,
+    this.requireP22NetworkLease,
     bool? project22Enabled,
     bool? metadataEnabled,
   }) : project22Enabled =
@@ -104,6 +105,7 @@ class SessionController extends ChangeNotifier {
   final MetadataRpc? metadataRpc;
   final bool project22Enabled;
   final MetadataRpc? project22Rpc;
+  final Future<void> Function()? requireP22NetworkLease;
   Project22Runtime? _project22;
   Feedback22Store? get feedback22 => capsules == null
       ? null
@@ -176,6 +178,7 @@ class SessionController extends ChangeNotifier {
       owner: () => transferOwner,
       epoch: () => api.identityGeneration,
       googleCredential: api.verifiedIdentityToken,
+      requireNetworkLease: requireP22NetworkLease,
     );
   }
 

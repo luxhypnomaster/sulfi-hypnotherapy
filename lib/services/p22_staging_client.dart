@@ -41,6 +41,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
     required this.epoch,
     required this.googleCredential,
     DiaryRequest? request,
+    this.requireNetworkLease,
     DateTime Function()? clock,
   }) : _request = request ?? const AlchemistHttp().request,
        _clock = clock ?? DateTime.now;
@@ -57,6 +58,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
   final int Function() epoch;
   final Future<String?> Function() googleCredential;
   final DiaryRequest _request;
+  final Future<void> Function()? requireNetworkLease;
   final DateTime Function() _clock;
   (String, int)? _binding;
   ({String token, int expires})? _session;
@@ -73,12 +75,14 @@ class P22StagingClient implements CatalogSnapshotTransport {
     Map<String, dynamic> parameters,
     String bearer,
   ) async {
+    await requireNetworkLease?.call();
     final response = await _request(
       'POST',
       Uri.https(host, '/_staging/$route'),
       {'Authorization': 'Bearer $bearer', 'Content-Type': 'application/json'},
       jsonEncode(parameters),
     ).timeout(const Duration(seconds: 20));
+    await requireNetworkLease?.call();
     if (response.status != 200) {
       var code = 'P22_UNAVAILABLE';
       try {

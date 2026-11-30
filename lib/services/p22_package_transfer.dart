@@ -445,6 +445,7 @@ class P22PackageTransfer {
               offset: current,
               bytes: chunk,
               check: check,
+              requireNetworkLease: client.requireNetworkLease,
             );
           } on AlchemistFailure catch (error) {
             if (error.code != 'DIRECT_DRIVE_UNAVAILABLE') rethrow;

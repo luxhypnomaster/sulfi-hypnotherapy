@@ -113,6 +113,7 @@ class DriveDirectTransfer {
     required String mime,
     required int size,
     required void Function() check,
+    Future<void> Function()? requireNetworkLease,
     int? offset,
     List<int>? bytes,
   }) async {
@@ -142,6 +143,8 @@ class DriveDirectTransfer {
       throw _unavailable;
     }
     check();
+    await requireNetworkLease?.call();
+    check();
     late final AlchemistBytesResponse response;
     try {
       response = await http.requestBytes(
@@ -160,6 +163,7 @@ class DriveDirectTransfer {
       check();
       throw _unavailable;
     }
+    await requireNetworkLease?.call();
     check();
     if (response.status == 404 || response.status == 410) {
       // A final PUT can have committed despite losing its response. The
