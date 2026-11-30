@@ -253,7 +253,7 @@ async function probe() {
 probe().catch(error => {
  if (error.code==='DRIVE_SESSION_SCOPE' &&
      ['INVALID_LENGTH','INVALID_URL','ORIGIN_OR_PATH','OPAQUE_ID','QUERY_FIELDS','UPLOAD_TYPE'].includes(error.sessionReason)) {
-  record('session-shape',{code:error.sessionReason});
+  record('session-shape',{code:error.sessionReason,queryKeys:error.queryKeys});
  }
  record('blocked',{code:/^[A-Z][A-Z0-9_]{2,64}$/.test(error?.code ?? '')
    ? error.code : 'PROBE_UNAVAILABLE'});

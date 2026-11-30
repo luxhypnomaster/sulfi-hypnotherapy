@@ -27,8 +27,8 @@ function validateGrant(id, expiresAtMs, now) {
 }
 
 function validateLocation(value) {
- const reject=reason=>{
-  throw Object.assign(new Error('DRIVE_SESSION_SCOPE'),{code:'DRIVE_SESSION_SCOPE',sessionReason:reason});
+ const reject=(reason,queryKeys)=>{
+  throw Object.assign(new Error('DRIVE_SESSION_SCOPE'),{code:'DRIVE_SESSION_SCOPE',sessionReason:reason,queryKeys});
  };
  if (typeof value !== 'string' || value.length > 2048) reject('INVALID_LENGTH');
  let endpoint;
@@ -41,7 +41,9 @@ function validateLocation(value) {
  // Provider-issued upload capabilities are longer than Drive object IDs.
  if (uploadId.length !== 1 || !/^[A-Za-z0-9_-]{1,512}$/.test(uploadId[0])) reject('OPAQUE_ID');
  if ([...endpoint.searchParams.keys()].some(k => !['uploadType','upload_id','upload_protocol'].includes(k))) {
-  reject('QUERY_FIELDS');
+  const queryKeys=[...new Set(endpoint.searchParams.keys())]
+   .map(key=>/^[A-Za-z][A-Za-z_-]{0,29}$/.test(key) ? key : 'REDACTED').slice(0,10);
+  reject('QUERY_FIELDS',queryKeys);
  }
  if ([uploadType,uploadProtocol].some(v=>v.length>1 || (v.length===1 && v[0]!=='resumable'))) {
   reject('UPLOAD_TYPE');
