@@ -14,6 +14,7 @@ const fields={
  'synthetic-cleanup':['checked','state'],
  'probe-failure-before-cleanup':['code'],
  'synthetic-cleanup-error':['syntheticFileId','code'],
+ 'session-shape':['code'],
  blocked:['code'],
 };
 function report(stdout) {

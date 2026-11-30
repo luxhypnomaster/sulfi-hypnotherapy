@@ -27,17 +27,23 @@ function validateGrant(id, expiresAtMs, now) {
 }
 
 function validateLocation(value) {
- if (typeof value !== 'string' || value.length > 2048) fail('DRIVE_SESSION_SCOPE');
+ const reject=reason=>{
+  throw Object.assign(new Error('DRIVE_SESSION_SCOPE'),{code:'DRIVE_SESSION_SCOPE',sessionReason:reason});
+ };
+ if (typeof value !== 'string' || value.length > 2048) reject('INVALID_LENGTH');
  let endpoint;
- try { endpoint = new URL(value); } catch { fail('DRIVE_SESSION_SCOPE'); }
+ try { endpoint = new URL(value); } catch { reject('INVALID_URL'); }
+ if (endpoint.origin !== origin || endpoint.pathname !== resumePath ||
+     endpoint.username || endpoint.password || endpoint.hash) reject('ORIGIN_OR_PATH');
  const uploadId = endpoint.searchParams.getAll('upload_id');
  const uploadType = endpoint.searchParams.getAll('uploadType');
- if (endpoint.origin !== origin || endpoint.pathname !== resumePath ||
-     endpoint.username || endpoint.password || endpoint.hash ||
-     uploadId.length !== 1 || !isId(uploadId[0]) ||
-     [...endpoint.searchParams.keys()].some(k => !['uploadType','upload_id'].includes(k)) ||
-     uploadType.length > 1 || (uploadType.length === 1 && uploadType[0] !== 'resumable')) {
-  fail('DRIVE_SESSION_SCOPE');
+ // Provider-issued upload capabilities are longer than Drive object IDs.
+ if (uploadId.length !== 1 || !/^[A-Za-z0-9_-]{1,512}$/.test(uploadId[0])) reject('OPAQUE_ID');
+ if ([...endpoint.searchParams.keys()].some(k => !['uploadType','upload_id'].includes(k))) {
+  reject('QUERY_FIELDS');
+ }
+ if (uploadType.length > 1 || (uploadType.length === 1 && uploadType[0] !== 'resumable')) {
+  reject('UPLOAD_TYPE');
  }
  return endpoint;
 }
