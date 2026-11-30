@@ -9,6 +9,7 @@ import 'alchemist_errors.dart';
 import 'alchemist_install.dart';
 import 'capsule_service.dart';
 import 'drive_direct_transfer.dart';
+import 'local_content_catalog.dart';
 import 'p22_staging_client.dart';
 
 /// Uses the same download file/checkpoint writer as the legacy install path.
@@ -189,6 +190,188 @@ class P22PackageTransfer {
       throw const FormatException('P22_PACKAGE_RECEIPT');
     }
     return (receipt: receipt, downloaded: downloaded);
+  }
+
+  /// Publish an explicitly selected catalog ZIP only after the package receipt
+  /// has been checked. Merge against current HEAD without removing other items.
+  Future<Map<String, dynamic>> publishCapsule(
+    Map<String, dynamic> item,
+    Map<String, dynamic> receipt, {
+    required bool Function() interrupted,
+  }) async {
+    final account = client.owner(), generation = client.epoch();
+    void check() {
+      if (interrupted() ||
+          account == null ||
+          account != client.owner() ||
+          generation != client.epoch()) {
+        throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+      }
+    }
+
+    check();
+    final command = capsuleUpload(item);
+    if (receipt['verified'] != true ||
+        receipt['direction'] != 'upload' ||
+        receipt['operationId'] != command['operationId'] ||
+        receipt['manifestHash'] != command['manifestHash']) {
+      throw const FormatException('P22_PACKAGE_RECEIPT');
+    }
+    Map<String, dynamic>? head;
+    try {
+      head = await client.head(P22StagingClient.scope);
+    } on AlchemistFailure catch (failure) {
+      if (failure.code != 'HEAD_UNAVAILABLE') rethrow;
+    }
+    final items = <Map<String, dynamic>>[];
+    if (head != null) {
+      final current = await client.snapshot(
+        P22StagingClient.scope,
+        head['snapshotId'] as String,
+      );
+      if (contentDigest(current) != head['snapshotHash']) {
+        throw const FormatException('P22_SNAPSHOT');
+      }
+      items.addAll((current['items'] as List).cast<Map<String, dynamic>>());
+    }
+    check();
+    final previous = items
+        .where((entry) => entry['contentId'] == item['contentId'])
+        .firstOrNull;
+    if (previous != null) {
+      if (contentDigest(previous) != contentDigest(item)) {
+        throw AlchemistFailure.server(409, 'P22_CAPSULE_ALREADY_PUBLISHED');
+      }
+      return head!;
+    }
+    final expected = (head?['catalogRevision'] as int?) ?? 0;
+    final snapshot = {
+      'schemaVersion': 1,
+      'scope': P22StagingClient.scope,
+      'catalogRevision': expected + 1,
+      'createdAt': DateTime.now().toUtc().toIso8601String(),
+      'items': [...items, item],
+    };
+    final confirmed = await client.publishCommitted(
+      snapshot,
+      requestId: 'capsule-${contentDigest(snapshot)}',
+      expectedRevision: expected,
+    );
+    check();
+    if (contentDigest(snapshot) != confirmed['snapshotHash']) {
+      throw const FormatException('P22_PUBLICATION_RECEIPT');
+    }
+    return confirmed;
+  }
+
+  static Map<String, dynamic> capsuleUpload(Map<String, dynamic> item) {
+    final manifest = {
+      'schemaVersion': 1,
+      'files': [
+        {
+          for (final key in [
+            'contentId',
+            'revisionId',
+            'sha256',
+            'mime',
+            'byteLength',
+          ])
+            key: item[key],
+        },
+      ],
+    };
+    final hash = contentDigest(manifest);
+    return {
+      'operationId': 'p22-$hash',
+      'direction': 'upload',
+      'manifestHash': hash,
+      'manifest': manifest,
+    };
+  }
+
+  /// Install exact selected roots from the protected ZIP. Check current HEAD
+  /// before any SQLite commit and use the same capsule transaction as local import.
+  Future<void> installCapsule(
+    Map<String, dynamic> command,
+    List<RevisionKey> selected,
+    Map<String, String> downloaded, {
+    required bool Function() interrupted,
+  }) async {
+    final account = client.owner(), generation = client.epoch();
+    bool stopped() =>
+        interrupted() ||
+        account == null ||
+        account != client.owner() ||
+        generation != client.epoch();
+    Future<List<RevisionKey>> authorizedRoots() async {
+      if (stopped()) throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+      final id = command['snapshotId'] as String;
+      final root = (command['manifest'] as Map)['root'] as Map;
+      final snapshot = await client.snapshot(P22StagingClient.scope, id);
+      if ('sha256-${contentDigest(snapshot)}' != id || stopped()) {
+        throw const FormatException('P22_SNAPSHOT');
+      }
+      final item = (snapshot['items'] as List).cast<Map>().singleWhere(
+        (value) =>
+            value['contentId'] == root['contentId'] &&
+            value['revisionId'] == root['revisionId'] &&
+            value['sha256'] == root['sha256'],
+      );
+      if (item['mime'] != 'application/zip' ||
+          item['capsuleRoots'] is! List ||
+          contentDigest(
+                downloadCommand({
+                  'head': {'snapshotId': id},
+                  'snapshot': snapshot,
+                }, Map<String, dynamic>.from(item)),
+              ) !=
+              contentDigest(command)) {
+        throw const FormatException('P22_CAPSULE_NOT_AVAILABLE');
+      }
+      final allowed = (item['capsuleRoots'] as List)
+          .map((raw) => RevisionKey.fromMap(Map<String, dynamic>.from(raw)))
+          .map((key) => contentDigest(key.toMap()))
+          .toSet();
+      if (selected.isEmpty ||
+          selected.any(
+            (key) => !allowed.contains(contentDigest(key.toMap())),
+          )) {
+        throw const FormatException('P22_CAPSULE_SELECTION');
+      }
+      return selected;
+    }
+
+    final roots = await authorizedRoots();
+    final root = (command['manifest'] as Map)['root'] as Map;
+    final hash = root['sha256'] as String;
+    final path = downloaded[hash];
+    if (path == null) throw const FormatException('P22_SOURCE_MISSING');
+    final file = File(path);
+    if ((await sha256.bind(file.openRead()).first).toString() != hash) {
+      throw const FormatException('P22_SOURCE_CHANGED');
+    }
+    final local = await LocalCatalogSource.open(capsules, file);
+    try {
+      final plan = await local.planRoots(roots);
+      await local.install(
+        plan,
+        cancelled: stopped,
+        beforeRestore: () async {
+          await authorizedRoots();
+        },
+        catalogOrigins: [
+          for (final revision in plan.closure.revisions)
+            {
+              'key': revision.key.toMap(),
+              'catalogItemId': root['contentId'],
+              'sourceEndpoint': 'https://${P22StagingClient.host}/_staging',
+              'origin': 'official',
+            },
+        ],
+      );
+    } finally {
+      await local.close();
+    }
   }
 
   Future<void> _upload(

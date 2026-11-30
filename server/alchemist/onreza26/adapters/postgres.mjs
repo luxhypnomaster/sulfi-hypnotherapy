@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {digest,validateSnapshot} from '../core/contracts.mjs';
 import {fail,checkSession} from '../core/security.mjs';
-import {transferDescriptor} from '../core/package_manifest.mjs';
+import {identifier,transferDescriptor} from '../core/package_manifest.mjs';
 const number=v=>Number(v);
 export class PostgresRepository {
  constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{},googleAudience=null,ownerSubjects=[],syntheticOwner=null}={}) {
@@ -111,8 +111,17 @@ export class PostgresRepository {
  }
  async publish(claims,{requestId,snapshot,expectedRevision,ratingsRevision=null,ratingsSnapshotHash=null},{committedMedia=false}={}) {
   validateSnapshot(snapshot);
-  const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title','byteLength','mime']);
+  const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title','byteLength','mime',...(committedMedia?['capsuleRoots']:[])]);
   if(Object.keys(snapshot).some(k=>!top.has(k))||snapshot.items.some(r=>(!committedMedia&&!r.contentId.startsWith('synthetic-'))||Object.keys(r).some(k=>!itemKeys.has(k))||((r.mime!==undefined||r.byteLength!==undefined)&&!transferDescriptor(r))||r.dependencies.some(d=>Object.keys(d).some(k=>!['contentId','revisionId','sha256'].includes(k)))))fail(committedMedia?'INVALID_PUBLICATION':'SYNTHETIC_PUBLIC_SCHEMA_REQUIRED',422);
+  if (committedMedia && snapshot.items.some(item => item.capsuleRoots !== undefined &&
+      (!identifier(item.contentId) || item.mime !== 'application/zip' || item.revisionId !== item.sha256 ||
+       item.dependencies.length !== 0 || !Array.isArray(item.capsuleRoots) || item.capsuleRoots.length < 1 ||
+       item.capsuleRoots.length > 64 || new Set(item.capsuleRoots.map(root => root?.type + ':' + root?.logicalId)).size !== item.capsuleRoots.length ||
+       item.capsuleRoots.some(root => !root || Object.keys(root).length !== 4 ||
+        !['track','module','template'].includes(root.type) || !identifier(root.logicalId) ||
+        typeof root.digest !== 'string' || !/^[a-f0-9]{64}$/.test(root.digest) || root.revision !== root.digest)))) {
+   fail('INVALID_CAPSULE_SELECTION',422);
+  }
   if(snapshot.scope!=='client:public'||!/^[A-Za-z0-9_-]{1,128}$/.test(requestId)||!Number.isSafeInteger(expectedRevision)||expectedRevision<0||
    (ratingsRevision!==null&&(!Number.isSafeInteger(ratingsRevision)||ratingsRevision<1||!/^[a-f0-9]{64}$/.test(ratingsSnapshotHash||'')))||ratingsRevision===null&&ratingsSnapshotHash!==null)fail('INVALID_PUBLICATION',422);
   // A new ratings HEAD cannot be asserted by a caller without verified ratings storage.

@@ -452,7 +452,12 @@ class SessionController extends ChangeNotifier {
         if (policy.clientEdition) {
           throw AlchemistFailure.server(403, 'PACKAGE_PUBLISH_DENIED');
         }
-        final root = await library.directory.resolveSymbolicLinks();
+        final directory = task['publishCapsule'] == null
+            ? library.directory
+            : Directory(
+                p.join(library.directory.parent.path, 'alchemist_packages'),
+              );
+        final root = await directory.resolveSymbolicLinks();
         for (final entry in local.entries.toList()) {
           final resolved = await File(entry.value).resolveSymbolicLinks();
           if (!p.isWithin(root, resolved)) {
@@ -462,22 +467,42 @@ class SessionController extends ChangeNotifier {
         }
       }
       stage('transferring');
-      final result =
-          await P22PackageTransfer(
-            transport,
-            capsules!,
-            directDrive: DriveDirectTransfer.enabled
-                ? const DriveDirectTransfer()
-                : null,
-          ).execute(
-            command,
-            localFiles: local,
-            interrupted: () =>
-                stop() ||
-                transferOwner != account ||
-                transport.epoch() != generation,
-            progress: progress,
-          );
+      final package = P22PackageTransfer(
+        transport,
+        capsules!,
+        directDrive: DriveDirectTransfer.enabled
+            ? const DriveDirectTransfer()
+            : null,
+      );
+      bool interrupted() =>
+          stop() || transferOwner != account || transport.epoch() != generation;
+      final result = await package.execute(
+        command,
+        localFiles: local,
+        interrupted: interrupted,
+        progress: progress,
+      );
+      final selection = task['capsuleSelection'] as List?;
+      final publish = task['publishCapsule'] as Map?;
+      Map<String, dynamic>? publishedHead;
+      if (selection != null) {
+        stage('installing');
+        await package.installCapsule(
+          command,
+          selection
+              .map((raw) => RevisionKey.fromMap(Map<String, dynamic>.from(raw)))
+              .toList(),
+          result.downloaded,
+          interrupted: interrupted,
+        );
+      } else if (publish != null) {
+        stage('publishing');
+        publishedHead = await package.publishCapsule(
+          Map<String, dynamic>.from(publish),
+          result.receipt,
+          interrupted: interrupted,
+        );
+      }
       await capsules!.database.transaction((tx) async {
         final rows = await tx.query(
           'app_settings',
@@ -502,6 +527,8 @@ class SessionController extends ChangeNotifier {
           ...Map<String, dynamic>.from(record['_work']),
           'receipt': result.receipt,
           'p22Downloaded': result.downloaded,
+          'p22Installed': ?selection,
+          'p22PublishedHead': ?publishedHead,
         };
         await tx.update(
           'app_settings',
@@ -510,7 +537,13 @@ class SessionController extends ChangeNotifier {
           whereArgs: [name],
         );
       });
-      stage('package_transferred');
+      stage(
+        selection != null
+            ? 'installed'
+            : publishedHead != null
+            ? 'catalog_committed'
+            : 'package_transferred',
+      );
       return;
     }
     if (value['download']?['kind'] == 'catalogP22Staging') {
@@ -717,6 +750,8 @@ class SessionController extends ChangeNotifier {
     Map<String, dynamic> command, {
     required String title,
     Map<String, String> localFiles = const {},
+    Map<String, dynamic>? publishCapsule,
+    List<RevisionKey>? capsuleSelection,
   }) async {
     final transport = p22Media;
     final account = transferOwner;
@@ -731,12 +766,16 @@ class SessionController extends ChangeNotifier {
     if (command['direction'] == 'upload' && !policy.isAuthor) {
       throw AlchemistFailure.server(403, 'PACKAGE_PUBLISH_DENIED');
     }
-    final name = 'alchemist_download:$account:p22-package:$operationId';
+    final selected = capsuleSelection?.map((key) => key.toMap()).toList();
+    final suffix = selected == null ? '' : ':${contentDigest(selected)}';
+    final name = 'alchemist_download:$account:p22-package:$operationId$suffix';
     await cloudQueue.enqueueDownload(name, {
       'kind': 'p22Package',
       'title': title,
       'command': command,
       'localFiles': localFiles,
+      'publishCapsule': ?publishCapsule,
+      'capsuleSelection': ?selected,
     });
     return name;
   }

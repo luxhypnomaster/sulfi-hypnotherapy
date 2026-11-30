@@ -2,21 +2,26 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sulfi_hypnotherapy/models/content_revision.dart';
+import 'package:sulfi_hypnotherapy/services/alchemist_catalog.dart';
 import 'package:sulfi_hypnotherapy/services/alchemist_errors.dart';
+import 'package:sulfi_hypnotherapy/services/capsule_service.dart';
+import 'package:sulfi_hypnotherapy/services/session_engine.dart';
 import 'package:sulfi_hypnotherapy/services/diary_api.dart';
 import 'package:sulfi_hypnotherapy/services/p22_package_transfer.dart';
 import 'package:sulfi_hypnotherapy/services/p22_staging_client.dart';
 
+import '../test/support/session_transport_fake.dart';
 import '../test/support/task15_fixture.dart';
 
 class _Loopback extends HttpOverrides {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('MASTER upload receipt exposes a course; CLIENT downloads private bytes via P22 HTTP', () async {
+  test('P22 HTTP admission, protected resume, selective install and local playback', () async {
     final process = await Process.start(
       'node',
       ['server/alchemist/onreza26/test/fixtures/package_flutter27.mjs'],
@@ -44,7 +49,8 @@ void main() {
     });
     expect(await output.moveNext().timeout(const Duration(seconds: 25)), true);
     final address = jsonDecode(output.current);
-    final master = await Fixture15.open(), reader = await Fixture15.open();
+    final master = await Fixture15.open(),
+        reader = await Fixture15.open(client: true);
     addTearDown(master.close);
     addTearDown(reader.close);
     final calls = <String, int>{};
@@ -202,5 +208,142 @@ void main() {
     expect(received.receipt['files'], 2);
     expect(calls['/_staging/transfer/read-chunk'], 2);
     expect(await File(received.downloaded[hash]!).readAsBytes(), material);
+
+    final firstTrack = (await master.c.library.prepareImport())!;
+    await master.c.library.save(firstTrack);
+    await master.c.reload();
+    await master.c.addAudio(firstTrack);
+    final program = await master.c.saveAsTemplate('Программа P22', '');
+    final secondTrack = (await master.c.library.prepareImport())!;
+    await master.c.library.save(secondTrack);
+    final full = await master.c.capsules!.export();
+    final source = ZipDecoder().decodeBytes(await full.readAsBytes());
+    final manifest = jsonDecode(
+      utf8.decode(source.findFile('manifest.json')!.content),
+    ) as Map;
+    final records = manifest['records'] as Map;
+    for (final table in CapsuleService.tables.where(
+      (table) => !const [
+        'audio_assets',
+        'session_templates',
+        'module_definitions',
+        'content_revisions',
+      ].contains(table),
+    )) {
+      records[table] = [];
+    }
+    manifest['scope'] = 'catalog-selection';
+    manifest.remove('id');
+    manifest['id'] = CapsuleService.digest(manifest);
+    final content = utf8.encode(jsonEncode(manifest));
+    final archive = Archive()
+      ..addFile(ArchiveFile('manifest.json', content.length, content));
+    for (final blob in source.files.where((f) => f.name.startsWith('blobs/'))) {
+      archive.addFile(blob);
+    }
+    final zip = await File('${master.root.path}/publication.zip')
+        .writeAsBytes(ZipEncoder().encode(archive));
+    final staged = await AlchemistCatalog(master.c).preparePackage(zip);
+    final zipHash = staged['packageHash'] as String;
+    final package = <String, dynamic>{
+      'contentId': staged['logicalId'],
+      'revisionId': zipHash,
+      'sha256': zipHash,
+      'mime': 'application/zip',
+      'byteLength': staged['packageBytes'],
+      'title': 'Капсула учебного курса',
+      'dependencies': <dynamic>[],
+      'capsuleRoots': staged['packageRoots'],
+    };
+    final packet = P22PackageTransfer.capsuleUpload(package);
+    final packetSent = await masterTransfer.execute(
+      packet,
+      localFiles: {zipHash: staged['zipPath'] as String},
+      interrupted: () => false,
+      progress: (_, _) {},
+    );
+    final published = await masterTransfer.publishCapsule(
+      package,
+      packetSent.receipt,
+      interrupted: () => false,
+    );
+    expect(published['catalogRevision'], 2);
+    expect(
+      await masterTransfer.publishCapsule(
+        package,
+        packetSent.receipt,
+        interrupted: () => false,
+      ),
+      published,
+    );
+    final updated = {
+      'head': published,
+      'snapshot': await client.snapshot(
+        P22StagingClient.scope,
+        published['snapshotId'] as String,
+      ),
+    };
+    final packetDownload = P22PackageTransfer.downloadCommand(updated, package);
+    final packetReceived = await clientTransfer.execute(
+      packetDownload,
+      localFiles: {},
+      interrupted: () => false,
+      progress: (_, _) {},
+    );
+    final choices = (package['capsuleRoots'] as List)
+        .map((raw) => RevisionKey.fromMap(Map<String, dynamic>.from(raw)))
+        .toList();
+    expect(
+      choices.map((key) => key.content.id),
+      unorderedEquals([program.id, secondTrack.id]),
+    );
+    final chosen = choices.singleWhere((key) => key.content.id == program.id);
+    await expectLater(
+      clientTransfer.installCapsule(
+        packetDownload,
+        [RevisionKey(chosen.content, 'a' * 64, 'a' * 64)],
+        packetReceived.downloaded,
+        interrupted: () => false,
+      ),
+      throwsFormatException,
+    );
+    expect(await reader.c.library.repository.list(), isEmpty);
+    await clientTransfer.installCapsule(
+      packetDownload,
+      [chosen],
+      packetReceived.downloaded,
+      interrupted: () => false,
+    );
+    expect(reader.c.policy.isCatalogOriginal('template', program.id), isTrue);
+    await reader.c.reload();
+    expect(reader.c.assets.map((asset) => asset.id), [firstTrack.id]);
+    expect(reader.c.templates.single.id, program.id);
+    expect(
+      await reader.c.library.fileFor(reader.c.assets.single).readAsBytes(),
+      await master.c.library.fileFor(firstTrack).readAsBytes(),
+    );
+
+    final requestCount = calls.values.fold(0, (a, b) => a + b);
+    await reader.c.loadTemplate(reader.c.templates.single);
+    final transport = TestTransport();
+    var clock = 0;
+    final engine = SessionEngine(
+      controller: reader.c,
+      transport: transport,
+      nowMs: () => clock,
+    );
+    try {
+      await engine.start();
+      clock += engine.phaseDurationMs ?? 0;
+      engine.tick();
+      await engine.flush();
+      expect(transport.loaded, [
+        reader.c.library.fileFor(reader.c.assets.single).path,
+      ]);
+      expect(transport.plays, 1);
+      expect(calls.values.fold(0, (a, b) => a + b), requestCount);
+    } finally {
+      await engine.close();
+    }
   });
 }

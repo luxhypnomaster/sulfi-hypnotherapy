@@ -11,6 +11,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../models/content_revision.dart';
 import '../services/alchemist_api.dart';
 import '../services/alchemist_install.dart';
 import '../services/session_controller.dart';
@@ -66,10 +67,15 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
   Future<void> chooseP22Package() async {
     try {
       final owner = widget.controller.transferOwner;
+      final generation = widget.controller.p22Media?.epoch();
+      bool sameIdentity() =>
+          mounted &&
+          owner == widget.controller.transferOwner &&
+          generation == widget.controller.p22Media?.epoch();
       final view = await widget.controller.p22Catalog?.lastGood(
         P22StagingClient.scope,
       );
-      if (!mounted || widget.controller.transferOwner != owner) return;
+      if (!mounted || !sameIdentity()) return;
       if (view == null) {
         setState(() => error = 'Сначала проверьте каталог P22');
         return;
@@ -95,14 +101,39 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
           ],
         ),
       );
-      if (choice == null ||
-          !mounted ||
-          widget.controller.transferOwner != owner) {
-        return;
+      if (choice == null || !sameIdentity()) return;
+      final candidates = choice['capsuleRoots'] as List?;
+      RevisionKey? selected;
+      if (candidates != null) {
+        final keys = candidates
+            .map((raw) => RevisionKey.fromMap(Map<String, dynamic>.from(raw)))
+            .toList();
+        if (!mounted) return;
+        selected = await showDialog<RevisionKey>(
+          context: context,
+          builder: (dialog) => SimpleDialog(
+            title: const Text('Выбрать материал для установки'),
+            children: [
+              for (final (index, key) in keys.indexed)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(dialog, key),
+                  child: Text(
+                    '${switch (key.content.type) {
+                      ContentType.track => 'Трек',
+                      ContentType.module => 'Модуль',
+                      ContentType.template => 'Программа',
+                    }} ${index + 1}',
+                  ),
+                ),
+            ],
+          ),
+        );
+        if (selected == null || !sameIdentity()) return;
       }
       await widget.controller.queueP22Package(
         P22PackageTransfer.downloadCommand(view, choice),
         title: choice['title'] as String? ?? choice['contentId'] as String,
+        capsuleSelection: selected == null ? null : [selected],
       );
     } catch (failure) {
       if (mounted) {

@@ -841,7 +841,11 @@ class AlchemistWorkQueue extends ChangeNotifier {
                   ].contains(value['download']?['kind'])
                 ? 'catalog_checked'
                 : value['download']?['kind'] == 'p22Package'
-                ? 'package_transferred'
+                ? (value['download']?['capsuleSelection'] != null
+                      ? 'installed'
+                      : value['download']?['publishCapsule'] != null
+                      ? 'catalog_committed'
+                      : 'package_transferred')
                 : name.startsWith('alchemist_download:')
                 ? 'installed'
                 : name.startsWith('alchemist_read_sync_queue:')
