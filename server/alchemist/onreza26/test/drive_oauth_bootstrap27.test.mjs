@@ -52,9 +52,13 @@ test('bounded browser OAuth uses PKCE, exact owner and selected folder without r
  const start=()=>b.send('/start',{method:'POST',headers:{origin}});
  const page=await b.send('');
  assert.match(await page.text(),/Продолжить в Google/);
+ assert.equal(page.headers.get('referrer-policy'),'same-origin');
+ assert.equal((await b.send('/start',{method:'POST'})).status,403);
+ assert.equal((await b.send('/start',{method:'POST',headers:{origin:'null'}})).status,403);
  assert.equal((await b.send('/start',{method:'POST',headers:{origin:'https://unexpected.test'}})).status,403);
  const one=await start();
  assert.equal(one.status,303);
+ assert.equal(one.headers.get('referrer-policy'),'no-referrer');
  assert.match(one.headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Lax/);
  const state=new URL(one.headers.get('location')).searchParams.get('state');
  const cookie=cookieFrom(one);
