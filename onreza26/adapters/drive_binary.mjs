@@ -37,12 +37,13 @@ function validateLocation(value) {
      endpoint.username || endpoint.password || endpoint.hash) reject('ORIGIN_OR_PATH');
  const uploadId = endpoint.searchParams.getAll('upload_id');
  const uploadType = endpoint.searchParams.getAll('uploadType');
+ const uploadProtocol = endpoint.searchParams.getAll('upload_protocol');
  // Provider-issued upload capabilities are longer than Drive object IDs.
  if (uploadId.length !== 1 || !/^[A-Za-z0-9_-]{1,512}$/.test(uploadId[0])) reject('OPAQUE_ID');
- if ([...endpoint.searchParams.keys()].some(k => !['uploadType','upload_id'].includes(k))) {
+ if ([...endpoint.searchParams.keys()].some(k => !['uploadType','upload_id','upload_protocol'].includes(k))) {
   reject('QUERY_FIELDS');
  }
- if (uploadType.length > 1 || (uploadType.length === 1 && uploadType[0] !== 'resumable')) {
+ if ([uploadType,uploadProtocol].some(v=>v.length>1 || (v.length===1 && v[0]!=='resumable'))) {
   reject('UPLOAD_TYPE');
  }
  return endpoint;

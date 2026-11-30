@@ -12,7 +12,7 @@
     "onreza.rules.toml": "54ed3d3a4e6858fa22db37f35b892143062ef1c57d7d3dd1a6bb4e7c1b6f4ffa",
     "onreza.toml": "efd2fa743ad48518c3d3ff071851564aa2e0e41c3d7dfb9f3bcd2b13fdc9e3ea",
     "onreza26/adapters/billing_store26.mjs": "fb2636c5d79572fc2fddcf0d3268c6544e2506d6fae4c1e0ada97a60a56a4127",
-    "onreza26/adapters/drive_binary.mjs": "2117772b9dfad72167e49784b8b002f7c76436ed081380686b0bf81be739ca5c",
+    "onreza26/adapters/drive_binary.mjs": "070477988daafb2c41076caaa7418851fcfc1dd5918fb1798eaba4a13ac84c3e",
     "onreza26/adapters/drive_oauth.mjs": "27da3b270fdb962774abef6b82b89cb8ce4618fe052ac02ca74523b497d650cb",
     "onreza26/adapters/drive_oauth_owner.mjs": "7a52aa166c8e5ab65f6e1cf204bb1cb6608b5205c14a1c5d66d952b686152df6",
     "onreza26/adapters/drive_oauth_vault.mjs": "96285aacf943796fe807306e82027cc84264e1c7544bf76fa99b62cc8f1dc871",
@@ -51,5 +51,5 @@
   },
   "originFixSource": "059b79e11a20c510e7457be28a03336d9695ac44",
   "h19Base": "bfc72dd82773e7b5face80d8805cfe593e57298a",
-  "driveProbeSource": "ff86253807561696c71399e77c2f3842b5e6e48a"
+  "driveProbeSource": "9b0dbda2c501d3b7728bf2d416b696b2b1585737"
 }
