@@ -20,9 +20,9 @@ const exact = (object, keys) =>
  Object.keys(object).length === keys.size && Object.keys(object).every(key => keys.has(key));
 
 export function packageManifest(body) {
- const fields=new Set(['operationId','direction','manifestHash','manifest','snapshotId']);
+ const fields=new Set(['operationId','direction','manifestHash','manifest','snapshotId','renew']);
  if (!body || Object.keys(body).some(key=>!fields.has(key)) ||
-     !identifier(body.operationId) ||
+     !identifier(body.operationId) || (body.renew!==undefined && body.renew!==true) ||
      !['upload','download'].includes(body.direction) || !checksum(body.manifestHash) ||
      (body.direction==='download' ? !revisionId(body.snapshotId) : body.snapshotId!==undefined)) {
   fail('PACKAGE_ADMISSION_INVALID',422);
@@ -53,5 +53,6 @@ export function packageManifest(body) {
  }
  const bytes=[...physical.values()].reduce((total,file)=>total+file.byteLength,0);
  if (bytes>maxTotalBytes || digest(manifest)!==body.manifestHash) fail('PACKAGE_MANIFEST_MISMATCH',422);
- return {bytes,files:manifest.files.length,fingerprint:digest(body)};
+ const {renew,...request}=body;
+ return {bytes,files:manifest.files.length,fingerprint:digest(request)};
 }

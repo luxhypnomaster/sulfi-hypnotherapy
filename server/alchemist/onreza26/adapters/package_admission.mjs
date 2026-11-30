@@ -80,6 +80,7 @@ export class PackageAdmission {
  }
  async admit(claims,body) {
   const {files,bytes,fingerprint}=packageManifest(body);
+  if (body.renew && !this.requireCommittedMedia) fail('PACKAGE_RENEWAL_UNAVAILABLE',409);
   return this.repository.transaction(async db=>{
    const actor=await this.#actor(claims,db);
    if (body.direction==='upload' && !authorRoles.has(actor.role)) fail('PACKAGE_PUBLISH_DENIED',403);
@@ -87,10 +88,17 @@ export class PackageAdmission {
    if (saved) {
     this.#check(saved,actor);
     if (saved.fingerprint!==fingerprint) fail('PACKAGE_IDEMPOTENCY_CONFLICT',409);
-    if (!saved.cancelled && Number(saved.expires_at)>this.repository.clock() &&
-        body.direction==='download') await this.#sameHead(db,body.snapshotId);
+    const now=this.repository.clock();
+    if (!saved.cancelled && body.direction==='download' &&
+        (Number(saved.expires_at)>now || body.renew)) await this.#sameHead(db,body.snapshotId);
+    if (body.renew && !saved.cancelled && Number(saved.expires_at)<=now) {
+     await db.query('UPDATE p22_stage26.package_admissions SET expires_at=$4 WHERE uid=$1 AND iid=$2 AND operation_id=$3',
+      [actor.uid,actor.iid,body.operationId,now+ttlSec]);
+     saved.expires_at=now+ttlSec;
+    }
     return {...this.#admission(saved),files,bytes};
    }
+   if (body.renew) fail('PACKAGE_NOT_FOUND',404);
    if (body.direction==='download') await this.#published(db,body);
    const expires=this.repository.clock()+ttlSec;
    await db.query(
@@ -110,6 +118,12 @@ export class PackageAdmission {
    const saved=await this.#load(actor,body.operationId,db);
    if (!saved) fail('PACKAGE_NOT_FOUND',404);
    this.#check(saved,actor);
+   if (this.requireCommittedMedia) {
+    const key='package-media:'+digest([actor.uid,actor.iid,saved.operation_id]);
+    const receipt=(await db.query('SELECT payload FROM p22_stage26.receipts WHERE key=$1 AND fingerprint=$2',
+     [key,saved.manifest_hash])).rows[0]?.payload;
+    if (receipt) return {...this.#admission(saved),state:'completed',receipt};
+   }
    if (cancel && !saved.cancelled) {
     await db.query('UPDATE p22_stage26.package_admissions SET cancelled=true WHERE uid=$1 AND iid=$2 AND operation_id=$3',
      [actor.uid,actor.iid,body.operationId]);

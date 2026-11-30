@@ -96,7 +96,20 @@ export class PackageMedia {
    }
    if (row?.verified) return {verified:true,committed:true,offset:file.byteLength,sha256:file.sha256,byteLength:file.byteLength};
    const location=this.#location(row,id);
-   if (action==='upload-offset') return (await this.store()).upload(location,file);
+   if (action==='upload-offset') {
+    const store=await this.store();
+    try { return await store.upload(location,file); }
+    catch (error) {
+     if (error.code!=='DRIVE_UPLOAD_EXPIRED') throw error;
+     // The provider explicitly rejected the session and independently confirmed the file is absent.
+     const replacement=await store.begin(file,row.drive_file_id);
+     await db.query('UPDATE p22_stage26.package_media SET encrypted_session=$5 WHERE uid=$1 AND iid=$2 AND operation_id=$3 AND sha256=$4',
+      [...id,this.#seal(replacement.privateSessionUrl,[...id,row.drive_file_id])]);
+     return {offset:0,committed:false,directUpload:store.offerDirectUpload(replacement,file,{
+      sessionId:admit.operationId,expiresAtMs:admit.expiresAt,
+     })};
+    }
+   }
    if (action==='upload-chunk') {
     const encoded=body.bytes;
     if (typeof encoded!=='string' || !encoded || encoded.length>4*Math.ceil(driveChunkBytes/3)) fail('PACKAGE_CHUNK_INVALID',422);

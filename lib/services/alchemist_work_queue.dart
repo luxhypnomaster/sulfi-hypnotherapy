@@ -25,6 +25,7 @@ String alchemistStageLabel(Object? phase) =>
       'server_verifying': 'Сервер проверяет файл',
       'verified': 'Файл проверен',
       'installed': 'Установлено и проверено',
+      'package_transferred': 'Передача пакета подтверждена',
       'reader_synced': 'Состояние чтения подтверждено сервером',
       'catalog_checking': 'Сверка редакции каталога',
       'catalog_checked': 'Каталог проверен; локальная копия сохранена',
@@ -510,7 +511,9 @@ class AlchemistWorkQueue extends ChangeNotifier {
         if (dispatch != null || worker) ...{
           'executor': 'android18',
           'autoResume': true,
-          'direction': name.startsWith('alchemist_download:')
+          'direction': value['download']?['kind'] == 'p22Package'
+              ? value['download']['command']['direction']
+              : name.startsWith('alchemist_download:')
               ? 'download'
               : 'upload',
           'retryAtMs': null,
@@ -837,6 +840,8 @@ class AlchemistWorkQueue extends ChangeNotifier {
                     'projectMetadata22',
                   ].contains(value['download']?['kind'])
                 ? 'catalog_checked'
+                : value['download']?['kind'] == 'p22Package'
+                ? 'package_transferred'
                 : name.startsWith('alchemist_download:')
                 ? 'installed'
                 : name.startsWith('alchemist_read_sync_queue:')

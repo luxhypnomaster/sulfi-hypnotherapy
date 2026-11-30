@@ -21,12 +21,14 @@ class AlchemistInstall {
   AlchemistInstall(
     this.service,
     this.api, {
+    this.reuseLibrary = true,
     this.directDrive = DriveDirectTransfer.enabled
         ? const DriveDirectTransfer()
         : null,
   });
   final CapsuleService service;
-  final AlchemistApi api;
+  final AlchemistReadApi api;
+  final bool reuseLibrary;
   final DriveDirectTransfer? directDrive;
   static final _active = <String, Future<File>>{};
   Future<Map<String, dynamic>> _finalize(
@@ -110,7 +112,10 @@ class AlchemistInstall {
     if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(hash) || size <= 0) {
       throw const FormatException('Некорректный файл сервера');
     }
-    for (final local in await service.library.repository.list()) {
+    final localAssets = reuseLibrary
+        ? await service.library.repository.list()
+        : const [];
+    for (final local in localAssets) {
       final f = service.library.fileFor(local);
       if (local.contentHash == hash &&
           await f.exists() &&

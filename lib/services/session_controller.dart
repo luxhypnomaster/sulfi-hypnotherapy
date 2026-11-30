@@ -20,6 +20,8 @@ import 'metadata_runtime.dart';
 import 'metadata_gateway.dart';
 import 'project22_runtime.dart';
 import 'p22_staging_client.dart';
+import 'p22_package_transfer.dart';
+import 'drive_direct_transfer.dart';
 import 'feedback22_store.dart';
 
 import 'dart:convert';
@@ -179,6 +181,9 @@ class SessionController extends ChangeNotifier {
 
   P22StagingClient? get p22Admin =>
       P22StagingClient.adminEnabled && !policy.clientEdition ? _p22 : null;
+
+  P22StagingClient? get p22Media =>
+      P22StagingClient.transferEnabled ? _p22 : null;
 
   CatalogSnapshotSync? _p22Catalog;
   CatalogSnapshotSync? get p22Catalog {
@@ -431,6 +436,83 @@ class SessionController extends ChangeNotifier {
       await runtime.execute(value, stop);
       return;
     }
+    if (value['download']?['kind'] == 'p22Package') {
+      final transport = p22Media;
+      final account = transferOwner;
+      if (transport == null ||
+          account == null ||
+          value['ownerBinding'] != account) {
+        throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+      }
+      final generation = transport.epoch();
+      final task = Map<String, dynamic>.from(value['download']);
+      final command = Map<String, dynamic>.from(task['command']);
+      final local = Map<String, String>.from(task['localFiles'] ?? const {});
+      if (command['direction'] == 'upload') {
+        if (policy.clientEdition) {
+          throw AlchemistFailure.server(403, 'PACKAGE_PUBLISH_DENIED');
+        }
+        final root = await library.directory.resolveSymbolicLinks();
+        for (final entry in local.entries.toList()) {
+          final resolved = await File(entry.value).resolveSymbolicLinks();
+          if (!p.isWithin(root, resolved)) {
+            throw const FormatException('P22_SOURCE_OUTSIDE_LIBRARY');
+          }
+          local[entry.key] = resolved;
+        }
+      }
+      stage('transferring');
+      final result =
+          await P22PackageTransfer(
+            transport,
+            capsules!,
+            directDrive: DriveDirectTransfer.enabled
+                ? const DriveDirectTransfer()
+                : null,
+          ).execute(
+            command,
+            localFiles: local,
+            interrupted: () =>
+                stop() ||
+                transferOwner != account ||
+                transport.epoch() != generation,
+            progress: progress,
+          );
+      await capsules!.database.transaction((tx) async {
+        final rows = await tx.query(
+          'app_settings',
+          where: 'name=?',
+          whereArgs: [name],
+        );
+        if (rows.isEmpty ||
+            stop() ||
+            transferOwner != account ||
+            transport.epoch() != generation) {
+          throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+        }
+        final record = Map<String, dynamic>.from(
+          jsonDecode(rows.single['value'] as String),
+        );
+        final original = (record['_work'] as Map?)?['revision'];
+        if (record['ownerBinding'] != account ||
+            original != (value['_work'] as Map?)?['revision']) {
+          throw const FormatException('P22_JOB_CHANGED');
+        }
+        record['_work'] = {
+          ...Map<String, dynamic>.from(record['_work']),
+          'receipt': result.receipt,
+          'p22Downloaded': result.downloaded,
+        };
+        await tx.update(
+          'app_settings',
+          {'value': jsonEncode(record)},
+          where: 'name=?',
+          whereArgs: [name],
+        );
+      });
+      stage('package_transferred');
+      return;
+    }
     if (value['download']?['kind'] == 'catalogP22Staging') {
       final sync = p22Catalog;
       if (sync == null) throw const FormatException('P22_CATALOG_UNAVAILABLE');
@@ -629,6 +711,34 @@ class SessionController extends ChangeNotifier {
       );
     });
     await cloudQueue.enqueue(name);
+  }
+
+  Future<String> queueP22Package(
+    Map<String, dynamic> command, {
+    required String title,
+    Map<String, String> localFiles = const {},
+  }) async {
+    final transport = p22Media;
+    final account = transferOwner;
+    if (transport == null || account == null || account == 'public') {
+      throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
+    }
+    final operationId = command['operationId'];
+    if (operationId is! String ||
+        !RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(operationId)) {
+      throw const FormatException('P22_PACKAGE_OPERATION');
+    }
+    if (command['direction'] == 'upload' && !policy.isAuthor) {
+      throw AlchemistFailure.server(403, 'PACKAGE_PUBLISH_DENIED');
+    }
+    final name = 'alchemist_download:$account:p22-package:$operationId';
+    await cloudQueue.enqueueDownload(name, {
+      'kind': 'p22Package',
+      'title': title,
+      'command': command,
+      'localFiles': localFiles,
+    });
+    return name;
   }
 
   Future<String> installInBackground(Map<String, dynamic> card) async {

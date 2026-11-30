@@ -17,6 +17,21 @@ typedef P22AdminOverview = ({
   int? catalogRevision,
 });
 
+enum P22TransferAction {
+  admit('admit'),
+  cancel('cancel'),
+  openUpload('open-upload'),
+  uploadOffset('upload-offset'),
+  uploadChunk('upload-chunk'),
+  commitUpload('commit-upload'),
+  readChunk('read-chunk'),
+  finishDownload('finish-download'),
+  finishPackage('finish-package');
+
+  const P22TransferAction(this.path);
+  final String path;
+}
+
 /// P22 staging control plane. Device Google ID tokens are exchanged once per
 /// session and never persisted. Drive OAuth credentials are server-only.
 class P22StagingClient implements CatalogSnapshotTransport {
@@ -32,6 +47,9 @@ class P22StagingClient implements CatalogSnapshotTransport {
 
   static const enabled = bool.fromEnvironment('SULFI_P22_CATALOG_READ');
   static const adminEnabled = bool.fromEnvironment('SULFI_P22_ADMIN_READ');
+  static const transferEnabled = bool.fromEnvironment(
+    'SULFI_P22_PACKAGE_MEDIA',
+  );
   static const scope = 'client:public';
   static const host = 'protocol22-staging-protokol22.onreza.app';
   final Database db;
@@ -191,6 +209,21 @@ class P22StagingClient implements CatalogSnapshotTransport {
     }
     return result['snapshot'];
   }
+
+  Future<Map<String, dynamic>> transfer(
+    P22TransferAction action,
+    Map<String, dynamic> parameters,
+  ) => _authorized('transfer/${action.path}', parameters);
+
+  Future<Map<String, dynamic>> publishCommitted(
+    Map<String, dynamic> snapshot, {
+    required String requestId,
+    required int expectedRevision,
+  }) => _authorized('catalog/publish-committed', {
+    'snapshot': snapshot,
+    'requestId': requestId,
+    'expectedRevision': expectedRevision,
+  });
 
   Future<P22AdminOverview> adminOverview() async {
     final result = await _authorized('admin/overview', {});

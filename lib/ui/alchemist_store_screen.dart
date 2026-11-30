@@ -1,5 +1,6 @@
 import 'course22_screen.dart';
 import '../services/p22_staging_client.dart';
+import '../services/p22_package_transfer.dart';
 import '../services/alchemist_errors.dart';
 import '../services/catalog_snapshot_sync.dart';
 import 'alchemist_sync_screen.dart';
@@ -59,6 +60,54 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
     } catch (failure) {
       if (!mounted) return;
       setState(() => error = AlchemistFailure.from(failure).message);
+    }
+  }
+
+  Future<void> chooseP22Package() async {
+    try {
+      final owner = widget.controller.transferOwner;
+      final view = await widget.controller.p22Catalog?.lastGood(
+        P22StagingClient.scope,
+      );
+      if (!mounted || widget.controller.transferOwner != owner) return;
+      if (view == null) {
+        setState(() => error = 'Сначала проверьте каталог P22');
+        return;
+      }
+      final items = (view['snapshot']['items'] as List).cast<Map>();
+      if (items.isEmpty) {
+        setState(() => error = 'В каталоге P22 пока нет материалов');
+        return;
+      }
+      final choice = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (dialog) => SimpleDialog(
+          title: const Text('Файлы каталога P22'),
+          children: [
+            for (final item in items)
+              SimpleDialogOption(
+                onPressed: () =>
+                    Navigator.pop(dialog, Map<String, dynamic>.from(item)),
+                child: Text(
+                  item['title'] as String? ?? item['contentId'] as String,
+                ),
+              ),
+          ],
+        ),
+      );
+      if (choice == null ||
+          !mounted ||
+          widget.controller.transferOwner != owner) {
+        return;
+      }
+      await widget.controller.queueP22Package(
+        P22PackageTransfer.downloadCommand(view, choice),
+        title: choice['title'] as String? ?? choice['contentId'] as String,
+      );
+    } catch (failure) {
+      if (mounted) {
+        setState(() => error = AlchemistFailure.from(failure).message);
+      }
     }
   }
 
@@ -309,6 +358,13 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
               onPressed: busyId != null
                   ? null
                   : () => checkP22Catalogue(staging),
+            ),
+          if (widget.controller.p22Media != null &&
+              widget.controller.p22Catalog != null)
+            TextButton.icon(
+              icon: const Icon(Icons.download_outlined),
+              label: const Text('Файлы каталога P22'),
+              onPressed: busyId != null ? null : chooseP22Package,
             ),
           Wrap(
             spacing: 8,

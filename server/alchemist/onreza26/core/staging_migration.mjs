@@ -2,7 +2,7 @@ import {createHash, timingSafeEqual} from 'node:crypto';
 import {fail} from './security.mjs';
 
 // One operator invocation runs the fixed additive migration bundle.
-export function migrationOperation({repository, sha256, until, clock, driveVault=false, packageAdmission=false}) {
+export function migrationOperation({repository, sha256, until, clock, driveVault=false, packageAdmission=false, packageMedia=false}) {
  return async function apply(capability) {
   const now = clock();
   if (!/^[a-f0-9]{64}$/.test(sha256 ?? '') ||
