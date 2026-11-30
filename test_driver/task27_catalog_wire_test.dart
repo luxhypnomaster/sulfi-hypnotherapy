@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sulfi_hypnotherapy/services/alchemist_errors.dart';
 import 'package:sulfi_hypnotherapy/services/catalog_snapshot_sync.dart';
 import 'package:sulfi_hypnotherapy/services/diary_api.dart';
 import 'package:sulfi_hypnotherapy/services/p22_staging_client.dart';
@@ -13,7 +14,7 @@ class LoopbackHttpOverrides extends HttpOverrides {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('P22 application client exchanges a device credential and verifies actual SQL HTTP snapshots', () async {
+  test('P22 application client exchanges a device credential and verifies actual SQL HTTP snapshots and admin authority', () async {
     final process = await Process.start(
       'node',
       ['server/alchemist/onreza26/test/fixtures/catalog_flutter27.mjs'],
@@ -29,6 +30,7 @@ void main() {
       ..findProxy = (_) => 'DIRECT';
     var owner = 'controlled-p22-owner';
     var snapshotReads = 0, exchanges = 0;
+    var credential = 'fixture-google-device-token';
     try {
       fixture = await Fixture15.open();
       expect(
@@ -41,7 +43,7 @@ void main() {
         db: fixture.db,
         owner: () => owner,
         epoch: () => 0,
-        googleCredential: () async => 'fixture-google-device-token',
+        googleCredential: () async => credential,
         clock: () => DateTime.fromMillisecondsSinceEpoch(now),
         request: (method, uri, headers, body) async {
           expect(uri.scheme, 'https');
@@ -81,6 +83,23 @@ void main() {
         1,
         reason: 'Equal HEAD requires no second snapshot fetch',
       );
+      await expectLater(
+        transport.adminOverview(),
+        throwsA(
+          isA<AlchemistFailure>().having(
+            (failure) => failure.code,
+            'code',
+            'ADMIN_SCOPE_DENIED',
+          ),
+        ),
+      );
+      owner = 'controlled-p22-admin';
+      credential = 'fixture-google-admin-token';
+      final overview = await transport.adminOverview();
+      expect(overview.catalogRevision, 1);
+      expect(overview.accounts, greaterThanOrEqualTo(2));
+      expect(exchanges, 2);
+      owner = 'controlled-p22-owner';
       http.close(force: true);
       final view = await sync.lastGood(scope);
       expect(view!['head']['catalogRevision'], 1);

@@ -164,26 +164,34 @@ class SessionController extends ChangeNotifier {
           transport: snapshotTransport!,
           owner: () => transferOwner,
         );
+  P22StagingClient? _p22Client;
+  P22StagingClient? get _p22 {
+    final api = diary?.api;
+    final store = capsules;
+    if (api == null || store == null) return null;
+    return _p22Client ??= P22StagingClient(
+      db: store.database,
+      owner: () => transferOwner,
+      epoch: () => api.identityGeneration,
+      googleCredential: api.verifiedIdentityToken,
+    );
+  }
+
+  P22StagingClient? get p22Admin =>
+      P22StagingClient.adminEnabled && !policy.clientEdition ? _p22 : null;
+
   CatalogSnapshotSync? _p22Catalog;
   CatalogSnapshotSync? get p22Catalog {
-    final api = diary?.api;
-    if (!P22StagingClient.enabled || capsules == null || api == null) {
-      return null;
-    }
-    String? owner() => transferOwner;
-    int epoch() => api.identityGeneration;
+    if (!P22StagingClient.enabled) return null;
+    final transport = _p22;
+    if (transport == null) return null;
     return _p22Catalog ??= CatalogSnapshotSync(
-      db: capsules!.database,
-      owner: owner,
-      epoch: epoch,
+      db: transport.db,
+      owner: transport.owner,
+      epoch: transport.epoch,
       cacheDomain: 'catalog-p22-staging',
       jobKind: 'catalogP22Staging',
-      transport: P22StagingClient(
-        db: capsules!.database,
-        owner: owner,
-        epoch: epoch,
-        googleCredential: api.verifiedIdentityToken,
-      ),
+      transport: transport,
     );
   }
 

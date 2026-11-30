@@ -162,4 +162,67 @@ void main() {
       expect(reads, 3);
     },
   );
+
+  test('27 P22 admin summary accepts only authoritative counters and never retries role denial', () async {
+    final f = await Fixture15.open();
+    addTearDown(f.close);
+    final now = DateTime.utc(2026, 11, 30, 11, 0);
+    final overview = <String, Object?>{
+      'source': 'authoritative-sql',
+      'observedAt': now.toIso8601String(),
+      'accounts': 2,
+      'blockedInstallations': 1,
+      'pendingProjectionEvents': 3,
+      'catalogRevision': null,
+    };
+    var exchanges = 0, requests = 0;
+    var denied = false;
+    final client = P22StagingClient(
+      db: f.db,
+      owner: () => 'existing-owner',
+      epoch: () => 1,
+      clock: () => now,
+      googleCredential: () async => 'fixture-id',
+      request: (_, uri, headers, body) async {
+        if (uri.path.endsWith('/session/google')) {
+          exchanges++;
+          return DiaryResponse(
+            200,
+            jsonEncode({
+              'token': 'fixture-session',
+              'expiresAt': now.millisecondsSinceEpoch + 240000,
+            }),
+          );
+        }
+        requests++;
+        expect(uri.path, '/_staging/admin/overview');
+        expect(headers['Authorization'], 'Bearer fixture-session');
+        expect(jsonDecode(body!), isEmpty);
+        return denied
+            ? const DiaryResponse(403, '{"error":"ADMIN_SCOPE_DENIED"}')
+            : DiaryResponse(200, jsonEncode(overview));
+      },
+    );
+    final result = await client.adminOverview();
+    expect(result.accounts, 2);
+    expect(result.catalogRevision, isNull);
+    overview['blockedInstallations'] = -1;
+    await expectLater(client.adminOverview(), throwsFormatException);
+    overview['blockedInstallations'] = 1;
+    overview['source'] = 'provider-estimate';
+    await expectLater(client.adminOverview(), throwsFormatException);
+    denied = true;
+    await expectLater(
+      client.adminOverview(),
+      throwsA(
+        isA<AlchemistFailure>().having(
+          (failure) => failure.code,
+          'code',
+          'ADMIN_SCOPE_DENIED',
+        ),
+      ),
+    );
+    expect(exchanges, 1);
+    expect(requests, 4);
+  });
 }

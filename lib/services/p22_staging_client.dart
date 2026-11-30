@@ -9,6 +9,14 @@ import 'alchemist_http.dart';
 import 'catalog_snapshot_sync.dart';
 import 'diary_api.dart';
 
+typedef P22AdminOverview = ({
+  DateTime observedAt,
+  int accounts,
+  int blockedInstallations,
+  int pendingProjectionEvents,
+  int? catalogRevision,
+});
+
 /// P22 staging control plane. Device Google ID tokens are exchanged once per
 /// session and never persisted. Drive OAuth credentials are server-only.
 class P22StagingClient implements CatalogSnapshotTransport {
@@ -23,6 +31,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
        _clock = clock ?? DateTime.now;
 
   static const enabled = bool.fromEnvironment('SULFI_P22_CATALOG_READ');
+  static const adminEnabled = bool.fromEnvironment('SULFI_P22_ADMIN_READ');
   static const scope = 'client:public';
   static const host = 'protocol22-staging-protokol22.onreza.app';
   final Database db;
@@ -181,6 +190,36 @@ class P22StagingClient implements CatalogSnapshotTransport {
       throw const FormatException('P22_SNAPSHOT');
     }
     return result['snapshot'];
+  }
+
+  Future<P22AdminOverview> adminOverview() async {
+    final result = await _authorized('admin/overview', {});
+    int counter(String key) {
+      final value = result[key];
+      if (value is! int || value < 0) {
+        throw const FormatException('P22_ADMIN_OVERVIEW');
+      }
+      return value;
+    }
+
+    final stamp = result['observedAt'];
+    final observedAt = stamp is String ? DateTime.tryParse(stamp) : null;
+    if (result['source'] != 'authoritative-sql' ||
+        observedAt == null ||
+        !observedAt.isUtc ||
+        observedAt.isAfter(_clock().add(const Duration(minutes: 1))) ||
+        !result.containsKey('catalogRevision')) {
+      throw const FormatException('P22_ADMIN_OVERVIEW');
+    }
+    return (
+      observedAt: observedAt,
+      accounts: counter('accounts'),
+      blockedInstallations: counter('blockedInstallations'),
+      pendingProjectionEvents: counter('pendingProjectionEvents'),
+      catalogRevision: result['catalogRevision'] == null
+          ? null
+          : counter('catalogRevision'),
+    );
   }
 
   void _requireScope(String requestedScope) {

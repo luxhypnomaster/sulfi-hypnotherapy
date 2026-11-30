@@ -2,6 +2,7 @@
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {handler} from '../../compute.mjs';
+import {StagingAdmin} from '../../adapters/staging_admin.mjs';
 import {PostgresRepository} from '../../adapters/postgres.mjs';
 import {fixture} from '../support.mjs';
 
@@ -13,14 +14,16 @@ await sample.repo.publish(sample.claims(sample.session),{
  requestId:'flutter-probe',snapshot:sample.snapshot(),expectedRevision:0,
 });
 const audience='fixture-p22-app';
-const repository=new PostgresRepository(sample.pool,{clock:sample.clock,googleAudience:audience});
+const repository=new PostgresRepository(sample.pool,{clock:sample.clock,googleAudience:audience,ownerSubjects:['fixture-google-admin']});
 const server = createServer(handler({
- repository,sessionKey:sample.key, enabled:true,clock:sample.clock,
+ repository,admin:new StagingAdmin(repository),sessionKey:sample.key, enabled:true,clock:sample.clock,
  verifyGoogleIdentity:async token=>{
-  if(token!=='fixture-google-device-token') {
+  const sub=new Map([['fixture-google-device-token','fixture-google-reader'],
+   ['fixture-google-admin-token','fixture-google-admin']]).get(token);
+  if(!sub) {
    throw Object.assign(Error('Unauthorized'),{status:401,code:'AUTH_REQUIRED'});
   }
-  return {iss:'https://accounts.google.com',aud:audience,sub:'fixture-google-reader',
+  return {iss:'https://accounts.google.com',aud:audience,sub,
    kind:'google-identity',exp:sample.clock()+240};
  },
 }));
