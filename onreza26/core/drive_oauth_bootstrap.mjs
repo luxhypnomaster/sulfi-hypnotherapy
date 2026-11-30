@@ -2,6 +2,8 @@ import {createHash,createCipheriv,createDecipheriv,randomBytes,timingSafeEqual} 
 import {fail} from './security.mjs';
 
 export const driveSetupPath = '/_staging/drive-oauth';
+// Absolute expiry is configured by the operator; restart never renews it.
+export const driveBootstrapWindowMs = 3 * 60 * 60_000;
 const cookieName = '__Host-p22-drive';
 const attemptMs = 10 * 60_000;
 const hash = value => createHash('sha256').update(value).digest();
@@ -30,7 +32,7 @@ export function driveOAuthBootstrap({
  if (target.origin!==origin || target.protocol!=='https:' ||
      !/^[0-9]+$/.test(appId ?? '') || !/^[A-Za-z0-9_-]{20,100}$/.test(pickerKey ?? '') ||
      !/^[A-Za-z0-9_-]{1,180}$/.test(folderId ?? '') ||
-     !Number.isSafeInteger(until) || until <= clock() || until > clock()+30*60_000) {
+     !Number.isSafeInteger(until) || until <= clock() || until > clock()+driveBootstrapWindowMs) {
   fail('DRIVE_SETUP_CONFIG_REQUIRED');
  }
  const stateKey = randomBytes(32);
@@ -61,11 +63,11 @@ export function driveOAuthBootstrap({
   if (path.origin !== origin ||
       ![driveSetupPath,driveSetupPath+'/start',driveSetupPath+'/callback',driveSetupPath+'/finish'].includes(path.pathname)) return false;
   const nonce = random();
-  const status = (code,title,content='',cookie,referrerPolicy='no-referrer') => {
+  const status = (code,title,content='',cookie,referrerPolicy='no-referrer',formAction="'self'") => {
    const headers = {
     'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store',
     'Referrer-Policy':referrerPolicy,'X-Content-Type-Options':'nosniff',
-    'Content-Security-Policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "+
+    'Content-Security-Policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action "+formAction+"; "+
      "script-src 'nonce-"+nonce+"' https://apis.google.com https://www.gstatic.com; "+
      "style-src 'unsafe-inline'; frame-src https://docs.google.com https://drive.google.com; connect-src 'self' https://www.googleapis.com https://apis.google.com",
    };
@@ -87,7 +89,7 @@ export function driveOAuthBootstrap({
     // Retain the origin for this same-origin POST only.
     return status(200,'Подключение Google Drive',
      '<form action="'+driveSetupPath+'/start" method="post"><button>Продолжить в Google</button></form>',
-     undefined,'same-origin') ?? true;
+     undefined,'same-origin',"'self' https://accounts.google.com") ?? true;
    }
    if (req.method==='POST' && req.headers.origin!==origin) fail('DRIVE_SETUP_ORIGIN',403);
    if (req.method==='POST' && path.pathname===driveSetupPath+'/start' && !path.search) {
