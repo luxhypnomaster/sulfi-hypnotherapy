@@ -4,6 +4,7 @@ import {DriveBinaryStore,driveChunkBytes} from '../adapters/drive_binary.mjs';
 import {createDriveAccessToken} from '../adapters/drive_oauth.mjs';
 import {driveOAuthVault,vaultDriveCredential} from '../adapters/drive_oauth_vault.mjs';
 import {secret} from '../core/security.mjs';
+import {verifyPrivateBytes,withSyntheticCleanup} from './drive27_checks.mjs';
 
 const origin = 'https://www.googleapis.com';
 const hash = data => createHash('sha256').update(data).digest('hex');
@@ -69,6 +70,8 @@ async function probe() {
  bytes.writeUInt32LE(bytes.length-44,40);
  const descriptor = {mime:'audio/wav',sha256:hash(bytes),byteLength:bytes.length};
  const fileId = await adapter.allocateId();
+ // The ID comes only from this run's generateIds call; never from an operator input.
+ await withSyntheticCleanup({auth,fileId,folderId:folder,ownerPermissionId,descriptor,record},async()=>{
  const locator = await adapter.begin(descriptor,fileId);
  const offer = adapter.offerDirectUpload(locator,descriptor,{
   sessionId:'drive27-synthetic-probe',expiresAtMs:Date.now()+10*60_000,
@@ -116,6 +119,8 @@ async function probe() {
   throw scopeError('DIRECT_UPLOAD_UNCONFIRMED');
  }
  record('independent-receipt',{checked:true,directUpload,bytes:bytes.length,sha256:descriptor.sha256});
+ const privateReceipt=await verifyPrivateBytes(adapter,fileId,descriptor);
+ record('private-byte-receipt',{checked:true,...privateReceipt});
 
  if (env.P22_DRIVE_PROBE_PRIVATE_URI === 'synthetic-only') {
   try {
@@ -243,6 +248,7 @@ async function probe() {
    throw scopeError('PUBLIC_REVOKE_UNCONFIRMED');
   }
  }
+ });
 }
 probe().catch(error => {
  record('blocked',{code:/^[A-Z][A-Z0-9_]{2,64}$/.test(error?.code ?? '')
