@@ -8,8 +8,9 @@ export class PostgresRepository {
   Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner});
   this.ownerSubjects = new Set(ownerSubjects);
  }
- async migrate() {
+ async migrate({driveVault=false} = {}) {
   const files = ['001_staging.sql','003_installation_authority.sql'];
+  if (driveVault) files.push('004_drive_oauth_vault.sql');
   const sql = await Promise.all(files.map(file => readFile(new URL('../sql/' + file,import.meta.url),'utf8')));
   await this.transaction(async client => {
    await client.query('SELECT pg_advisory_xact_lock(2726001)');

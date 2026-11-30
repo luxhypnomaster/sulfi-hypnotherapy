@@ -2,11 +2,14 @@ import {createHash} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {DriveBinaryStore,driveChunkBytes} from '../adapters/drive_binary.mjs';
 import {createDriveAccessToken} from '../adapters/drive_oauth.mjs';
+import {driveOAuthVault,vaultDriveCredential} from '../adapters/drive_oauth_vault.mjs';
+import {secret} from '../core/security.mjs';
 
 const origin = 'https://www.googleapis.com';
 const hash = data => createHash('sha256').update(data).digest('hex');
 const scopeError = code => Object.assign(new Error(code),{code});
 const env = process.env;
+let vaultPool;
 const record = (step, fields) => console.log(JSON.stringify({step,...fields}));
 
 async function probe() {
@@ -15,12 +18,21 @@ async function probe() {
  }
  const folder = env.P22_DRIVE_PROBE_FOLDER_ID;
  const technical = env.P22_DRIVE_PROBE_TECHNICAL_ID;
- const owner = env.P22_DRIVE_PROBE_OWNER_PERMISSION_ID;
- const accessToken = createDriveAccessToken({
-  clientId:env.P22_DRIVE_CLIENT_ID,clientSecret:env.P22_DRIVE_CLIENT_SECRET,
-  refreshToken:env.P22_DRIVE_REFRESH_TOKEN,
- });
- const adapter = new DriveBinaryStore({folderId:folder,ownerPermissionId:owner,accessToken});
+ const credentials = {clientId:env.P22_DRIVE_CLIENT_ID,clientSecret:env.P22_DRIVE_CLIENT_SECRET};
+ let accessToken, ownerPermissionId;
+ if (env.P22_DRIVE_CREDENTIAL_SOURCE==='vault') {
+  if (env.P22_ENVIRONMENT!=='staging' || !env.P22_STAGE26_DATABASE_URL ||
+      env.P22_DRIVE_REFRESH_TOKEN) throw scopeError('DRIVE_VAULT_STAGING_REQUIRED');
+  const {Pool}=await import('pg');
+  vaultPool=new Pool({connectionString:env.P22_STAGE26_DATABASE_URL,max:1,connectionTimeoutMillis:5000});
+  const vault=driveOAuthVault({pool:vaultPool,key:secret(env.P22_DRIVE_VAULT_KEY),
+   clientId:credentials.clientId,folderId:folder});
+  ({accessToken,ownerPermissionId}=await vaultDriveCredential(vault,credentials));
+ } else {
+  ownerPermissionId=env.P22_DRIVE_PROBE_OWNER_PERMISSION_ID;
+  accessToken=createDriveAccessToken({...credentials,refreshToken:env.P22_DRIVE_REFRESH_TOKEN});
+ }
+ const adapter = new DriveBinaryStore({folderId:folder,ownerPermissionId,accessToken});
  await adapter.checkFolder();
  const authRequest = async (path, options = {}) => fetch(origin + '/drive/v3/' + path,{
   ...options,redirect:'manual',signal:AbortSignal.timeout(20000),
@@ -236,4 +248,4 @@ probe().catch(error => {
  record('blocked',{code:/^[A-Z][A-Z0-9_]{2,64}$/.test(error?.code ?? '')
    ? error.code : 'PROBE_UNAVAILABLE'});
  process.exitCode = 1;
-});
+}).finally(async () => { if (vaultPool) await vaultPool.end(); });

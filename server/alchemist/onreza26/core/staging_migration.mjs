@@ -2,7 +2,7 @@ import {createHash, timingSafeEqual} from 'node:crypto';
 import {fail} from './security.mjs';
 
 // One operator invocation runs the fixed additive migration bundle.
-export function migrationOperation({repository, sha256, until, clock}) {
+export function migrationOperation({repository, sha256, until, clock, driveVault=false}) {
  return async function apply(capability) {
   const now = clock();
   if (!/^[a-f0-9]{64}$/.test(sha256 ?? '') ||
@@ -13,7 +13,7 @@ export function migrationOperation({repository, sha256, until, clock}) {
       !timingSafeEqual(createHash('sha256').update(capability).digest(),Buffer.from(sha256,'hex'))) {
    fail('MIGRATION_AUTH_REQUIRED',401);
   }
-  await repository.migrate();
-  return {status:'SCHEMA_MIGRATED',schema:'p22_stage26',migrations:['001','003']};
+  await repository.migrate({driveVault});
+  return {status:'SCHEMA_MIGRATED',schema:'p22_stage26',migrations:driveVault ? ['001','003','004'] : ['001','003']};
  };
 }

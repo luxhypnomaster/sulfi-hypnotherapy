@@ -1,7 +1,7 @@
 import {OAuth2Client} from 'google-auth-library';
 import {fail} from '../core/security.mjs';
 
-const fileScope = 'https://www.googleapis.com/auth/drive.file';
+export const driveFileScope = 'https://www.googleapis.com/auth/drive.file';
 
 export function createDriveAccessToken({clientId, clientSecret, refreshToken}, {
  createClient = options => new OAuth2Client(options),
@@ -18,7 +18,7 @@ export function createDriveAccessToken({clientId, clientSecret, refreshToken}, {
    if (!token) fail('DRIVE_AUTH_REQUIRED');
    if (token !== verified) {
     const {scopes} = await client.getTokenInfo(token);
-    if (!Array.isArray(scopes) || scopes.length !== 1 || scopes[0] !== fileScope) {
+    if (!Array.isArray(scopes) || scopes.length !== 1 || scopes[0] !== driveFileScope) {
      fail('DRIVE_SCOPE_MISMATCH');
     }
     verified = token;
