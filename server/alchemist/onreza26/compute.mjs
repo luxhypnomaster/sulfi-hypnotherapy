@@ -9,7 +9,7 @@ import {PackageAdmission} from './adapters/package_admission.mjs';
 import {driveOAuthVault} from './adapters/drive_oauth_vault.mjs';
 
 const adminRoutes = new Set(['/_staging/admin/overview','/_staging/admin/installation']);
-const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel']);
+const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const stagingOrigin = 'https://protocol22-staging-protokol22.onreza.app';
 export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,packageGate=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
  return async function(req,res) {
@@ -79,6 +79,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
    }
    if(transferRoutes.has(req.url)){
     const result=req.url.endsWith('/admit') ? await packageGate.admit(claims,q)
+     : req.url.endsWith('/file') ? await packageGate.authorizeFile(claims,q)
      : await packageGate.lookup(claims,q,{cancel:req.url.endsWith('/cancel')});
     return reply(200,result);
    }

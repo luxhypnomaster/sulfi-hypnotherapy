@@ -74,10 +74,22 @@ test('HTTP exact download admission uses current verified SQL snapshot and statu
  assert.equal(result[1].state,'admitted');
  assert.equal(result[1].manifestHash,command.manifestHash);
  assert.equal(Object.hasOwn(result[1],'url'),false);
+ const request={operationId:command.operationId,contentId:file.contentId,revisionId:file.revisionId,
+  manifestHash:command.manifestHash};
+ const oldQueries=f.queries.length;
+ const allowed=await send('file',request);
+ const {files,bytes,...admission}=result[1];
+ assert.equal(files,1);
+ assert.equal(bytes,file.byteLength);
+ assert.deepEqual(allowed,[200,{...admission,file}]);
+ assert.equal(f.queries.slice(oldQueries).some(query=>query.includes('FROM p22_stage26.snapshots')),false);
+ assert.deepEqual(await send('file',{...request,revisionId:'forged'}),[403,{error:'PACKAGE_FILE_NOT_ADMITTED'}]);
+
  const newer=f.snapshot(2,'Next edition');
  await f.repo.publish(owner,{requestId:'refresh',snapshot:newer,expectedRevision:1});
  assert.deepEqual(await send('status',{operationId:'read-1'}),[409,{error:'PACKAGE_SNAPSHOT_CHANGED'}]);
  assert.equal((await send('cancel',{operationId:'read-1'}))[1].state,'cancelled');
+ assert.deepEqual(await send('file',request),[409,{error:'PACKAGE_NOT_ACTIVE'}]);
 });
 
 test('course admission resolves an exact transitive closure and rejects a subset or unrelated track',async t=>{

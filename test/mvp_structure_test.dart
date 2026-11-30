@@ -734,8 +734,15 @@ void main() {
       await t.pumpAndSettle();
       await capture(t, 'module-editor');
       await t.tap(find.text('Сохранить\nизменения'));
-      await settleIo(t);
-      await t.pumpAndSettle();
+      for (
+        var i = 0;
+        i < 20 && find.byType(ModuleEditor).evaluate().isNotEmpty;
+        i++
+      ) {
+        await settleIo(t);
+        await t.pumpAndSettle();
+      }
+      expect(find.byType(ModuleEditor), findsNothing);
       expect(c.modules.entries.single.items, hasLength(4));
       expect(c.modules.entries.single.version, 2);
       expect(c.draft.plan.phases![1].children.single.items, hasLength(4));

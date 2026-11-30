@@ -34,11 +34,15 @@ export class PackageAdmission {
    state:row.cancelled?'cancelled':expiresAt<=this.repository.clock()?'expired':'admitted',
   };
  }
- async #published(db,body) {
+ async #sameHead(db,snapshotId) {
   const current=(await db.query(
    'SELECT payload FROM p22_stage26.heads WHERE scope=$1',[packageScope],
   )).rows[0]?.payload;
-  if (current?.snapshotId!==body.snapshotId) fail('PACKAGE_SNAPSHOT_CHANGED',409);
+  if (current?.snapshotId!==snapshotId) fail('PACKAGE_SNAPSHOT_CHANGED',409);
+  return current;
+ }
+ async #published(db,body) {
+  const current=await this.#sameHead(db,body.snapshotId);
   const captured=(await db.query(
    'SELECT sha,payload FROM p22_stage26.snapshots WHERE id=$1 AND scope=$2',
    [body.snapshotId,packageScope],
@@ -78,7 +82,7 @@ export class PackageAdmission {
     this.#check(saved,actor);
     if (saved.fingerprint!==fingerprint) fail('PACKAGE_IDEMPOTENCY_CONFLICT',409);
     if (!saved.cancelled && Number(saved.expires_at)>this.repository.clock() &&
-        body.direction==='download') await this.#published(db,body);
+        body.direction==='download') await this.#sameHead(db,body.snapshotId);
     return {...this.#admission(saved),files,bytes};
    }
    if (body.direction==='download') await this.#published(db,body);
@@ -106,8 +110,32 @@ export class PackageAdmission {
     saved.cancelled=true;
    }
    const result=this.#admission(saved);
-   if (result.state==='admitted' && saved.direction==='download') await this.#published(db,saved.manifest);
+   if (result.state==='admitted' && saved.direction==='download') await this.#sameHead(db,saved.manifest.snapshotId);
    return result;
   });
  }
+ async authorizeFile(claims,body) {
+  const allowed=new Set(['operationId','contentId','revisionId','manifestHash']);
+  if (!body || Object.keys(body).length!==allowed.size ||
+      Object.keys(body).some(key=>!allowed.has(key)) || !identifier(body.operationId) ||
+      !identifier(body.contentId) || !identifier(body.revisionId) ||
+      typeof body.manifestHash!=='string' || !/^[a-f0-9]{64}$/.test(body.manifestHash)) {
+   fail('PACKAGE_OPERATION_INVALID',422);
+  }
+  return this.repository.transaction(async db=>{
+   const actor=await this.#actor(claims,db);
+   const row=await this.#load(actor,body.operationId,db);
+   if (!row) fail('PACKAGE_NOT_FOUND',404);
+   this.#check(row,actor);
+   if (row.manifest_hash!==body.manifestHash) fail('PACKAGE_IDEMPOTENCY_CONFLICT',409);
+   const admission=this.#admission(row);
+   if (admission.state!=='admitted') fail('PACKAGE_NOT_ACTIVE',409);
+   if (row.direction==='download') await this.#sameHead(db,row.manifest.snapshotId);
+   const file=row.manifest.manifest.files.find(item=>
+    item.contentId===body.contentId && item.revisionId===body.revisionId);
+   if (!file) fail('PACKAGE_FILE_NOT_ADMITTED',403);
+   return {...admission,file};
+  });
+ }
+
 }

@@ -24,6 +24,9 @@ test('encrypted SQL catalog archive verifies private readback and recreates an e
  };
  await assert.rejects(captureCatalogArchive(source.repo,claims,key,{...destination,privateVerified:false}),
   {code:'PRIVATE_BACKUP_DESTINATION_REQUIRED'});
+ const reader=await source.repo.restore(source.proof('synthetic-reader'),'archive-reader','login',{allowNew:true});
+ await assert.rejects(captureCatalogArchive(source.repo,source.claims(reader),key,destination),
+  {code:'CATALOG_ARCHIVE_DENIED'});
  const receipt=await captureCatalogArchive(source.repo,claims,key,destination);
  assert.equal(receipt.integrityVerified,true);
  assert.equal(receipt.restoreVerified,false);

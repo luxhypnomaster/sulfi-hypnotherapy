@@ -12,13 +12,13 @@
 
 Ожидаемый результат — во всех следующих страницах выбран **Sulfi P22 Drive**. Его номер отличается от **325102995568** действующего Android проекта.
 
-[Создать проект](https://console.cloud.google.com/projectcreate) · [Панель проекта](https://console.cloud.google.com/home/dashboard)
+[Создать проект](https://console.cloud.google.com/projectcreate) · [Панель проекта](https://console.cloud.google.com/home/dashboard?project=sulfi-p22-drive)
 
 ## 2. Включите две API
 
 Откройте **Google Drive API**, проверьте выбранный проект и нажмите **Enable / Включить**. Повторите для **Google Picker API**. Для обеих страниц появится **Manage / Управление** или состояние **API enabled**. Если Google потребует платёжный профиль, остановитесь на этом экране.
 
-[Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) · [Google Picker API](https://console.cloud.google.com/apis/library/picker.googleapis.com)
+[Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com?project=sulfi-p22-drive) · [Google Picker API](https://console.cloud.google.com/apis/library/picker.googleapis.com?project=sulfi-p22-drive)
 
 ## 3. Настройте Google Auth Platform
 
@@ -28,7 +28,7 @@
 
 Ожидаемый результат — только **drive.file** и один тестовый пользователь. Владелец согласовал постоянный режим только для выделенного **sulfi-p22-drive**. На **Audience / Аудитория** проверьте, что выбран этот проект, и используйте **Publish app / Опубликовать приложение**, если Google показывает **Publishing status: Testing**. После подтверждения ожидается **In production**. Если Google запрашивает проверку, выполните её штатным способом. Действующий Android проект не меняется. Название In production здесь относится к публикации согласия отдельного STAGING OAuth клиента в Google, разделение инфраструктур сохраняется.
 
-[Google Auth Platform](https://console.cloud.google.com/auth/overview) · [Аудитория](https://console.cloud.google.com/auth/audience) · [Доступ к данным](https://console.cloud.google.com/auth/scopes)
+[Google Auth Platform](https://console.cloud.google.com/auth/overview?project=sulfi-p22-drive) · [Аудитория](https://console.cloud.google.com/auth/audience?project=sulfi-p22-drive) · [Доступ к данным](https://console.cloud.google.com/auth/scopes?project=sulfi-p22-drive)
 
 ## 4. Создайте Web OAuth client
 
@@ -39,7 +39,7 @@
 
 Ожидаемый результат — отдельный Web client в новом проекте, один точный callback без завершающей косой черты. Начало Client ID совпадает с номером нового проекта.
 
-[Клиенты OAuth](https://console.cloud.google.com/auth/clients)
+[Клиенты OAuth](https://console.cloud.google.com/auth/clients?project=sulfi-p22-drive)
 
 ## 5. Ограничьте ключ Google Picker
 
@@ -49,7 +49,7 @@
 
 Ожидаемый результат — один разрешённый сайт с суффиксом /* и одна API.
 
-[Учётные данные Google Cloud](https://console.cloud.google.com/apis/credentials)
+[Учётные данные Google Cloud](https://console.cloud.google.com/apis/credentials?project=sulfi-p22-drive)
 
 ## 6. Внесите начальные реквизиты прямо в защищённые настройки
 

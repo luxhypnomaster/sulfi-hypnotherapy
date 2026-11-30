@@ -105,4 +105,61 @@ void main() {
       expect(requests, 0);
     },
   );
+
+  test(
+    '27 P22 restores one expired session, with no retry for revocation',
+    () async {
+      final f = await Fixture15.open();
+      addTearDown(f.close);
+      final now = DateTime.utc(2026, 11, 30);
+      var exchanges = 0, reads = 0;
+      var revoked = false;
+      final client = P22StagingClient(
+        db: f.db,
+        owner: () => 'owner',
+        epoch: () => 3,
+        clock: () => now,
+        googleCredential: () async => 'existing-google-token',
+        request: (method, uri, headers, body) async {
+          if (uri.path.endsWith('/session/google')) {
+            exchanges++;
+            return DiaryResponse(
+              200,
+              jsonEncode({
+                'token': 'staged-$exchanges',
+                'expiresAt': now.millisecondsSinceEpoch + 240000,
+              }),
+            );
+          }
+          reads++;
+          if (revoked) {
+            return const DiaryResponse(403, '{"error":"SESSION_REVOKED"}');
+          }
+          if (reads == 1) {
+            return const DiaryResponse(401, '{"error":"AUTH_REQUIRED"}');
+          }
+          return const DiaryResponse(
+            200,
+            '{"source":"authoritative-sql","head":{}}',
+          );
+        },
+      );
+      await client.head(P22StagingClient.scope);
+      expect(exchanges, 2);
+      expect(reads, 2);
+      revoked = true;
+      await expectLater(
+        client.head(P22StagingClient.scope),
+        throwsA(
+          isA<AlchemistFailure>().having(
+            (e) => e.code,
+            'code',
+            'SESSION_REVOKED',
+          ),
+        ),
+      );
+      expect(exchanges, 2);
+      expect(reads, 3);
+    },
+  );
 }

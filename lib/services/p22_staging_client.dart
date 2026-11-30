@@ -110,8 +110,9 @@ class P22StagingClient implements CatalogSnapshotTransport {
 
   Future<Map<String, dynamic>> _authorized(
     String route,
-    Map<String, dynamic> parameters,
-  ) async {
+    Map<String, dynamic> parameters, {
+    bool retry401 = true,
+  }) async {
     final account = owner();
     if (account == null || account == 'public') {
       throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
@@ -140,7 +141,14 @@ class P22StagingClient implements CatalogSnapshotTransport {
       return response;
     } on AlchemistFailure catch (failure) {
       _check(binding);
-      if (failure.status == 401 || failure.status == 403) _session = null;
+      if (failure.status == 401 || failure.status == 403) {
+        if (identical(_session, current)) _session = null;
+        if (retry401 &&
+            failure.status == 401 &&
+            failure.code == 'AUTH_REQUIRED') {
+          return _authorized(route, parameters, retry401: false);
+        }
+      }
       rethrow;
     }
   }

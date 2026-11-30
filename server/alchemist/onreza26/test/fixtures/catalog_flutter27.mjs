@@ -2,6 +2,7 @@
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {handler} from '../../compute.mjs';
+import {PostgresRepository} from '../../adapters/postgres.mjs';
 import {fixture} from '../support.mjs';
 
 if (process.env.P22_TEST_FLUTTER !== 'loopback-only') process.exit(2);
@@ -11,9 +12,17 @@ await sample.owner();
 await sample.repo.publish(sample.claims(sample.session),{
  requestId:'flutter-probe',snapshot:sample.snapshot(),expectedRevision:0,
 });
+const audience='fixture-p22-app';
+const repository=new PostgresRepository(sample.pool,{clock:sample.clock,googleAudience:audience});
 const server = createServer(handler({
- repository:sample.repo,identityKey:sample.identityKey,sessionKey:sample.key,
- enabled:true,clock:sample.clock,
+ repository,sessionKey:sample.key, enabled:true,clock:sample.clock,
+ verifyGoogleIdentity:async token=>{
+  if(token!=='fixture-google-device-token') {
+   throw Object.assign(Error('Unauthorized'),{status:401,code:'AUTH_REQUIRED'});
+  }
+  return {iss:'https://accounts.google.com',aud:audience,sub:'fixture-google-reader',
+   kind:'google-identity',exp:sample.clock()+240};
+ },
 }));
 server.listen(0,'127.0.0.1');
 await once(server,'listening');
@@ -27,4 +36,4 @@ async function close() {
 }
 process.stdin.resume();
 process.stdin.on('end',close);
-console.log(JSON.stringify({port:server.address().port,token:sample.token()}));
+console.log(JSON.stringify({port:server.address().port,now:sample.clock()*1000}));

@@ -1,7 +1,7 @@
 import backup from '../../experimental/backup22.cjs';
 import {digest,validateSnapshot} from '../core/contracts.mjs';
 import {packageScope} from '../core/package_manifest.mjs';
-import {fail} from '../core/security.mjs';
+import {checkSession,fail} from '../core/security.mjs';
 
 const archiveKind='p22-catalog-only-v1';
 
@@ -17,6 +17,9 @@ function assertCatalog(head,snapshot) {
 // Deliberately independent of Drive OAuth. This capture contains the public
 // catalog metadata only; restoration of IAM, private files and jobs is separate.
 export async function captureCatalogArchive(repository, claims, key, destination) {
+ const actor=await repository.session(claims.sid);
+ checkSession(actor,claims,repository.clock());
+ if (!['OWNER','ADMIN'].includes(actor.role)) fail('CATALOG_ARCHIVE_DENIED',403);
  const head=await repository.readPublicCatalog(claims,{scope:packageScope});
  const snapshot=await repository.readPublicCatalog(claims,{scope:packageScope,snapshotId:head.snapshotId});
  assertCatalog(head,snapshot);
