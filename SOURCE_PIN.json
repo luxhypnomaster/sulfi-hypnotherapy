@@ -1,6 +1,8 @@
 {
+  "task": 27,
   "logicalEnvironment": "staging",
-  "purpose": "deploy expiring encrypted credential intake disabled by default",
+  "sourceSHA": "c871e81cdde2820fb03d32d5d92c53eddc5e952a",
+  "purpose": "deploy OAuth and package code with enrollment disabled",
   "runtimeFiles": {
     ".gitignore": "05fe7a628802f976b8ae34365446aecda0a7bc06c61dbd4bbc9b7b4f02a08b75",
     "build.mjs": "834ee50c7e9a09ded89943535d9927cbb83e0817e25a592bbbacb91577e5a2a6",
@@ -21,11 +23,10 @@
     "onreza26/adapters/staging_admin.mjs": "735d2b7425ffc00dcb7940cb25d5babea421d1d025e614435d66e4d2dbf1e9fe",
     "onreza26/adapters/staging_target26.mjs": "3051fcb2456e880a61b96437b69714cda409ab372796e0c91dc4fdeea00c2c7b",
     "onreza26/adapters/versioned_head.mjs": "d6e7f41142fe1e3dfd57c92207e8bbc55697b11f19062bc39a1bf726193549d3",
-    "onreza26/compute.mjs": "05da304ba8b2a169df8714bd3a1ae561dd8e1a5b418a60ee02eb995308fef234",
+    "onreza26/compute.mjs": "20f9f785ef24173629c0a5230303e1c44accb02de84417b26cd5ce6bdaa7c081",
     "onreza26/core/billing26a.mjs": "175f53c7ad6e6dcf9942f169a8650e7c82999ad6a4b3a1f4689a3da8bea76e36",
     "onreza26/core/budget.mjs": "e2dd8db50ffbc9463bc835dbdec99eff86805df9a815346eff32bd1c47aa44e9",
     "onreza26/core/contracts.mjs": "bcce186523695e5fe6c380735fd1d87c1a9f55870d5847686a03e1ec86bf8df6",
-    "onreza26/core/credential_intake.mjs": "aeffe00cf036ac4cf6dd843b921a52c4b827771b19a978fd4422233ed0eac7aa",
     "onreza26/core/drive_oauth_bootstrap.mjs": "a3d0a7651d5641f6eabbf0aa14bebf6536efdd91f98701e5aa79f1349117225b",
     "onreza26/core/package_manifest.mjs": "e1d348b025df2daf657086edb6781d09e6b3c3e903c2653eb3808f9a2676366c",
     "onreza26/core/publisher.mjs": "c91909395255c65ff1e84d818ec363cdadd84b4c92b2c9c5bbfa3ccf29b614a1",
@@ -44,7 +45,5 @@
     "package-lock.json": "2d1799e6b434bca97ef9d93230bf90147b6cf79013d7c9f48d0a69463ffff167",
     "package.json": "066e95315c724e3ed2021e1b165187bfc8b41c171ae8445a519f79dab6ab86f7",
     "runtime-manifest.json": "19dbf8ae9e5d23ed22c90bb9cd521e6125f73e2a611b0e7cfa021ecf9a83fbd6"
-  },
-  "sourceSHA": "c9c0c41f65624c2b424ff726396ad503f3745a9c",
-  "task": 27
+  }
 }
