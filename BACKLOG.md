@@ -443,3 +443,10 @@ MASTER25/26→27 и CLIENT25→27: native PASS. Пара APK27 независи�
 ### №27 · P22 STAGING / MASTER / CLIENT
 
 - [ ] Довести интеграцию и совместимое обновление APK после P0-проверок. [Аудит и критерии](reports/task27/AUDIT_A.md).
+
+## №27 · прямой Drive transport
+
+- [x] Сверить разделы действующего хранилища и точный хеш нового закрытого синтетического WAV.
+- [x] Добавить opt-in Drive upload/download в прежние checkpoints и защищённые квитанции. Локальные регрессии range, resume и scope.
+- [ ] Живой GDRIVE-01: scoped OAuth, resumable upload, public Range/redirect и проверенное снятие тестовой ACL.
+- [ ] Сквозной допуск неизменяемого пакета, интеграция обоих приложений, P0/E1, прежняя подпись и две кандидатные APK.

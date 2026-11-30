@@ -1,0 +1,16 @@
+00:00 +0: loading /dev/shm/task27/repo/test/task27_direct_drive_test.dart
+00:00 +0: /dev/shm/task27/repo/test/task27_direct_drive_test.dart: direct download resumes journal, verifies hash and uses the existing receipt
+00:00 +1: /dev/shm/task27/repo/test/task27_direct_drive_test.dart: external redirects and wrong Range are rejected before journaling
+00:00 +2: /dev/shm/task27/repo/test/task27_direct_drive_test.dart: direct upload reconciles lost PUT in the existing journal and commits on the server
+00:00 +3: loading /dev/shm/task27/repo/test/task18_download_test.dart
+00:01 +3: /dev/shm/task27/repo/test/task18_download_test.dart: 18 download survives interruption; validates saved prefix and truncates only unconfirmed tail
+00:01 +4: /dev/shm/task27/repo/test/task18_download_test.dart: 18 corrupt saved chunk stops before network/installation and preserves diagnostic bytes
+00:01 +5: /dev/shm/task27/repo/test/task18_download_test.dart: 18 no server chunk support is explicit compatibility failure, no full-file fallback
+00:01 +6: /dev/shm/task27/repo/test/task18_download_test.dart: 18 wrong final receipt cannot mark download successful; retry reuses checked bytes
+00:01 +7: loading /dev/shm/task27/repo/test/task18_upload_reconcile_test.dart
+00:02 +7: /dev/shm/task27/repo/test/task18_upload_reconcile_test.dart: 18 lost upload ack reconciles exact same request before replay; receipt and bytes survive
+00:02 +8: loading /dev/shm/task27/repo/test/task16b_queue_catalog_test.dart
+00:03 +8: /dev/shm/task27/repo/test/task16b_queue_catalog_test.dart: G2/G4 persistent existing queue survives worker restart; pause/cancel preserve source; other account cannot resume
+00:03 +9: /dev/shm/task27/repo/test/task16b_queue_catalog_test.dart: G2 authoritative offset after lost chunk response, 100% is not verified, receipt reuse and owner isolation
+00:03 +10: /dev/shm/task27/repo/test/task16b_queue_catalog_test.dart: G3 actual card deduplicates, restores cover and metadata, category multiselect renders
+00:06 +11: All tests passed!
