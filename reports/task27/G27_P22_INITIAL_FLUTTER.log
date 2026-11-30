@@ -1,0 +1,662 @@
+Waiting for another flutter command to release the startup lock...
+00:00 +0: loading /dev/shm/task27/repo/test/task27_p22_staging_client_test.dart
+00:00 +0: /dev/shm/task27/repo/test/task27_p22_staging_client_test.dart: 27 P22 stages credential exchange by account and persists only installation ID
+00:00 +1: /dev/shm/task27/repo/test/task27_direct_drive_test.dart: direct download resumes journal, verifies hash and uses the existing receipt
+00:01 +2: /dev/shm/task27/repo/test/task27_direct_drive_test.dart: direct download resumes journal, verifies hash and uses the existing receipt
+00:01 +3: /dev/shm/task27/repo/test/task27_direct_drive_test.dart: direct download resumes journal, verifies hash and uses the existing receipt
+00:01 +4: /dev/shm/task27/repo/test/task27_direct_drive_test.dart: direct download resumes journal, verifies hash and uses the existing receipt
+00:01 +5: /dev/shm/task27/repo/test/task27_direct_drive_test.dart: external redirects and wrong Range are rejected before journaling
+00:01 +6: /dev/shm/task27/repo/test/task27_direct_drive_test.dart: direct upload reconciles lost PUT in the existing journal and commits on the server
+00:03 +7: /dev/shm/task27/repo/test/task27_management_test.dart: Management signal preserves confirmed red across stale snapshots
+00:04 +8: /dev/shm/task27/repo/test/workspace_screen_test.dart: second wheel carries minutes; minute wheel preserves seconds and clamps
+00:04 +9: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:05 +10: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:06 +11: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:06 +12: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:06 +13: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:06 +14: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:06 +15: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:06 +16: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:06 +17: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:06 +18: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:07 +19: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:07 +20: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:07 +21: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:07 +22: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:07 +23: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:07 +24: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:07 +25: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:07 +26: /dev/shm/task27/repo/test/workspace_screen_test.dart: home has one navigation row and opening it does not create a history record
+00:07 +27: /dev/shm/task27/repo/test/v4_ui_test.dart: V4 editor shows ten types and explicitly creates repeat phase instances
+00:10 +28: /dev/shm/task27/repo/test/workspace_screen_test.dart: small phone keeps start and navigation visible and returns from clock through structure
+00:11 +29: /dev/shm/task27/repo/test/workspace_screen_test.dart: small phone keeps start and navigation visible and returns from clock through structure
+00:11 +30: /dev/shm/task27/repo/test/workspace_screen_test.dart: small phone keeps start and navigation visible and returns from clock through structure
+00:12 +31: /dev/shm/task27/repo/test/workspace_screen_test.dart: small phone keeps start and navigation visible and returns from clock through structure
+00:12 +32: /dev/shm/task27/repo/test/workspace_screen_test.dart: small phone keeps start and navigation visible and returns from clock through structure
+00:15 +33: /dev/shm/task27/repo/test/v42_interactions_test.dart: A01 A02 A03 A04 R02: ten rows; row adds repeatedly, play does not add
+00:17 +34: /dev/shm/task27/repo/test/v42_interactions_test.dart: A01 A02 A03 A04 R02: ten rows; row adds repeatedly, play does not add
+00:17 +35: /dev/shm/task27/repo/test/v42_interactions_test.dart: A01 A02 A03 A04 R02: ten rows; row adds repeatedly, play does not add
+00:17 +36: /dev/shm/task27/repo/test/v42_interactions_test.dart: A01 A02 A03 A04 R02: ten rows; row adds repeatedly, play does not add
+00:18 +37: /dev/shm/task27/repo/test/v42_interactions_test.dart: A01 A02 A03 A04 R02: ten rows; row adds repeatedly, play does not add
+00:18 +38: /dev/shm/task27/repo/test/v42_interactions_test.dart: A01 A02 A03 A04 R02: ten rows; row adds repeatedly, play does not add
+00:18 +39: /dev/shm/task27/repo/test/v42_interactions_test.dart: A01 A02 A03 A04 R02: ten rows; row adds repeatedly, play does not add
+00:19 +40: /dev/shm/task27/repo/test/v42_interactions_test.dart: A01 A02 A03 A04 R02: ten rows; row adds repeatedly, play does not add
+00:20 +41: /dev/shm/task27/repo/test/v42_interactions_test.dart: A01 A02 A03 A04 R02: ten rows; row adds repeatedly, play does not add
+00:20 +42: /dev/shm/task27/repo/test/v42_interactions_test.dart: A01 A02 A03 A04 R02: ten rows; row adds repeatedly, play does not add
+00:20 +43: /dev/shm/task27/repo/test/v42_interactions_test.dart: A01 A02 A03 A04 R02: ten rows; row adds repeatedly, play does not add
+00:20 +44: /dev/shm/task27/repo/test/v42_diary_test.dart: D01 D02 D07: normal reader sees publications only, no author controls
+00:21 +45: /dev/shm/task27/repo/test/v42_diary_test.dart: D01 D02 D07: normal reader sees publications only, no author controls
+00:22 +46: /dev/shm/task27/repo/test/v42_diary_test.dart: D01 D02 D07: normal reader sees publications only, no author controls
+00:23 +47: /dev/shm/task27/repo/test/v42_interactions_test.dart: E01 E04 E05 E06: invariant collapse control; compact actions and fixed footer
+00:24 +48: /dev/shm/task27/repo/test/v42_interactions_test.dart: E01 E04 E05 E06: invariant collapse control; compact actions and fixed footer
+00:24 +49: /dev/shm/task27/repo/test/v42_interactions_test.dart: E01 E04 E05 E06: invariant collapse control; compact actions and fixed footer
+00:25 +50: /dev/shm/task27/repo/test/v42_interactions_test.dart: E01 E04 E05 E06: invariant collapse control; compact actions and fixed footer
+00:26 +51: /dev/shm/task27/repo/test/v42_interactions_test.dart: E01 E04 E05 E06: invariant collapse control; compact actions and fixed footer
+00:26 +52: /dev/shm/task27/repo/test/v42_diary_test.dart: D05 D06: author editor autosaves text; real diary renders
+00:28 +53: /dev/shm/task27/repo/test/workspace_screen_test.dart: 25 blocks scroll, groups collapse, and menu reorder keeps attached delay
+00:30 +54: /dev/shm/task27/repo/test/v42_interactions_test.dart: E02 E03: real long press reorders mixed child elements and phases, retains IDs/delays
+00:32 +55: /dev/shm/task27/repo/test/v42_interactions_test.dart: E02 E03: real long press reorders mixed child elements and phases, retains IDs/delays
+00:32 +56: /dev/shm/task27/repo/test/v42_interactions_test.dart: E02 E03: real long press reorders mixed child elements and phases, retains IDs/delays
+00:34 +57: /dev/shm/task27/repo/test/workspace_screen_test.dart: home and structure adapt to a narrow short screen with large text
+00:34 +58: /dev/shm/task27/repo/test/v42_interactions_test.dart: P04: module drag interleaves tracks and pause in one persisted sequence
+00:34 +59: /dev/shm/task27/repo/test/v42_interactions_test.dart: P04: module drag interleaves tracks and pause in one persisted sequence
+00:38 +60: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:39 +61: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:39 +62: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:41 +63: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:43 +64: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:44 +65: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:44 +66: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:44 +67: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:44 +68: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:44 +69: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:47 +70: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:49 +71: /dev/shm/task27/repo/test/v42_completion_test.dart: L08: confirmed stop opens history highlighting saved Interrupted run
+00:50 +72: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+00:50 +73: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+00:51 +74: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+00:52 +75: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+00:55 +76: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+00:56 +77: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+00:57 +78: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+00:57 +79: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+00:58 +80: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+00:59 +81: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:00 +82: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:00 +83: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:00 +84: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:00 +85: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:00 +86: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:01 +87: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:01 +88: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:01 +89: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:01 +90: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:02 +91: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:02 +92: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:03 +93: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:03 +94: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:03 +95: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:03 +96: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:03 +97: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:03 +98: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:04 +99: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:04 +100: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:05 +101: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:05 +102: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:06 +103: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 three export menus invoke the existing system save dialog
+01:06 +104: /dev/shm/task27/repo/test/v41_player_test.dart: Task13 matrix Size(360.0, 800.0) 1.3 mixed=false
+01:06 +105: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 semantic module and template styles revert after Undo in actual editor and Home
+01:06 +106: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 semantic module and template styles revert after Undo in actual editor and Home
+01:06 +107: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 semantic module and template styles revert after Undo in actual editor and Home
+01:07 +108: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 semantic module and template styles revert after Undo in actual editor and Home
+01:07 +109: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 semantic module and template styles revert after Undo in actual editor and Home
+01:07 +110: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 semantic module and template styles revert after Undo in actual editor and Home
+01:07 +111: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 semantic module and template styles revert after Undo in actual editor and Home
+01:07 +112: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 semantic module and template styles revert after Undo in actual editor and Home
+01:08 +113: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 semantic module and template styles revert after Undo in actual editor and Home
+01:08 +114: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 semantic module and template styles revert after Undo in actual editor and Home
+01:09 +115: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 semantic module and template styles revert after Undo in actual editor and Home
+01:11 +116: /dev/shm/task27/repo/test/task4_ui_test.dart: one shared preview on home: two files, pause, seek, close and row state
+01:12 +117: /dev/shm/task27/repo/test/task4_ui_test.dart: one shared preview on home: two files, pause, seek, close and row state
+01:12 +118: /dev/shm/task27/repo/test/task4_ui_test.dart: one shared preview on home: two files, pause, seek, close and row state
+01:16 +119: /dev/shm/task27/repo/test/task4_ui_test.dart: one shared preview on home: two files, pause, seek, close and row state
+01:16 +120: /dev/shm/task27/repo/test/task4_ui_test.dart: one shared preview on home: two files, pause, seek, close and row state
+01:16 +121: /dev/shm/task27/repo/test/task4_ui_test.dart: one shared preview on home: two files, pause, seek, close and row state
+01:18 +122: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:18 +123: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:20 +124: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:20 +125: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:20 +126: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:20 +127: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:21 +128: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:21 +129: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:21 +130: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:21 +131: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:21 +132: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:21 +133: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:22 +134: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:22 +135: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:25 +136: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:25 +137: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:25 +138: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:25 +139: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:26 +140: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:26 +141: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:27 +142: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:27 +143: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:28 +144: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:28 +145: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:28 +146: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 catalog cards, exact install and diary installed/unavailable actions are real
+01:29 +147: /dev/shm/task27/repo/test/task4_ui_test.dart: existing definition Save as new creates a full independent definition and preserves original
+01:29 +148: /dev/shm/task27/repo/test/task4_ui_test.dart: existing definition Save as new creates a full independent definition and preserves original
+01:29 +149: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.0
+01:30 +150: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.0
+01:31 +151: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.0
+01:31 +152: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.0
+01:32 +153: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.0
+01:32 +154: /dev/shm/task27/repo/test/task4_ui_test.dart: approved recorder fields and icon controls stay visible; real capture service reaches finished state
+01:33 +155: /dev/shm/task27/repo/test/task4_ui_test.dart: approved recorder fields and icon controls stay visible; real capture service reaches finished state
+01:33 +156: /dev/shm/task27/repo/test/task4_ui_test.dart: approved recorder fields and icon controls stay visible; real capture service reaches finished state
+01:33 +157: /dev/shm/task27/repo/test/task4_ui_test.dart: approved recorder fields and icon controls stay visible; real capture service reaches finished state
+01:33 +158: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.3
+01:34 +159: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.3
+01:35 +160: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.3
+01:35 +161: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.3
+01:35 +162: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.3
+01:35 +163: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.3
+01:36 +164: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.3
+01:36 +165: /dev/shm/task27/repo/test/task4_ui_test.dart: history missing audio offers Close/Rebuild and preserves immutable source plus catalog
+01:36 +166: /dev/shm/task27/repo/test/task4_ui_test.dart: history missing audio offers Close/Rebuild and preserves immutable source plus catalog
+01:36 +167: /dev/shm/task27/repo/test/task4_ui_test.dart: history missing audio offers Close/Rebuild and preserves immutable source plus catalog
+01:37 +168: /dev/shm/task27/repo/test/task4_ui_test.dart: history missing audio offers Close/Rebuild and preserves immutable source plus catalog
+01:37 +169: /dev/shm/task27/repo/test/task4_ui_test.dart: history missing audio offers Close/Rebuild and preserves immutable source plus catalog
+01:37 +170: /dev/shm/task27/repo/test/task4_ui_test.dart: history missing audio offers Close/Rebuild and preserves immutable source plus catalog
+01:38 +171: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.6
+01:38 +172: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.6
+01:39 +173: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.6
+01:39 +174: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.6
+01:40 +175: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 320.0 1.6
+01:40 +176: /dev/shm/task27/repo/test/task4_ui_test.dart: diary audio offers record/pick; cancel adds no block; successful recording persists in original draft
+01:40 +177: /dev/shm/task27/repo/test/task4_ui_test.dart: diary audio offers record/pick; cancel adds no block; successful recording persists in original draft
+01:41 +178: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 360.0 1.0
+01:44 +179: /dev/shm/task27/repo/test/task3_library_test.dart: task3 library uses full width and one toolbar, retains source rows and details
+01:45 +180: /dev/shm/task27/repo/test/task25_integration_test.dart: 25 installed program keeps exact module/media after author edit; offline execution, history and paused queue survive cold reopen
+01:47 +181: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 360.0 1.3
+01:48 +182: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 360.0 1.3
+01:48 +183: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 360.0 1.3
+01:49 +184: /dev/shm/task27/repo/test/task3_library_test.dart: task3 category OR stays open, intersects search and section, reset preserves both and no duplicates
+01:50 +185: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 360.0 1.6
+01:52 +186: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 360.0 1.6
+01:53 +187: /dev/shm/task27/repo/test/task5_ui_test.dart: Task14 history Home stack 360.0 1.6
+01:53 +188: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN MASTER queue overlay 10 taps has one route; system Back restores exact parent and saved task
+01:57 +189: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN MASTER queue overlay 10 taps has one route; system Back restores exact parent and saved task
+02:00 +190: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN MASTER queue overlay 10 taps has one route; system Back restores exact parent and saved task
+02:00 +191: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN MASTER queue overlay 10 taps has one route; system Back restores exact parent and saved task
+02:02 +192: /dev/shm/task27/repo/test/task24_compatibility_test.dart: 24 ALREADY_DONE K029 history Home action returns actual Home once and preserves history
+02:03 +193: /dev/shm/task27/repo/test/task24_compatibility_test.dart: 24 ALREADY_DONE K029 history Home action returns actual Home once and preserves history
+02:06 +194: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN CLIENT queue overlay 10 taps has one route; system Back restores exact parent and saved task
+02:10 +195: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN CLIENT queue overlay 10 taps has one route; system Back restores exact parent and saved task
+02:10 +196: /dev/shm/task27/repo/test/task5_ui_test.dart: Diary actual record route uses attachment form; empty name, save, reopen and capsule retain audio/text without library pollution
+02:12 +197: /dev/shm/task27/repo/test/task5_ui_test.dart: Diary actual record route uses attachment form; empty name, save, reopen and capsule retain audio/text without library pollution
+02:15 +198: /dev/shm/task27/repo/test/task5_ui_test.dart: Diary actual record route uses attachment form; empty name, save, reopen and capsule retain audio/text without library pollution
+02:19 +199: /dev/shm/task27/repo/test/task5_ui_test.dart: Diary actual record route uses attachment form; empty name, save, reopen and capsule retain audio/text without library pollution
+02:20 +200: /dev/shm/task27/repo/test/task5_ui_test.dart: Diary actual record route uses attachment form; empty name, save, reopen and capsule retain audio/text without library pollution
+02:23 +201: /dev/shm/task27/repo/test/task5_ui_test.dart: Diary actual record route uses attachment form; empty name, save, reopen and capsule retain audio/text without library pollution
+02:25 +202: /dev/shm/task27/repo/test/task5_ui_test.dart: Diary actual record route uses attachment form; empty name, save, reopen and capsule retain audio/text without library pollution
+02:26 +203: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN next-post replaces ten siblings; Back restores original journal filter
+02:26 +204: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN next-post replaces ten siblings; Back restores original journal filter
+02:26 +205: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN next-post replaces ten siblings; Back restores original journal filter
+02:27 +206: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN next-post replaces ten siblings; Back restores original journal filter
+02:30 +207: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN next-post replaces ten siblings; Back restores original journal filter
+02:30 +208: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN next-post replaces ten siblings; Back restores original journal filter
+02:31 +209: /dev/shm/task27/repo/test/task5_ui_test.dart: selected run opens exact detail with note above fully expanded hierarchy; back shows History and creates no duplicates
+02:31 +210: /dev/shm/task27/repo/test/task5_ui_test.dart: selected run opens exact detail with note above fully expanded hierarchy; back shows History and creates no duplicates
+02:31 +211: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN root deep-link reader system Back has deterministic journal fallback
+02:31 +212: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN root deep-link reader system Back has deterministic journal fallback
+02:31 +213: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN root deep-link reader system Back has deterministic journal fallback
+02:31 +214: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN root deep-link reader system Back has deterministic journal fallback
+02:31 +215: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN root deep-link reader system Back has deterministic journal fallback
+02:32 +216: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN root deep-link reader system Back has deterministic journal fallback
+02:32 +217: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN root deep-link reader system Back has deterministic journal fallback
+02:33 +218: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN root deep-link reader system Back has deterministic journal fallback
+02:33 +219: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 RED→GREEN root deep-link reader system Back has deterministic journal fallback
+02:34 +220: /dev/shm/task27/repo/test/task5_ui_test.dart: history editor opens temporary direct steps, cancel leaves current/template/history intact
+02:35 +221: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 in-post next-page preserves publication ID and route; post controls remain distinct
+02:37 +222: /dev/shm/task27/repo/test/task22_widgets_test.dart: 22 seven real admin rows at9:16; quotas unknown, semantic errors, statistics single panel, CLIENT denied
+02:40 +223: /dev/shm/task27/repo/test/task22_widgets_test.dart: 22 seven real admin rows at9:16; quotas unknown, semantic errors, statistics single panel, CLIENT denied
+02:41 +224: /dev/shm/task27/repo/test/task22_widgets_test.dart: 22 seven real admin rows at9:16; quotas unknown, semantic errors, statistics single panel, CLIENT denied
+02:42 +225: /dev/shm/task27/repo/test/task22_widgets_test.dart: 22 seven real admin rows at9:16; quotas unknown, semantic errors, statistics single panel, CLIENT denied
+02:42 +226: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 root reader Home fallback uses genuine Home and preview navigation stays isolated
+02:44 +227: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 root reader Home fallback uses genuine Home and preview navigation stays isolated
+02:45 +228: /dev/shm/task27/repo/test/task5_ui_test.dart: Task6 history picture is attached to exact run, opens and deletes with confirmation without changing snapshot
+02:46 +229: /dev/shm/task27/repo/test/task22_widgets_test.dart: 22 actual course editor local draft and one exact server receipt on repeated publish
+02:49 +230: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 filtered journal sibling order survives actual row opening and Back
+02:51 +231: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 filtered journal sibling order survives actual row opening and Back
+02:53 +232: /dev/shm/task27/repo/test/task5_ui_test.dart: Task6 one preview survives library navigation and closes globally
+02:54 +233: /dev/shm/task27/repo/test/task22_widgets_test.dart: 22 actual metadata batch UI persists intent and confirms one server receipt without changing audio revision
+02:55 +234: /dev/shm/task27/repo/test/task24_navigation_test.dart: 24 protected Home slide rapid opening cannot stack identical published readers
+02:56 +235: /dev/shm/task27/repo/test/task22_runtime_test.dart: 22 six real runtime intents one overview; equal revision zero extra snapshot; owner isolation/cold cache
+02:57 +236: /dev/shm/task27/repo/test/task22_runtime_test.dart: 22 six real runtime intents one overview; equal revision zero extra snapshot; owner isolation/cold cache
+02:58 +237: /dev/shm/task27/repo/test/task22_priority_test.dart: 22 real metadata HTTP overtakes pending15MiB at dispatch boundary; active task/file checkpoint preserved
+02:58 +238: /dev/shm/task27/repo/test/task22_priority_test.dart: 22 real metadata HTTP overtakes pending15MiB at dispatch boundary; active task/file checkpoint preserved
+02:58 +239: /dev/shm/task27/repo/test/task22_priority_test.dart: 22 real metadata HTTP overtakes pending15MiB at dispatch boundary; active task/file checkpoint preserved
+02:58 +240: /dev/shm/task27/repo/test/task22_priority_test.dart: 22 real metadata HTTP overtakes pending15MiB at dispatch boundary; active task/file checkpoint preserved
+02:58 +241: /dev/shm/task27/repo/test/task22_priority_test.dart: 22 real metadata HTTP overtakes pending15MiB at dispatch boundary; active task/file checkpoint preserved
+02:59 +242: /dev/shm/task27/repo/test/task22_priority_test.dart: 22 real metadata HTTP overtakes pending15MiB at dispatch boundary; active task/file checkpoint preserved
+02:59 +243: /dev/shm/task27/repo/test/task22_priority_test.dart: 22 real metadata HTTP overtakes pending15MiB at dispatch boundary; active task/file checkpoint preserved
+03:00 +244: /dev/shm/task27/repo/test/task21_ui_runtime_test.dart: 21 real runtime cached catalog stays visible while metadata HEAD offline
+03:02 +245: /dev/shm/task27/repo/test/task21_ui_runtime_test.dart: 21 real runtime cached catalog stays visible while metadata HEAD offline
+03:02 +246: /dev/shm/task27/repo/test/task21_ui_runtime_test.dart: 21 real runtime cached catalog stays visible while metadata HEAD offline
+03:03 +247: /dev/shm/task27/repo/test/task21_ui_runtime_test.dart: 21 real runtime cached catalog stays visible while metadata HEAD offline
+03:03 +248: /dev/shm/task27/repo/test/task21_ui_runtime_test.dart: 21 real runtime cached catalog stays visible while metadata HEAD offline
+03:04 +249: /dev/shm/task27/repo/test/task21_ui_runtime_test.dart: 21 real runtime cached catalog stays visible while metadata HEAD offline
+03:04 +250: /dev/shm/task27/repo/test/task21_runtime_test.dart: 21 disabled/default or unsupported handshake uses no new endpoints, stale bindings rejected
+03:04 +251: /dev/shm/task27/repo/test/task21_queue_test.dart: 21 control metadata overtakes waiting files, never preempts active file or alters its bytes/owner
+03:04 +252: /dev/shm/task27/repo/test/task21_ui_runtime_test.dart: 21 settings UI publishes only through verified capability and real sandbox receipt
+03:05 +253: /dev/shm/task27/repo/test/task21_ui_runtime_test.dart: 21 settings UI publishes only through verified capability and real sandbox receipt
+03:08 +254: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:09 +255: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:09 +256: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:10 +257: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:10 +258: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:10 +259: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:10 +260: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:12 +261: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:12 +262: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:12 +263: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:12 +264: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:12 +265: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:12 +266: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+03:12 +267: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 multipage text is marked only at last rendered page end
+03:12 +268: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 multipage text is marked only at last rendered page end
+03:12 +269: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 existing full reader preview remains reachable from same editor
+03:13 +269: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 reader own-audio manual mark without listening; ContentLink never invokes media downloader
+T20 reader fixture ready
+03:13 +270: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 existing full reader preview remains reachable from same editor
+03:14 +271: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 existing full reader preview remains reachable from same editor
+03:14 +272: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 existing full reader preview remains reachable from same editor
+03:14 +272: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 reader own-audio manual mark without listening; ContentLink never invokes media downloader
+T20 explicit audio mark verified
+T20 independent link view ready
+03:15 +273: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 reader own-audio manual mark without listening; ContentLink never invokes media downloader
+03:15 +274: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 reader own-audio manual mark without listening; ContentLink never invokes media downloader
+T20 link no-download verified
+03:15 +275: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 banner fake clock3/7, exact slot geometry, play uses shared preview and no read, revoke immediate
+03:16 +276: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 banner fake clock3/7, exact slot geometry, play uses shared preview and no read, revoke immediate
+03:16 +277: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 banner fake clock3/7, exact slot geometry, play uses shared preview and no read, revoke immediate
+03:16 +278: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 banner fake clock3/7, exact slot geometry, play uses shared preview and no read, revoke immediate
+03:16 +279: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 banner fake clock3/7, exact slot geometry, play uses shared preview and no read, revoke immediate
+03:16 +280: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 banner fake clock3/7, exact slot geometry, play uses shared preview and no read, revoke immediate
+03:17 +281: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 banner fake clock3/7, exact slot geometry, play uses shared preview and no read, revoke immediate
+03:17 +282: /dev/shm/task27/repo/test/task18_queue_test.dart: 18 legacy user pause/upload offsets are untouched; other owner cannot resume
+03:17 +282: /dev/shm/task27/repo/test/task18_performance_test.dart: 18 measured 1/15/50MiB actual TCP upload verification and checked download
+  Skip: Opt-in measured benchmark, not repeated in every unit CI
+03:17 +282 ~1: /dev/shm/task27/repo/test/task18_queue_test.dart: 18 legacy user pause/upload offsets are untouched; other owner cannot resume
+03:17 +283 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:17 +284 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:17 +285 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:17 +286 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:17 +287 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:17 +288 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:18 +289 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:18 +290 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:18 +291 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:18 +292 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:19 +293 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:19 +294 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:19 +295 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:20 +296 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:22 +297 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:22 +298 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 MASTER board sticker and two tabs; CLIENT route denied and sticker absent
+03:22 +299 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 27 diary keyboard hides footer and keeps text and focus
+03:22 +299 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 actual HOME 9:16 portrait/board/navigation unchanged through splash and entry
+T20 HOME prepare complete
+03:23 +300 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 27 diary keyboard hides footer and keeps text and focus
+03:23 +301 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 27 diary keyboard hides footer and keeps text and focus
+03:23 +302 ~1: /dev/shm/task27/repo/test/task20_widget_test.dart: 20 actual HOME 9:16 portrait/board/navigation unchanged through splash and entry
+T20 HOME before capture
+T20 HOME after capture
+03:23 +303 ~1: /dev/shm/task27/repo/test/task17_queue_test.dart: 17 G2 auth/network/permission preflight distinct with zero send attempts; same owner resumes, other owner denied
+03:23 +304 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 27 MASTER diary tab opens author list with a visible publication
+03:23 +305 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 27 MASTER diary tab opens author list with a visible publication
+03:24 +306 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 27 MASTER diary tab opens author list with a visible publication
+03:25 +307 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 27 MASTER diary tab opens author list with a visible publication
+03:25 +308 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 27 MASTER diary tab opens author list with a visible publication
+03:25 +309 ~1: /dev/shm/task27/repo/test/task17_diary_test.dart: 17 G2 atomic diary intent survives before pump and legacy flush cannot bypass the durable runner
+03:25 +310 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 new category resolves existing case/whitespace while legacy IDs stay unchanged
+03:25 +311 ~1: /dev/shm/task27/repo/test/task17_catalog_session_test.dart: 17 G0 catalog API constructed before login must see later shared login and explicit logout
+03:25 +312 ~1: /dev/shm/task27/repo/test/task17_catalog_session_test.dart: 17 G0 catalog API constructed before login must see later shared login and explicit logout
+03:26 +313 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 catalog autosave keeps active field, selection and composing input; editable author default persists
+03:27 +314 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 catalog autosave keeps active field, selection and composing input; editable author default persists
+03:27 +315 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 catalog autosave keeps active field, selection and composing input; editable author default persists
+03:27 +316 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 catalog autosave keeps active field, selection and composing input; editable author default persists
+03:27 +317 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 catalog autosave keeps active field, selection and composing input; editable author default persists
+03:27 +318 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 catalog autosave keeps active field, selection and composing input; editable author default persists
+03:28 +319 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:28 +320 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:28 +321 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:28 +322 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:28 +323 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:28 +324 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:28 +325 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:28 +326 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:28 +327 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:29 +328 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:29 +329 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:29 +330 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:30 +331 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:31 +332 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+03:31 +333 ~1: /dev/shm/task27/repo/test/task16g_programs_test.dart: program tab label in MASTER leaves legacy rows untouched
+03:31 +334 ~1: /dev/shm/task27/repo/test/task16g_programs_test.dart: program tab label in MASTER leaves legacy rows untouched
+03:32 +335 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 five editor taps open one review; enqueue failure preserves editor and exact local draft
+03:33 +336 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 five editor taps open one review; enqueue failure preserves editor and exact local draft
+03:34 +337 ~1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 five editor taps open one review; enqueue failure preserves editor and exact local draft
+03:35 +338 ~1: /dev/shm/task27/repo/test/task16b_queue_catalog_test.dart: G3 actual card deduplicates, restores cover and metadata, category multiselect renders
+03:35 +339 ~1: /dev/shm/task27/repo/test/task16b_queue_catalog_test.dart: G3 actual card deduplicates, restores cover and metadata, category multiselect renders
+03:36 +340 ~1: /dev/shm/task27/repo/test/task16b_queue_catalog_test.dart: G3 actual card deduplicates, restores cover and metadata, category multiselect renders
+03:36 +341 ~1: /dev/shm/task27/repo/test/task16b_auth_transport_test.dart: G1 server-rejected cached token stops showing authenticated without erasing identity or drafts
+03:36 +342 ~1: /dev/shm/task27/repo/test/task16b_auth_transport_test.dart: G1-G2 DNS/abort/5xx safely retry keyed writes, never unknown unsafe POST; sanitized telemetry
+03:36 +343 ~1: /dev/shm/task27/repo/test/task16b_auth_transport_test.dart: G1-G2 retry cannot send old task after account switch during backoff; 401 refresh is bounded
+03:36 +344 ~1: /dev/shm/task27/repo/test/task16b_announcement_e2e_test.dart: G3 catalog-before-diary: failure keeps local draft; exact 3-track announce reuses committed bytes, selective client install
+03:39 +345 ~1: /dev/shm/task27/repo/test/task16b_announcement_e2e_test.dart: G3 catalog-before-diary: failure keeps local draft; exact 3-track announce reuses committed bytes, selective client install
+03:39 +346 ~1: /dev/shm/task27/repo/test/task16b_announcement_e2e_test.dart: G3 catalog-before-diary: failure keeps local draft; exact 3-track announce reuses committed bytes, selective client install
+03:40 +347 ~1: /dev/shm/task27/repo/test/task16b_announcement_e2e_test.dart: G3 catalog-before-diary: failure keeps local draft; exact 3-track announce reuses committed bytes, selective client install
+03:41 +348 ~1: /dev/shm/task27/repo/test/task16b_announcement_e2e_test.dart: G3 catalog-before-diary: failure keeps local draft; exact 3-track announce reuses committed bytes, selective client install
+03:41 +349 ~1: /dev/shm/task27/repo/test/task16b_announcement_e2e_test.dart: G3 catalog-before-diary: failure keeps local draft; exact 3-track announce reuses committed bytes, selective client install
+03:43 +350 ~1: /dev/shm/task27/repo/test/task16a_transfer_test.dart: catalog reflects existing verified login and logout instead of showing a second login
+03:46 +351 ~1: /dev/shm/task27/repo/test/task16_reader_scope_test.dart: logout immediately hides an already open restricted reader without deleting the cached record
+03:46 +351 ~2: /dev/shm/task27/repo/test/task16_reader_scope_test.dart: logout immediately hides an already open restricted reader without deleting the cached record
+03:48 +352 ~2: /dev/shm/task27/repo/test/task16_reader_scope_test.dart: logout immediately hides an already open restricted reader without deleting the cached record
+03:48 +353 ~2: /dev/shm/task27/repo/test/task16_reader_scope_test.dart: logout immediately hides an already open restricted reader without deleting the cached record
+03:49 +354 ~2: /dev/shm/task27/repo/test/task16_reader_scope_test.dart: private diary caches and read status stay per verified account; logout preserves but hides private data
+03:49 +355 ~2: /dev/shm/task27/repo/test/task16_http_test.dart: Drive wait has bounded timeout; redirect and response size stay guarded
+03:50 +356 ~2: /dev/shm/task27/repo/test/task16_catalog_ui_test.dart: offline publication card saves edited annotation at 200% font with keyboard; client never sees author editor
+03:57 +357 ~2: /dev/shm/task27/repo/test/task16_catalog_ui_test.dart: offline publication card saves edited annotation at 200% font with keyboard; client never sees author editor
+03:57 +358 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+03:58 +359 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+03:58 +360 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+03:59 +361 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+04:00 +362 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+04:01 +363 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+04:02 +364 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+04:02 +365 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+04:02 +366 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+04:02 +367 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+04:02 +368 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+04:02 +369 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+04:03 +370 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+04:03 +371 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 320.0 scale 1.0
+04:04 +372 ~2: /dev/shm/task27/repo/test/task15_diary_test.dart: DAY reader opens unread, last real page confirmation removes Home only; preview has no effects
+04:06 +373 ~2: /dev/shm/task27/repo/test/task15_export_test.dart: G2 visible Import ZIP routes through shared catalog into empty profile and existing preview
+04:10 +374 ~2: /dev/shm/task27/repo/test/task15_export_test.dart: G2 visible Import ZIP routes through shared catalog into empty profile and existing preview
+04:12 +375 ~2: /dev/shm/task27/repo/test/task15_export_test.dart: G2 visible Import ZIP routes through shared catalog into empty profile and existing preview
+04:13 +376 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:14 +377 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:20 +378 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:22 +379 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:22 +380 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:23 +381 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:23 +382 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:23 +383 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:24 +384 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:26 +385 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:26 +386 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:26 +387 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:26 +388 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:26 +389 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:26 +390 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:26 +391 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:27 +392 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:27 +393 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:27 +394 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:27 +395 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:27 +396 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:27 +397 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:27 +398 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:27 +399 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:28 +400 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:28 +401 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:28 +402 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:28 +403 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:28 +404 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:28 +405 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:28 +406 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:29 +407 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:30 +408 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:30 +409 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:30 +410 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:30 +411 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:31 +412 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:31 +413 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:31 +414 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:31 +415 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:31 +416 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:31 +417 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:31 +418 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:31 +419 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:32 +420 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:32 +421 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:32 +422 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:32 +423 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:32 +424 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:32 +425 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:32 +426 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:32 +427 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:32 +428 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:32 +429 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:33 +430 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:33 +431 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:33 +432 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL before commit, reopen, reconcile and retry
+04:33 +433 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 360.0 scale 1.3
+04:34 +434 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 360.0 scale 1.3
+04:34 +435 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 360.0 scale 1.3
+04:34 +436 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 360.0 scale 1.3
+04:34 +437 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 360.0 scale 1.3
+04:35 +438 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:36 +439 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:36 +440 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:37 +441 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:38 +442 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:38 +443 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:38 +444 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:39 +445 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:39 +446 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:40 +447 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:40 +448 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:41 +449 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:41 +450 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:41 +451 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:44 +452 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:46 +453 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:49 +454 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:51 +455 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:53 +456 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:58 +457 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:58 +458 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:59 +459 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+04:59 +460 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:00 +461 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:00 +462 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:00 +463 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:00 +464 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:00 +465 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:01 +466 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:01 +467 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:01 +468 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:02 +469 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:08 +470 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:11 +471 ~2: /dev/shm/task27/repo/test/task15_crash_test.dart: G3 real subprocess SIGKILL after commit, reopen, reconcile and retry
+05:15 +472 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:17 +473 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:17 +474 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:17 +475 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:17 +476 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:17 +477 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:18 +478 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:18 +479 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:18 +480 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:18 +481 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:18 +482 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:18 +483 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:18 +484 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:18 +485 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:18 +486 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:18 +487 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:18 +488 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:19 +489 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:19 +490 ~2: /dev/shm/task27/repo/test/task15_ui_test.dart: G1 shared shield safe area 412.0 scale 1.6
+05:21 +491 ~2: /dev/shm/task27/repo/test/mvp_structure_test.dart: module definition cancel preserves catalogue; Save changes refreshes linked instances
+05:23 +492 ~2: /dev/shm/task27/repo/test/mvp_structure_test.dart: module definition cancel preserves catalogue; Save changes refreshes linked instances
+05:24 +493 ~2: /dev/shm/task27/repo/test/mvp_structure_test.dart: module definition cancel preserves catalogue; Save changes refreshes linked instances
+05:25 +494 ~2: /dev/shm/task27/repo/test/mvp_structure_test.dart: module definition cancel preserves catalogue; Save changes refreshes linked instances
+05:28 +495 ~2: /dev/shm/task27/repo/test/mvp_structure_test.dart: module definition cancel preserves catalogue; Save changes refreshes linked instances
+05:28 +496 ~2: /dev/shm/task27/repo/test/mvp_structure_test.dart: module definition cancel preserves catalogue; Save changes refreshes linked instances
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following TestFailure was thrown running a test:
+Expected: an object with length of <4>
+  Actual: [
+            Instance of 'SessionStep',
+            Instance of 'SessionStep',
+            Instance of 'SessionStep'
+          ]
+   Which: has length of <3>
+
+When the exception was thrown, this was the stack:
+#4      main.<anonymous closure> (file:///dev/shm/task27/repo/test/mvp_structure_test.dart:741:7)
+<asynchronous suspension>
+#5      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#6      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1953:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+
+This was caught by the test expectation on the following line:
+  file:///dev/shm/task27/repo/test/mvp_structure_test.dart line 741
+The test description was:
+  module definition cancel preserves catalogue; Save changes refreshes linked instances
+════════════════════════════════════════════════════════════════════════════════════════════════════
+05:29 +496 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: empty title stays in editor; cancel discards imported bytes
+05:29 +496 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: module definition cancel preserves catalogue; Save changes refreshes linked instances [E]
+  Test failed. See exception logs above.
+  The test description was: module definition cancel preserves catalogue; Save changes refreshes linked instances
+
+05:30 +497 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: empty title stays in editor; cancel discards imported bytes
+05:30 +498 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: empty title stays in editor; cancel discards imported bytes
+05:30 +499 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: empty title stays in editor; cancel discards imported bytes
+05:30 +500 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: empty title stays in editor; cancel discards imported bytes
+05:30 +501 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:31 +502 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:32 +503 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:34 +504 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:34 +505 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:34 +506 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:35 +507 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:35 +508 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:36 +509 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:36 +510 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:36 +511 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:36 +512 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: real item drag changes order only after Apply
+05:36 +513 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: delete requires confirmation and stops active preview
+05:37 +514 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: delete requires confirmation and stops active preview
+05:37 +515 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: delete requires confirmation and stops active preview
+05:37 +516 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: delete requires confirmation and stops active preview
+05:37 +517 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: delete requires confirmation and stops active preview
+05:37 +518 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: delete requires confirmation and stops active preview
+05:37 +519 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: module instance Apply changes only selected copy, definition and root remain separate
+05:38 +520 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: module instance Apply changes only selected copy, definition and root remain separate
+05:38 +521 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: module instance Apply changes only selected copy, definition and root remain separate
+05:38 +522 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: module instance Apply changes only selected copy, definition and root remain separate
+05:38 +523 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: module instance Apply changes only selected copy, definition and root remain separate
+05:39 +524 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: preview can pause, resume, stop and stops in background
+05:40 +525 ~2 -1: /dev/shm/task27/repo/test/diary_multimedia_test.dart: pagination retains exact Unicode including CRLF, whitespace and long words across 50+ pages
+05:42 +526 ~2 -1: /dev/shm/task27/repo/test/diary_multimedia_test.dart: pagination retains exact Unicode including CRLF, whitespace and long words across 50+ pages
+05:43 +527 ~2 -1: /dev/shm/task27/repo/test/diary_multimedia_test.dart: pagination retains exact Unicode including CRLF, whitespace and long words across 50+ pages
+05:44 +528 ~2 -1: /dev/shm/task27/repo/test/library_screen_test.dart: search combines descriptions and tags with the selected section
+05:44 +529 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:44 +530 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:45 +531 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:45 +532 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:45 +533 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:45 +534 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:45 +535 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:45 +536 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:49 +537 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:49 +538 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:49 +539 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:49 +540 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:50 +541 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:50 +542 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:51 +543 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:51 +544 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:54 +545 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:56 +546 ~2 -1: /dev/shm/task27/repo/test/mvp_structure_test.dart: audio picker keeps exact module parent and repeated selection across return/Apply
+05:58 +547 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+06:01 +548 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+06:06 +549 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+06:07 +550 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+06:07 +551 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+06:11 +552 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+06:15 +553 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+06:16 +554 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+06:19 +555 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+06:22 +556 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+06:23 +557 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+06:27 +558 ~2 -1: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following assertion was thrown running a test:
+pumpAndSettle timed out
+
+When the exception was thrown, this was the stack:
+#0      WidgetTester.pumpAndSettle.<anonymous closure> (package:flutter_test/src/widget_tester.dart:717:11)
+<asynchronous suspension>
+#1      TestAsyncUtils.guard.<anonymous closure> (package:flutter_test/src/test_async_utils.dart:130:27)
+<asynchronous suspension>
+#2      main.<anonymous closure> (file:///dev/shm/task27/repo/test/diary_google_publishing_test.dart:281:7)
+<asynchronous suspension>
+#3      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#4      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1953:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+
+The test description was:
+  one app shows Google author login but no editor or raw-token field to a reader
+════════════════════════════════════════════════════════════════════════════════════════════════════
+06:28 +558 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:28 +558 ~2 -2: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader [E]
+  Test failed. See exception logs above.
+  The test description was: one app shows Google author login but no editor or raw-token field to a reader
+
+06:32 +559 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:32 +560 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:32 +561 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:32 +562 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:32 +563 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:32 +564 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:32 +565 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:32 +566 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:32 +567 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:32 +568 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:32 +569 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 phase insertion and four footer actions preserve template and explicit current-plan commit
+06:32 +570 ~2 -2: /dev/shm/task27/repo/test/diary_google_publishing_test.dart: Apps Script transport redirect loops are bounded
+06:32 +571 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 long-press moves module past a direct pause without losing nesting, IDs or playback order
+06:33 +572 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task2 container removal confirms and leaves source, catalogue and audio intact until Apply
+06:34 +573 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: catalogue create fills definition, saves once, survives restart and inserts full independent copies
+06:37 +574 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: cancel new module discards work without an empty catalogue record or current-plan change
+06:38 +575 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: module save validates name and contents; old empty definition opens editor instead of inserting empty
+06:40 +576 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: new module SQLite refusal retains fields and composition; explicit retry saves one definition
+06:41 +577 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: existing filled session module can explicitly save its edited composition to catalogue without overwriting the original
+06:42 +578 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: templates and modules tabs retain template actions and expose one module creation action
+06:43 +579 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: approved home composition has live data, left diary tab, portrait-only crop and fixed full template
+06:43 +580 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: home controls and full template remain accessible at narrow, landscape and 200 percent text sizes
+06:44 +581 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: working structure screenshots use the reference data, not a baked mockup
+06:46 +582 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task3 home gives long topic two lines and keeps number and date adjacent
+06:46 +583 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: task3 home start follows playable plan and empty structure keeps four compact actions
+06:47 +584 ~2 -2: /dev/shm/task27/repo/test/mvp_structure_test.dart: (tearDownAll)
+06:47 +584 ~2 -2: Some tests failed.
+
+Failing tests:
+  /dev/shm/task27/repo/test/diary_google_publishing_test.dart: one app shows Google author login but no editor or raw-token field to a reader
+  /dev/shm/task27/repo/test/mvp_structure_test.dart: module definition cancel preserves catalogue; Save changes refreshes linked instances

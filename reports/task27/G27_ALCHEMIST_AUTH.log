@@ -1,0 +1,5 @@
+00:00 +0: loading /dev/shm/task27/repo/test/task27_p22_staging_client_test.dart
+00:00 +0: 27 P22 stages credential exchange by account and persists only installation ID
+00:00 +1: 27 account change during an exchange stops the old P22 request
+00:00 +2: 27 P22 restores one expired session, with no retry for revocation
+00:00 +3: All tests passed!

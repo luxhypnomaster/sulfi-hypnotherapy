@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from tempfile import TemporaryDirectory
 import unittest
 
 import provision_drive_oauth as app
@@ -59,6 +60,20 @@ class ProvisionTest(unittest.TestCase):
                   "P22_DRIVE_VAULT_KEY": ("new-key", True)}
         self.assertEqual(app.apply(args, config, run)["keys"], ["P22_DRIVE_VAULT_KEY"])
         self.assertNotIn("P22_DRIVE_CLIENT_SECRET", json.dumps(calls))
+
+    def test_credential_file_accepts_only_confirmed_google_cloud_project(self):
+        base = {"folder_id": "fixture-folder", "technical_id": "fixture-parent",
+                "owner_email": "owner@example.test"}
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "fixture.json"
+            def read(project):
+                item = {**base, "client_id": f"{project}-test.apps.googleusercontent.com"}
+                path.write_text(json.dumps(item))
+                path.chmod(0o600)
+                return app.credential_settings(path, owner_stored=True)
+            self.assertEqual(read("48133443133")["P22_DRIVE_PICKER_APP_ID"][0], "48133443133")
+            with self.assertRaisesRegex(app.Stop, "SEPARATE_GOOGLE_PROJECT_REQUIRED"):
+                read("325102995568")
 
     def test_target_identity_refuses_swap_before_writes(self):
         passport = {"projectId": "p", "serviceId": "s", "platformEnvironmentId": "e",

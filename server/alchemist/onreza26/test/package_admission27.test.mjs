@@ -38,6 +38,15 @@ test('SQL package admits immutable upload, supports idempotent cancel, isolates 
  await f.pool.query("INSERT INTO p22_stage26.installation_security (iid,blocked,generation) VALUES ($1,false,1)",[f.session.iid]);
  const refreshed=await f.repo.restore(f.proof(),f.session.iid,'fresh-generation',{allowNew:true});
  await assert.rejects(gate.lookup(f.claims(refreshed),{operationId:'send-later'}),{code:'PACKAGE_REVOKED'});
+ const transient=make('expires','upload');
+ await gate.admit(f.claims(refreshed),transient);
+ f.advance(901);
+ const restored=await f.repo.restore(f.proof(),f.session.iid,'after-package-expiry',{allowNew:true});
+ assert.equal((await gate.admit(f.claims(restored),transient)).state,'expired');
+ await assert.rejects(gate.authorizeFile(f.claims(restored),{
+  operationId:transient.operationId,contentId:file.contentId,revisionId:file.revisionId,
+  manifestHash:transient.manifestHash,
+ }),{code:'PACKAGE_NOT_ACTIVE'});
 });
 
 test('HTTP exact download admission uses current verified SQL snapshot and status gate',async t=>{

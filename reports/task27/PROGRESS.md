@@ -97,3 +97,5 @@ Live read-only: прежний Hobby target и env list совпали, P22_DRIV
 Новые независимые контрольные проверки: opt-in SQL допуск передачи 005 с owner/installation/role generation, exact DAG зависимостей курса, dedup, idempotency и cancel. Общий Flutter клиент HEAD/snapshot P22 для MASTER и CLIENT с существующей очередью и отдельно ограниченным SQLite namespace. Отдельные административные SQL readback и блокировка установки. Контролируемая зашифрованная копия только метаданных каталога и exact restore в отдельной PGlite. Действующие рейтинги и полный backup-контракт №22 не переписывались.
 
 Не считать выполненным: публикация реального курса с серверным медиа и установкой на CLIENT, прямые передачи под настоящим OAuth, пользовательский интерфейс ролевого управления P22, live rating evidence/backup/restore, Android lifecycle, E1 и подписанная пара. Ранее согласованное физическое обновление остаётся в №28.
+
+Последний полный Flutter 587 PASS / 2 SKIP. ONREZA Node 100 PASS / 1 SKIP и 4 адресных PASS после последнего файлового guard. Официальный CLI проверен отдельно, 3 PASS. Перечень проверок, SHA и оставшиеся ограничения — в P22_INTEGRATION_CONTINUATION.md.
