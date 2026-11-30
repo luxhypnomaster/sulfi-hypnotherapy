@@ -123,13 +123,18 @@ class DriveDirectTransfer {
         uri?.host != 'www.googleapis.com' ||
         uri?.path != '/upload/drive/v3/files' ||
         query == null ||
-        query.keys.any((key) => !['uploadType', 'upload_id'].contains(key)) ||
+        query.keys.any(
+          (key) =>
+              !['uploadType', 'upload_id', 'upload_protocol'].contains(key),
+        ) ||
         query['upload_id']?.length != 1 ||
         !RegExp(r'^[A-Za-z0-9_-]{1,512}$')
             .hasMatch(query['upload_id']!.single) ||
-        (query.containsKey('uploadType') &&
-            (query['uploadType']!.length != 1 ||
-                query['uploadType']!.single != 'resumable'))) {
+        ['uploadType', 'upload_protocol'].any(
+          (name) =>
+              query.containsKey(name) &&
+              (query[name]!.length != 1 || query[name]!.single != 'resumable'),
+        )) {
       throw _unavailable;
     }
     final data = bytes ?? const <int>[];

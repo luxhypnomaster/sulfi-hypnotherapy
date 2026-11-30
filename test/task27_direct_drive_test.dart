@@ -223,7 +223,7 @@ void main() {
                   'sha256': _hash,
                   'expiresAtMs': _expiry,
                   'url':
-                      'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=${'s' * 240}',
+                      'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_protocol=resumable&upload_id=${'s' * 240}',
                 },
               });
             case 'media.commitUpload':
