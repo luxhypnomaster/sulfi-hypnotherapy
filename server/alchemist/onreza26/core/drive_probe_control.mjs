@@ -14,7 +14,7 @@ const fields={
  'synthetic-cleanup':['checked','state'],
  'probe-failure-before-cleanup':['code'],
  'synthetic-cleanup-error':['syntheticFileId','code'],
- 'session-shape':['code'],
+ 'session-shape':['code','queryKeys'],
  blocked:['code'],
 };
 function report(stdout) {
@@ -27,6 +27,8 @@ function report(stdout) {
    const value=entry[key];
    if (typeof value==='boolean' || Number.isSafeInteger(value) ||
        key==='sha256' && /^[a-f0-9]{64}$/.test(value ?? '') ||
+       key==='queryKeys' && Array.isArray(value) && value.length<=10 &&
+       value.every(name=>typeof name==='string' && /^[A-Za-z][A-Za-z_-]{0,29}$/.test(name)) ||
        key==='state' && (value==='deleted' || value==='absent') ||
        key==='code' && /^[A-Z][A-Z_]{2,64}$/.test(value ?? '') ||
        key==='syntheticFileId' && /^[A-Za-z0-9_-]{1,180}$/.test(value ?? '')) safe[key]=value;

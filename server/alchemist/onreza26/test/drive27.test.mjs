@@ -83,6 +83,10 @@ test('untrusted locations, changed ACL, foreign parent and mismatched checksum c
  const {adapter,descriptor,folder,file,control} = fixture();
  await assert.rejects(adapter.upload({fileId:file.id,privateSessionUrl:'https://invalid.example/upload'},descriptor),
   {code:'DRIVE_SESSION_SCOPE'});
+ for (const parameter of ['upload_protocol=media','upload_protocol=resumable&upload_protocol=resumable','unrelated=resumable']) {
+  const privateSessionUrl='https://www.googleapis.com/upload/drive/v3/files?upload_id=fixture&'+parameter;
+  await assert.rejects(adapter.upload({fileId:file.id,privateSessionUrl},descriptor),{code:'DRIVE_SESSION_SCOPE'});
+ }
  assert.equal(control.requests,0);
  folder.shared=true;
  await assert.rejects(adapter.allocateId(),{code:'DRIVE_PRIVATE_SCOPE'});
