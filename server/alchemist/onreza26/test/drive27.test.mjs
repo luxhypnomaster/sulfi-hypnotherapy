@@ -36,7 +36,7 @@ function fixture() {
    assert.equal(url.pathname,'/upload/drive/v3/files');
    if (opts.method==='POST') {
     assert.deepEqual(JSON.parse(opts.body).parents,[folder.id]);
-    return new Response(null,{headers:{Location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture-upload'}});
+    return new Response(null,{headers:{Location:'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id='+('s'.repeat(240))}});
    }
    assert.equal(opts.method,'PUT');
    if (control.exists && control.loseCommit) return new Response(null,{status:410});

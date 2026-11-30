@@ -125,7 +125,7 @@ class DriveDirectTransfer {
         query == null ||
         query.keys.any((key) => !['uploadType', 'upload_id'].contains(key)) ||
         query['upload_id']?.length != 1 ||
-        !RegExp(r'^[A-Za-z0-9_-]{1,180}$')
+        !RegExp(r'^[A-Za-z0-9_-]{1,512}$')
             .hasMatch(query['upload_id']!.single) ||
         (query.containsKey('uploadType') &&
             (query['uploadType']!.length != 1 ||
