@@ -67,6 +67,7 @@ test('bounded browser OAuth uses PKCE, exact owner and selected folder without r
  const selected=await b.send('/callback?state='+state+'&code=fixture-code',{headers:{cookie}});
  assert.equal(selected.status,200);
  assert.equal(selected.headers.get('cache-control'),'no-store');
+ assert.equal(selected.headers.get('referrer-policy'),'origin');
  const html=await selected.text();
  assert.match(html,/history.replaceState/);
  assert.match(html,/fixture-picker-token/);

@@ -18,7 +18,8 @@ class ProvisionTest(unittest.TestCase):
         def invoke(argv, *, input, **_kwargs):
             calls.append(argv)
             if argv[2] == "list":
-                rows = [{"key": k, "value": v} for k, v in settings.items()]
+                rows = [{"key": k, **v} if isinstance(v, dict) else {"key": k, "value": v}
+                        for k, v in settings.items()]
                 return SimpleNamespace(returncode=0, stdout=json.dumps({"envVars": rows}))
             self.assertNotIn(input, argv)
             self.assertIn("--stdin", argv)
@@ -45,6 +46,19 @@ class ProvisionTest(unittest.TestCase):
             with self.assertRaises(app.Stop):
                 app.apply(self.args(True), {"P22_DRIVE_CLIENT_SECRET": ("fixture-secret", True)}, run)
             self.assertEqual(len(calls), 1)
+
+    def test_owner_entered_secrets_are_reused_without_materializing(self):
+        run, calls = self.provider({
+            "P22_DRIVE_CLIENT_ID": "fixture-client",
+            "P22_DRIVE_CLIENT_SECRET": {"category": "SECRET"},
+            "P22_DRIVE_PICKER_KEY": {"isSecret": True},
+        })
+        args = self.args(True)
+        args.owner_stored_credentials = True
+        config = {"P22_DRIVE_CLIENT_ID": ("fixture-client", False),
+                  "P22_DRIVE_VAULT_KEY": ("new-key", True)}
+        self.assertEqual(app.apply(args, config, run)["keys"], ["P22_DRIVE_VAULT_KEY"])
+        self.assertNotIn("P22_DRIVE_CLIENT_SECRET", json.dumps(calls))
 
     def test_target_identity_refuses_swap_before_writes(self):
         passport = {"projectId": "p", "serviceId": "s", "platformEnvironmentId": "e",
