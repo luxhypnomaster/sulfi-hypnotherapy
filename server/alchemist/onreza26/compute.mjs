@@ -6,15 +6,17 @@ import {driveOAuthBootstrap,driveSetupPath} from './core/drive_oauth_bootstrap.m
 import {googleDriveOwner} from './adapters/drive_oauth_owner.mjs';
 import {StagingAdmin} from './adapters/staging_admin.mjs';
 import {PackageAdmission} from './adapters/package_admission.mjs';
+import {credentialIntake,intakePath} from './core/credential_intake.mjs';
 import {driveOAuthVault} from './adapters/drive_oauth_vault.mjs';
 
 const adminRoutes = new Set(['/_staging/admin/overview','/_staging/admin/installation']);
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const stagingOrigin = 'https://protocol22-staging-protokol22.onreza.app';
-export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,packageGate=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,intake=null,packageGate=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
  return async function(req,res) {
   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
   try {
+   if (intake && req.url?.startsWith(intakePath) && await intake(req,res)) return;
    if (driveSetup && req.url?.startsWith(driveSetupPath) && await driveSetup(req,res)) return;
    if(req.url==='/healthz'){if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});return reply(200,{status:'ok',environment:'staging'});}
    if(!['/_staging/session/restore','/_staging/session/google','/_staging/catalog/publish',
@@ -147,8 +149,12 @@ export async function start(env=process.env) {
    google:googleDriveOwner({clientId,clientSecret,folderId,technicalId,ownerEmail,
     redirectUri:stagingOrigin+driveSetupPath+'/callback'}),vault});
  }
+ let intake=null;
+ if (env.P22_CREDENTIAL_INTAKE && !enabled && !configureDrive && env.P22_ENVIRONMENT==='staging') {
+  try { intake=credentialIntake(JSON.parse(env.P22_CREDENTIAL_INTAKE),stagingOrigin); } catch {}
+ }
  const server=createServer(handler({
-  repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,enabled,
+  repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,intake,enabled,
   admin:enabled && env.P22_STAGING_ADMIN==='enabled' ? new StagingAdmin(repository) : null,
   packageGate:enabled && env.P22_PACKAGE_ADMISSION==='enabled' ? new PackageAdmission(repository) : null,
   syntheticUntil:synthetic ? Number(env.P22_MIGRATION_UNTIL) : null,
