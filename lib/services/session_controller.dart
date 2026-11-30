@@ -19,6 +19,7 @@ import 'alchemist_errors.dart';
 import 'metadata_runtime.dart';
 import 'metadata_gateway.dart';
 import 'project22_runtime.dart';
+import 'p22_staging_client.dart';
 import 'feedback22_store.dart';
 
 import 'dart:convert';
@@ -163,6 +164,29 @@ class SessionController extends ChangeNotifier {
           transport: snapshotTransport!,
           owner: () => transferOwner,
         );
+  CatalogSnapshotSync? _p22Catalog;
+  CatalogSnapshotSync? get p22Catalog {
+    final api = diary?.api;
+    if (!P22StagingClient.enabled || capsules == null || api == null) {
+      return null;
+    }
+    String? owner() => transferOwner;
+    int epoch() => api.identityGeneration;
+    return _p22Catalog ??= CatalogSnapshotSync(
+      db: capsules!.database,
+      owner: owner,
+      epoch: epoch,
+      cacheDomain: 'catalog-p22-staging',
+      jobKind: 'catalogP22Staging',
+      transport: P22StagingClient(
+        db: capsules!.database,
+        owner: owner,
+        epoch: epoch,
+        googleCredential: api.verifiedIdentityToken,
+      ),
+    );
+  }
+
   bool get nativeTransfers =>
       !backgroundWorker && NativeTransferBridge.available;
   AccessPolicy get policy => library.policy;
@@ -397,6 +421,13 @@ class SessionController extends ChangeNotifier {
       if (runtime == null) throw const FormatException('PROJECT22_UNAVAILABLE');
       stage('catalog_checking');
       await runtime.execute(value, stop);
+      return;
+    }
+    if (value['download']?['kind'] == 'catalogP22Staging') {
+      final sync = p22Catalog;
+      if (sync == null) throw const FormatException('P22_CATALOG_UNAVAILABLE');
+      stage('catalog_checking');
+      await sync.execute(value, stop);
       return;
     }
     if (value['download']?['kind'] == 'catalogSnapshot20') {
@@ -1371,6 +1402,7 @@ class SessionController extends ChangeNotifier {
     library.policy.removeListener(_notify);
     _cloudQueue?.dispose();
     _snapshotSync?.dispose();
+    _p22Catalog?.dispose();
     if (_project22 != null) diary?.removeListener(_project22!.identityChanged);
     _project22?.removeListener(_notify);
     _project22?.dispose();

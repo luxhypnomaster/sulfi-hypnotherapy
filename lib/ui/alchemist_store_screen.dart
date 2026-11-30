@@ -1,4 +1,7 @@
 import 'course22_screen.dart';
+import '../services/p22_staging_client.dart';
+import '../services/alchemist_errors.dart';
+import '../services/catalog_snapshot_sync.dart';
 import 'alchemist_sync_screen.dart';
 
 import 'dart:io';
@@ -40,6 +43,22 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
         cards = filterCached(cached);
         cursor = null;
       });
+    }
+  }
+
+  Future<void> checkP22Catalogue(CatalogSnapshotSync staging) async {
+    try {
+      final owner = widget.controller.transferOwner;
+      if (owner == null || owner == 'public') {
+        throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
+      }
+      await staging.request(
+        P22StagingClient.scope,
+        widget.controller.cloudQueue,
+      );
+    } catch (failure) {
+      if (!mounted) return;
+      setState(() => error = AlchemistFailure.from(failure).message);
     }
   }
 
@@ -283,6 +302,14 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
             key: const Key('metadata-capability-status'),
             style: const TextStyle(fontSize: 11),
           ),
+          if (widget.controller.p22Catalog case final staging?)
+            TextButton.icon(
+              icon: const Icon(Icons.cloud_outlined),
+              label: const Text('Проверить каталог P22'),
+              onPressed: busyId != null
+                  ? null
+                  : () => checkP22Catalogue(staging),
+            ),
           Wrap(
             spacing: 8,
             children: [

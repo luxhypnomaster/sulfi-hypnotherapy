@@ -42,7 +42,7 @@ def credential_settings(path, owner_stored=False):
     web = {"client_id": item["client_id"]} if owner_stored else item["google_client"]["web"]
     client_id = web["client_id"]
     match = re.fullmatch(r"([0-9]+)-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", client_id)
-    check(match and match[1] != "325102995568", "SEPARATE_GOOGLE_PROJECT_REQUIRED")
+    check(match and match[1] == "48133443133", "SEPARATE_GOOGLE_PROJECT_REQUIRED")
     if not owner_stored:
         check(web.get("redirect_uris") == [REDIRECT], "REDIRECT_MISMATCH")
         check(web.get("javascript_origins", []) in ([], [ORIGIN]), "ORIGIN_MISMATCH")

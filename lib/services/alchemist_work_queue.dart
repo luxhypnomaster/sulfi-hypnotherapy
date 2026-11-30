@@ -691,6 +691,7 @@ class AlchemistWorkQueue extends ChangeNotifier {
                       r['download'] is Map &&
                       const [
                         'catalogSnapshot20',
+                        'catalogP22Staging',
                         'projectMetadata22',
                       ].contains(r['download']['kind']),
                 )
@@ -832,6 +833,7 @@ class AlchemistWorkQueue extends ChangeNotifier {
                 ? 'feedback_confirmed'
                 : const [
                     'catalogSnapshot20',
+                    'catalogP22Staging',
                     'projectMetadata22',
                   ].contains(value['download']?['kind'])
                 ? 'catalog_checked'

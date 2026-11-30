@@ -21,25 +21,32 @@ class CatalogSnapshotSync extends ChangeNotifier {
     required this.db,
     required this.transport,
     required this.owner,
+    this.epoch,
+    this.cacheDomain = 'catalog20',
+    this.jobKind = 'catalogSnapshot20',
     this.deadline = const Duration(seconds: 30),
   });
   final Database db;
   final CatalogSnapshotTransport transport;
   final String? Function() owner;
+  final int Function()? epoch;
+  final String cacheDomain, jobKind;
   final Duration deadline;
   String _key(String account, String scope) =>
-      'catalog20:${contentDigest([account, scope])}';
+      '$cacheDomain:${contentDigest([account, scope])}';
 
   /// Local-only, immediate lastGood read, with checksum revalidation on restart.
   Future<Map<String, dynamic>?> lastGood(String scope) async {
-    final account = owner();
+    final account = owner(), generation = epoch?.call();
     if (account == null) return null;
     final rows = await db.query(
       'app_settings',
       where: 'name=?',
       whereArgs: ['${_key(account, scope)}:current'],
     );
-    if (account != owner() || rows.isEmpty) return null;
+    if (account != owner() || generation != epoch?.call() || rows.isEmpty) {
+      return null;
+    }
     final value = Map<String, dynamic>.from(
       jsonDecode(rows.single['value'] as String),
     );
@@ -48,10 +55,10 @@ class CatalogSnapshotSync extends ChangeNotifier {
   }
 
   Future<String> request(String scope, AlchemistWorkQueue queue) async {
-    final account = owner();
+    final account = owner(), generation = epoch?.call();
     if (account == null) throw const FormatException('WAITING_AUTH');
     final name =
-        'alchemist_download:$account:catalog20:${contentDigest(scope)}';
+        'alchemist_download:$account:$cacheDomain:${contentDigest(scope)}';
     await db.transaction((tx) async {
       final rows = await tx.query(
         'app_settings',
@@ -70,13 +77,12 @@ class CatalogSnapshotSync extends ChangeNotifier {
           return;
         }
       }
+      if (account != owner() || generation != epoch?.call()) {
+        throw const FormatException('ACCOUNT_CHANGED');
+      }
       final row = <String, dynamic>{
         'ownerBinding': account,
-        'download': {
-          'kind': 'catalogSnapshot20',
-          'scope': scope,
-          'intentId': newId(),
-        },
+        'download': {'kind': jobKind, 'scope': scope, 'intentId': newId()},
       };
       row['_work'] = initialQueuedWork(row, account);
       await tx.insert('app_settings', {
@@ -91,16 +97,23 @@ class CatalogSnapshotSync extends ChangeNotifier {
       whereArgs: [name],
     );
     final work = jsonDecode(rows.single['value'] as String)['_work'];
-    if (work['phase'] == 'queued') await queue.enqueue(name);
+    if (account == owner() &&
+        generation == epoch?.call() &&
+        work['phase'] == 'queued') {
+      await queue.enqueue(name);
+    }
     return name;
   }
 
   Future<void> execute(Map<String, dynamic> row, bool Function() stop) async {
-    final account = owner(), scope = row['download']['scope'] as String;
+    final account = owner(),
+        generation = epoch?.call(),
+        scope = row['download']['scope'] as String;
     bool invalid() =>
         stop() ||
         account == null ||
         account != owner() ||
+        generation != epoch?.call() ||
         row['ownerBinding'] != account;
     if (invalid()) throw const FormatException('ACCOUNT_CHANGED');
     final key = _key(account!, scope);

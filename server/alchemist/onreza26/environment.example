@@ -29,3 +29,9 @@ P22_DRIVE_PROBE_FOLDER_ID=
 P22_DRIVE_PROBE_TECHNICAL_ID=
 P22_DRIVE_PICKER_APP_ID=
 P22_DRIVE_PICKER_KEY=
+
+# Package control plane independent of Drive OAuth and device rollout.
+P22_PACKAGE_ADMISSION=disabled
+P22_PACKAGE_MIGRATION=disabled
+
+P22_STAGING_ADMIN=disabled
