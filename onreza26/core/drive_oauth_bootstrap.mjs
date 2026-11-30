@@ -61,10 +61,10 @@ export function driveOAuthBootstrap({
   if (path.origin !== origin ||
       ![driveSetupPath,driveSetupPath+'/start',driveSetupPath+'/callback',driveSetupPath+'/finish'].includes(path.pathname)) return false;
   const nonce = random();
-  const status = (code,title,content='',cookie,picker=false) => {
+  const status = (code,title,content='',cookie,referrerPolicy='no-referrer') => {
    const headers = {
     'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store',
-    'Referrer-Policy':picker?'origin':'no-referrer','X-Content-Type-Options':'nosniff',
+    'Referrer-Policy':referrerPolicy,'X-Content-Type-Options':'nosniff',
     'Content-Security-Policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; "+
      "script-src 'nonce-"+nonce+"' https://apis.google.com https://www.gstatic.com; "+
      "style-src 'unsafe-inline'; frame-src https://docs.google.com https://drive.google.com; connect-src 'self' https://www.googleapis.com https://apis.google.com",
@@ -83,8 +83,11 @@ export function driveOAuthBootstrap({
    }
    if (attempt && clock()>=attempt.expires) attempt = undefined;
    if (req.method==='GET' && path.pathname===driveSetupPath && !path.search) {
+    // Chromium sends Origin: null for a form navigation under no-referrer.
+    // Retain the origin for this same-origin POST only.
     return status(200,'Подключение Google Drive',
-     '<form action="'+driveSetupPath+'/start" method="post"><button>Продолжить в Google</button></form>') ?? true;
+     '<form action="'+driveSetupPath+'/start" method="post"><button>Продолжить в Google</button></form>',
+     undefined,'same-origin') ?? true;
    }
    if (req.method==='POST' && req.headers.origin!==origin) fail('DRIVE_SETUP_ORIGIN',403);
    if (req.method==='POST' && path.pathname===driveSetupPath+'/start' && !path.search) {
@@ -137,7 +140,7 @@ export function driveOAuthBootstrap({
      'const i=document.createElement("input");i.name="folderId";i.value=id;i.type="hidden";f.append(i);document.body.append(f);f.submit();'+
      '}).build().setVisible(true);};</script>'+
      '<script nonce="'+nonce+'" src="https://apis.google.com/js/api.js?onload=enablePicker" async></script>';
-    return status(200,'Выберите папку',page,cookie(active.id,600),true) ?? true;
+    return status(200,'Выберите папку',page,cookie(active.id,600),'origin') ?? true;
    }
    if (!attempt || !same(browserId(),attempt.id)) fail('DRIVE_SETUP_SESSION_REQUIRED',403);
    if (req.method==='POST' && path.pathname===driveSetupPath+'/finish' && !path.search) {
