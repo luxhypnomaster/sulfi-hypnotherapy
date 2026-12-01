@@ -1,0 +1,80 @@
+{
+  "kind": "CONTROLLED_REAL_EXPORTER_WITH_SYNTHETIC_MEDIA",
+  "archives": {
+    "a": {
+      "zipSha256": "43407663c176a584c0f742d5a537bf978c8d24c31a4aaec2c6355f33ac661b73",
+      "zipBytes": 3869,
+      "manifestId": "4f8b9f7132c8e2124a2e285bb694db81aea3b61b22accfdbec52eb22e3eddc35",
+      "roots": [
+        {
+          "type": "template",
+          "logicalId": "894046c073d0e3689064c1d7c51de90c",
+          "revision": "205330cfba50304a091d45eef7cc137346c1ecf62ab8b339e957ac3594bc388d",
+          "digest": "205330cfba50304a091d45eef7cc137346c1ecf62ab8b339e957ac3594bc388d"
+        }
+      ],
+      "referenceRevisions": 2,
+      "forgedDigestDenied": true,
+      "unknownProgramDenied": true,
+      "entries": {
+        "c726d333dd159a31423f3480dbb1c5c4a9dfcd30efe1f7e12ade390dc92e8908": {
+          "rawBytes": 1644,
+          "compressedBytes": 1649
+        }
+      }
+    },
+    "b": {
+      "zipSha256": "eaf3fad3ee6ce0f9b75a0f365c18d4f5e840e4c4584ad6fb03779aac64765d41",
+      "zipBytes": 8833,
+      "manifestId": "812263fca7bfa818bce9c935f8374d9c50346918af39abcf9127b99ec94d51cd",
+      "roots": [
+        {
+          "type": "template",
+          "logicalId": "7c82e477f1f87d27875a9019f167a905",
+          "revision": "be7ea3b2dd8a2e0cf70006aad1a6e6bf5d39fc09b279e0a11720aaf24c81836e",
+          "digest": "be7ea3b2dd8a2e0cf70006aad1a6e6bf5d39fc09b279e0a11720aaf24c81836e"
+        }
+      ],
+      "referenceRevisions": 4,
+      "forgedDigestDenied": true,
+      "unknownProgramDenied": true,
+      "entries": {
+        "c726d333dd159a31423f3480dbb1c5c4a9dfcd30efe1f7e12ade390dc92e8908": {
+          "rawBytes": 1644,
+          "compressedBytes": 1649
+        },
+        "933912207f0318df35de7f60a7b503a27e3557fec60a5949af044d2318510d98": {
+          "rawBytes": 1644,
+          "compressedBytes": 1649
+        }
+      }
+    }
+  },
+  "shared": {
+    "sha256": "c726d333dd159a31423f3480dbb1c5c4a9dfcd30efe1f7e12ade390dc92e8908",
+    "rawBytes": 1644,
+    "copiesInIndependentZips": 2,
+    "compressedBytes": [
+      1649,
+      1649
+    ]
+  },
+  "server": {
+    "status": "CONFIRMED_PREPUBLICATION_GAP",
+    "zipSha256": "43407663c176a584c0f742d5a537bf978c8d24c31a4aaec2c6355f33ac661b73",
+    "transportReceiptVerified": true,
+    "actualRoot": {
+      "type": "template",
+      "logicalId": "894046c073d0e3689064c1d7c51de90c",
+      "revision": "205330cfba50304a091d45eef7cc137346c1ecf62ab8b339e957ac3594bc388d",
+      "digest": "205330cfba50304a091d45eef7cc137346c1ecf62ab8b339e957ac3594bc388d"
+    },
+    "advertisedRoot": {
+      "type": "template",
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "revision": "0000000000000000000000000000000000000000000000000000000000000000",
+      "logicalId": "894046c073d0e3689064c1d7c51de90c"
+    },
+    "storedCatalogRevision": 1
+  }
+}
