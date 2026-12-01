@@ -82,8 +82,11 @@ void main() {
       await io15(t);
     }
     Future<void> back() async {
-      await t.pageBack();
+      final backButton = find.byType(BackButton).hitTestable();
+      expect(backButton, findsOneWidget);
+      await t.tap(backButton);
       await io15(t);
+      expect(find.text('Управление'), findsOneWidget);
     }
     try {
       await show15(t, f, Admin22Screen(controller: f.c),
@@ -171,8 +174,11 @@ void main() {
       expect(find.text('Адресный поиск не подключён. Полный реестр не запрашивается.'), findsOneWidget);
       await t.tap(find.text('Роли и права').hitTestable());
       await io15(t);
-      await t.pageBack();
+      final backButton = find.byType(BackButton).hitTestable();
+      expect(backButton, findsOneWidget);
+      await t.tap(backButton);
       await io15(t);
+      expect(find.text('Управление'), findsOneWidget);
       await open('backups');
       await t.tap(find.text('Настройки и восстановление').hitTestable());
       await io15(t);
