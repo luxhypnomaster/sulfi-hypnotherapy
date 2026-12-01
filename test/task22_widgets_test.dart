@@ -271,7 +271,19 @@ void main() {
           () => s.call('project.catalogList', {}),
         ))!;
         expect((list['records'] as List).single['revisionId'], 'version-1');
-        expect((list['records'] as List).single['authorDisplayName'], 'Тестовый автор');
+        // catalogList is a restricted registry projection; card metadata
+        // is exposed by the committed immutable catalog snapshot.
+        final head = (await t.runAsync(() => s.call('catalog.head', {
+          'scope': 'master:public',
+        })))!;
+        final snapshot = (await t.runAsync(() => s.call('catalog.snapshot', {
+          'scope': 'master:public', 'snapshotId': head['snapshotId'],
+        })))!;
+        final item = (snapshot['items'] as List).singleWhere(
+          (item) => item['contentId'] == 'module-one',
+        );
+        expect(item['revisionId'], 'version-1');
+        expect(item['card']['authorDisplayName'], 'Тестовый автор');
         expect(t.takeException(), null);
       } finally {
         await t.pumpWidget(const SizedBox());
