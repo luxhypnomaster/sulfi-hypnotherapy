@@ -75,9 +75,9 @@ class P22AdminSignals extends ChangeNotifier {
       if (used == null || used < BigInt.zero) return null;
       final prefix = _fresh(_date(quota['at'])) ? '' : 'Устарело · ';
       if (limit == null || limit <= BigInt.zero) {
-        return '${prefix}занято $used байт, лимит неизвестен';
+        return '$prefix' 'занято $used байт, лимит неизвестен';
       }
-      return '${prefix}${(used * BigInt.from(100)) ~/ limit}% · $used / $limit байт';
+      return '$prefix${(used * BigInt.from(100)) ~/ limit}% · $used / $limit байт';
     }
     if (section == 'backups') {
       final prefix = _fresh(_date(_values['backupAt'])) ? '' : 'Устарело · ';
