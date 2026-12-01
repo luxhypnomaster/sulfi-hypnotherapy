@@ -48,7 +48,7 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
   String saved = 'Изменения ещё не сохранены';
   int? pages;
   bool allowPop = false, busy = false;
-  bool previewingBanner = false;
+  bool previewingBanner = false, selectingContent = false;
   @override
   void initState() {
     super.initState();
@@ -604,7 +604,7 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
     final api = widget.diary.api;
     final owner = api?.readerScope;
     final generation = api?.identityGeneration;
-    setState(() { busy = true; error = null; });
+    setState(() { busy = true; selectingContent = true; error = null; });
     try {
       String? label;
       final link = await pickDiaryContent(context, onLabel: (_, value) => label = value);
@@ -636,7 +636,7 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
       if (mounted) setState(() => error = e is DiaryApiException ? e.message :
         'Не удалось прикрепить материал. Проверьте доступность точной редакции и повторите выбор.');
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) setState(() { busy = false; selectingContent = false; });
     }
   }
 
@@ -817,7 +817,7 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
             ],
             child: Column(
               children: [
-                if (busy) const LinearProgressIndicator(minHeight: 2),
+                if (busy && !selectingContent) const LinearProgressIndicator(minHeight: 2),
                 Text(
                   entry.number == null
                       ? 'Черновик · без номера'
