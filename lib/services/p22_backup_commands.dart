@@ -133,7 +133,9 @@ P22BackupReceipt parseP22BackupReceipt(
         if (raw['reused'] != true) {
           if (raw['bytes'] is! int || (raw['bytes'] as int) <= 0 ||
               raw['manifestHash'] is! String ||
-              !RegExp(r'^[a-f0-9]{64}$').hasMatch(raw['manifestHash'] as String)) invalid();
+              !RegExp(r'^[a-f0-9]{64}$').hasMatch(raw['manifestHash'] as String)) {
+            invalid();
+          }
           manifest = raw['manifestHash'] as String;
         }
       case P22BackupAction.pin:
@@ -144,13 +146,17 @@ P22BackupReceipt parseP22BackupReceipt(
       case P22BackupAction.restoreTest:
       case P22BackupAction.maintenance:
         if (raw['backupId'] != id || raw['manifestHash'] is! String ||
-            !RegExp(r'^[a-f0-9]{64}$').hasMatch(raw['manifestHash'] as String)) invalid();
+            !RegExp(r'^[a-f0-9]{64}$').hasMatch(raw['manifestHash'] as String)) {
+          invalid();
+        }
         manifest = raw['manifestHash'] as String;
         final mode = raw['stage'];
         if (mode is! String ||
             (action == P22BackupAction.maintenance
               ? !const {'verify', 'restore-test'}.contains(mode)
-              : mode != action.path)) invalid();
+              : mode != action.path)) {
+          invalid();
+        }
         stage = mode;
         if (stage == 'restore-test') {
           final proof = raw['restore'];
@@ -161,7 +167,9 @@ P22BackupReceipt parseP22BackupReceipt(
               proof['unblockedInstallations'] != 0 ||
               proof['mediaVerified'] is! int ||
               (proof['mediaVerified'] as int) < 0 ||
-              proof['target'] != 'isolated-postgres') invalid();
+              proof['target'] != 'isolated-postgres') {
+            invalid();
+          }
         }
       case P22BackupAction.retentionPlan:
         invalid();
@@ -180,7 +188,9 @@ P22BackupReceipt parseP22BackupReceipt(
         keep.toSet().length != keep.length ||
         remove.toSet().length != remove.length ||
         keep.toSet().intersection(remove.toSet()).isNotEmpty ||
-        raw['deleteAllowed'] != false) invalid();
+        raw['deleteAllowed'] != false) {
+      invalid();
+    }
     candidates = remove.length;
     protected = keep.length;
   } else {
