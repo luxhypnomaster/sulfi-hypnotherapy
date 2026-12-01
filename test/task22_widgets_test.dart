@@ -245,14 +245,18 @@ void main() {
         await t.ensureVisible(submit);
         await t.pumpAndSettle();
         await t.tap(submit);
-        await t.pumpAndSettle();
+        // A pending confirmation intentionally displays an animated indicator.
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 350));
         expect(find.text('Синтетический материал · version-1'), findsOneWidget);
         await t.tap(find.text('Отмена'));
         await t.pumpAndSettle();
         final before = (await t.runAsync(() => s.call('control.state', {})))!;
         expect(before['counts']['project.catalogBatch'] ?? 0, 0);
         await t.tap(submit);
-        await t.pumpAndSettle();
+        // A pending confirmation intentionally displays an animated indicator.
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 350));
         await t.tap(find.text('Подтвердить правку'));
         await io15(t);
         await t.drag(find.byType(ListView), const Offset(0, 1500));
