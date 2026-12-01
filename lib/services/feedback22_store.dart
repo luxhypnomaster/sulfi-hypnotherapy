@@ -54,10 +54,11 @@ class Feedback22Store {
     final a = owner(), captured = generation;
     final old = await load(key);
     check(a, captured);
-    final captured = await playbackFeedback22(db, run, owner: a);
-    exactTarget ??= captured?['target'];
-    if (occurrences.isEmpty && captured != null) {
-      occurrences = List<Map<String, dynamic>>.from(captured['occurrences']);
+    final evidence = await playbackFeedback22(db, run, owner: a);
+    check(a, captured);
+    exactTarget ??= evidence?['target'];
+    if (occurrences.isEmpty && evidence != null) {
+      occurrences = List<Map<String, dynamic>>.from(evidence['occurrences']);
     }
     final target =
         exactTarget ??
