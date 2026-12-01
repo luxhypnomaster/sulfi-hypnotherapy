@@ -11,20 +11,22 @@ enum Rubedo22 { gray, red, fuchsia, green }
 /// Course is ordered references, not copies of templates/media. All installation
 /// is delegated to the existing selective importer/queue by caller.
 class Course22Store {
-  Course22Store(this.db, {required this.owner, this.personal = false});
+  Course22Store(this.db, {required this.owner, this.personal = false, this.epoch});
   final Database db;
   final String? Function() owner;
   final bool personal;
+  final int Function()? epoch;
+  int get generation => epoch?.call() ?? 0;
   String _key(String id, String? account) =>
       '${personal ? 'course22_personal_run' : 'course22'}:${digest22([account, id])}';
   Future<Map<String, dynamic>?> load(String id) async {
-    final a = owner(),
+    final a = owner(), captured = generation,
         r = await db.query(
           'app_settings',
           where: 'name=?',
           whereArgs: [_key(id, a)],
         );
-    if (a != owner() || r.isEmpty) return null;
+    if ((a != owner() || captured != generation) || r.isEmpty) return null;
     return Map<String, dynamic>.from(jsonDecode(r.single['value'] as String));
   }
 
@@ -36,13 +38,13 @@ class Course22Store {
     String id,
     String revision,
   ) async {
-    final a = owner();
+    final a = owner(), captured = generation;
     final rows = await db.query(
       'app_settings',
       where: 'name=?',
       whereArgs: [_historyKey(id, a, revision)],
     );
-    if (a != owner() || rows.isEmpty) return null;
+    if ((a != owner() || captured != generation) || rows.isEmpty) return null;
     return Map<String, dynamic>.from(jsonDecode(rows.single['value'] as String));
   }
 
@@ -68,17 +70,17 @@ class Course22Store {
         )) {
       throw const FormatException('COURSE_SCHEMA');
     }
-    final a = owner();
+    final a = owner(), captured = generation;
     final key = _key(definition['contentId'], a);
     final hash = digest22(definition);
     await db.transaction((tx) async {
-      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+      if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
       final existing = await tx.query(
         'app_settings',
         where: 'name=?',
         whereArgs: [key],
       );
-      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+      if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
       if (existing.isNotEmpty) {
         final old = Map<String, dynamic>.from(
           jsonDecode(existing.single['value'] as String),
@@ -108,7 +110,7 @@ class Course22Store {
           where: 'name=?',
           whereArgs: [_historyKey(definition['contentId'], a, newRevision)],
         );
-        if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+        if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
         if (historical.isNotEmpty) {
           throw const FormatException('IMMUTABLE_COURSE_CONFLICT');
         }
@@ -119,7 +121,7 @@ class Course22Store {
           'name': _historyKey(definition['contentId'], a, oldRevision),
           'value': jsonEncode(old),
         });
-        if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+        if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
         await tx.insert('app_settings', {
           'name': key,
           'value': jsonEncode({
@@ -128,7 +130,7 @@ class Course22Store {
             'hash': hash,
           }),
         }, conflictAlgorithm: ConflictAlgorithm.replace);
-        if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+        if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
         return;
       }
       await tx.insert('app_settings', {
@@ -140,6 +142,7 @@ class Course22Store {
           'completed': <String>[],
         }),
       });
+      if (a != owner() || captured != generation) throw const FormatException('ACCOUNT_CHANGED');
     });
   }
 
@@ -151,9 +154,9 @@ class Course22Store {
     List<SessionRun> history,
   ) async {
     if (!personal) throw const FormatException('PERSONAL_COURSE_SOURCE');
-    final a = owner();
+    final a = owner(), captured = generation;
     void check() {
-      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+      if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
     }
     final previous = await load(id);
     check();
@@ -267,24 +270,28 @@ class Course22Store {
     });
   }
 
-  Future<void> markDeleted(String programId) => db
-      .insert('app_settings', {
-        'name': 'official22_deleted:${digest22([owner(), programId])}',
+  Future<void> markDeleted(String programId) async {
+    final a = owner(), captured = generation;
+    await db.transaction((tx) async {
+      if (a != owner() || captured != generation) throw const FormatException('ACCOUNT_CHANGED');
+      await tx.insert('app_settings', {
+        'name': 'official22_deleted:${digest22([a, programId])}',
         'value': jsonEncode({'programId': programId, 'deleted': true}),
-      }, conflictAlgorithm: ConflictAlgorithm.replace)
-      .then((_) {});
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (a != owner() || captured != generation) throw const FormatException('ACCOUNT_CHANGED');
+    });
+  }
+
   Future<bool> mayAutoInstall(
     String programId, {
     required bool userCreated,
-  }) async =>
-      !userCreated &&
-      (await db.query(
-        'app_settings',
-        where: 'name=?',
-        whereArgs: [
-          'official22_deleted:${digest22([owner(), programId])}',
-        ],
-      )).isEmpty;
+  }) async {
+    if (userCreated) return false;
+    final a = owner(), captured = generation;
+    final rows = await db.query('app_settings', where: 'name=?',
+      whereArgs: ['official22_deleted:${digest22([a, programId])}']);
+    return a == owner() && captured == generation && rows.isEmpty;
+  }
   Rubedo22 state(
     Map<String, dynamic> course,
     Map<String, Map<String, dynamic>> readiness,
@@ -311,14 +318,14 @@ class Course22Store {
         );
   Future<void> complete(String id, String programId, SessionRun run) async {
     if (run.status != RunStatus.completed) return;
-    final a = owner();
+    final a = owner(), captured = generation;
     await db.transaction((tx) async {
       final rows = await tx.query(
         'app_settings',
         where: 'name=?',
         whereArgs: [_key(id, a)],
       );
-      if (rows.isEmpty || a != owner()) {
+      if (rows.isEmpty || (a != owner() || captured != generation)) {
         throw const FormatException('COURSE_SCOPE');
       }
       if (personal) {
@@ -327,7 +334,7 @@ class Course22Store {
           where: 'id=?',
           whereArgs: [run.id],
         );
-        if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+        if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
         if (stored.isEmpty || stored.single['status'] != 'completed') return;
         final durable = SessionRun.fromMap(
           Map<String, dynamic>.from(jsonDecode(stored.single['payload'] as String)),
@@ -366,11 +373,12 @@ class Course22Store {
       }
       c['cursor'] = cursor + 1;
       c['completed'] = [...c['completed'], run.id];
-      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+      if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
       await tx.insert('app_settings', {
         'name': _key(id, a),
         'value': jsonEncode(c),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (a != owner() || captured != generation) throw const FormatException('ACCOUNT_CHANGED');
     });
   }
 
@@ -379,14 +387,14 @@ class Course22Store {
     String programId,
     SessionRun run,
   ) async {
-    final a = owner();
+    final a = owner(), captured = generation;
     await db.transaction((tx) async {
       final rows = await tx.query(
         'app_settings',
         where: 'name=?',
         whereArgs: [_key(id, a)],
       );
-      if (rows.isEmpty || a != owner()) {
+      if (rows.isEmpty || (a != owner() || captured != generation)) {
         throw const FormatException('COURSE_SCOPE');
       }
       final c = Map<String, dynamic>.from(
@@ -415,11 +423,12 @@ class Course22Store {
         throw const FormatException('EXECUTION_BINDING_IMMUTABLE');
       }
       c['bindings'] = {...?c['bindings'], run.id: binding};
-      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+      if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
       await tx.insert('app_settings', {
         'name': _key(id, a),
         'value': jsonEncode(c),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (a != owner() || captured != generation) throw const FormatException('ACCOUNT_CHANGED');
     });
   }
 
