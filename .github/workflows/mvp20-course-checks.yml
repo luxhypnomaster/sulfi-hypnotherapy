@@ -1,7 +1,7 @@
 name: MVP20 course revision checks
 on:
   pull_request:
-    branches: [feat/task27-p22-integration, feat/mvp20-course-revision, feat/mvp20-personal-plan, feat/mvp20-personal-execution, feat/mvp20-course-readiness]
+    branches: [feat/task27-p22-integration, feat/mvp20-course-revision, feat/mvp20-personal-plan, feat/mvp20-personal-execution, feat/mvp20-course-readiness, feat/mvp20-master-p22-publication]
     paths:
       - 'lib/services/course22_store.dart'
       - 'lib/services/alchemist_catalog.dart'
