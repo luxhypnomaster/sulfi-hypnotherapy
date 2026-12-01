@@ -3,18 +3,20 @@ import {pathToFileURL} from 'node:url';
 import {sign,verify,secret,fail} from './core/security.mjs';
 import {migrationOperation} from './core/staging_migration.mjs';
 import {driveOAuthBootstrap,driveSetupPath,driveBootstrapWindowMs} from './core/drive_oauth_bootstrap.mjs';
+import {driveRotationPinPath,driveRotationPinWindow,driveRotationPin} from './core/drive_rotation_pin.mjs';
 import {googleDriveOwner} from './adapters/drive_oauth_owner.mjs';
 import {StagingAdmin} from './adapters/staging_admin.mjs';
 import {PackageAdmission} from './adapters/package_admission.mjs';
-import {driveOAuthVault} from './adapters/drive_oauth_vault.mjs';
+import {driveOAuthVault,vaultDriveCredential} from './adapters/drive_oauth_vault.mjs';
 
 const adminRoutes = new Set(['/_staging/admin/overview','/_staging/admin/installation']);
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
-const stagingOrigin = 'https://protocol22-staging-protokol22.onreza.app';
-export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,packageGate=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
+export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,rotationPin=null,packageGate=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
  return async function(req,res) {
   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
   try {
+   if (rotationPin && req.url===driveRotationPinPath) return await rotationPin(req,reply);
    if (driveSetup && req.url?.startsWith(driveSetupPath) && await driveSetup(req,res)) return;
    if(req.url==='/healthz'){if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});return reply(200,{status:'ok',environment:'staging'});}
    if(!['/_staging/session/restore','/_staging/session/google','/_staging/catalog/publish',
@@ -91,7 +93,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
  };
 }
 export async function start(env=process.env) {
- let repository,identityKey,sessionKey,verifyGoogleIdentity,driveSetup,pool;
+ let repository,identityKey,sessionKey,verifyGoogleIdentity,driveSetup,rotationPin,pool;
  const synthetic=env.P22_STAGING_SYNTHETIC==='enabled';
  const google=env.P22_STAGING_GOOGLE==='enabled';
  if (synthetic && google) fail('IDENTITY_MODE_CONFLICT');
@@ -100,7 +102,8 @@ export async function start(env=process.env) {
  const startupTime=Date.now();
  const configureDrive=env.P22_DRIVE_BOOTSTRAP==='enabled' &&
   Number.isSafeInteger(driveDeadline) && driveDeadline>startupTime && driveDeadline<=startupTime+driveBootstrapWindowMs;
- if (enabled || configureDrive) {
+ const pinWindow=enabled || configureDrive ? null : driveRotationPinWindow(env,startupTime);
+ if (enabled || configureDrive || pinWindow) {
   if (env.P22_ENVIRONMENT!=='staging'||!env.P22_STAGE26_DATABASE_URL) fail('STAGING_CONFIG_REQUIRED');
   const {Pool}=await import('pg');
   pool=new Pool({connectionString:env.P22_STAGE26_DATABASE_URL,max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:1000});
@@ -132,7 +135,16 @@ export async function start(env=process.env) {
     packageAdmission:env.P22_PACKAGE_MIGRATION==='enabled',
   })
   : null;
+ if (pinWindow) {
+  const vault=driveOAuthVault({pool,key:secret(env.P22_DRIVE_VAULT_KEY),
+   clientId:env.P22_DRIVE_CLIENT_ID,folderId:env.P22_DRIVE_PROBE_FOLDER_ID});
+  rotationPin=driveRotationPin(pinWindow,()=>vault.rotationFingerprint());
+ }
  if (configureDrive) {
+  const stagingOrigin=env.P22_DRIVE_ORIGIN ?? defaultDriveOrigin;
+  if (!/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(stagingOrigin)) {
+   fail('DRIVE_SETUP_ORIGIN_REQUIRED');
+  }
   if (synthetic || google) fail('DRIVE_BOOTSTRAP_REQUIRES_ISOLATED_WINDOW');
   const {
    P22_DRIVE_CLIENT_ID:clientId, P22_DRIVE_CLIENT_SECRET:clientSecret,
@@ -145,13 +157,18 @@ export async function start(env=process.env) {
       !/^[A-Za-z0-9_-]{1,180}$/.test(technicalId ?? '') ||
       !/^[^@\s]+@[^@\s]+$/.test(ownerEmail ?? '')) fail('DRIVE_SETUP_CONFIG_REQUIRED');
   const vault=driveOAuthVault({pool,key:secret(env.P22_DRIVE_VAULT_KEY),clientId,folderId});
+  const driveOwner=googleDriveOwner({clientId,clientSecret,folderId,technicalId,ownerEmail,
+   redirectUri:stagingOrigin+driveSetupPath+'/callback'});
   driveSetup=driveOAuthBootstrap({origin:stagingOrigin,until:driveDeadline,
    appId,folderId,pickerKey:env.P22_DRIVE_PICKER_KEY,
-   google:googleDriveOwner({clientId,clientSecret,folderId,technicalId,ownerEmail,
-    redirectUri:stagingOrigin+driveSetupPath+'/callback'}),vault});
+   rotationExpected:env.P22_DRIVE_ROTATE_EXPECTED ?? null,google:driveOwner,vault,
+   verifyRotatedGrant:async()=>{
+    const stored=await vaultDriveCredential(vault,{clientId,clientSecret});
+    await driveOwner.verifyFolder(await stored.accessToken(),stored.ownerPermissionId);
+   }});
  }
  const server=createServer(handler({
-  repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,enabled,
+  repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,rotationPin,enabled,
   admin:enabled && env.P22_STAGING_ADMIN==='enabled' ? new StagingAdmin(repository) : null,
   packageGate:enabled && env.P22_PACKAGE_ADMISSION==='enabled' ? new PackageAdmission(repository) : null,
   syntheticUntil:synthetic ? Number(env.P22_MIGRATION_UNTIL) : null,
