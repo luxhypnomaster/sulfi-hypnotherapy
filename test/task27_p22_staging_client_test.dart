@@ -347,6 +347,7 @@ void main() {
       var requests = 0, allow = true, acked = false;
       final ackRequests = <Map>[];
       final copy = {
+        'backupId': 'backup-${'b' * 64}',
         'createdAt': now.millisecondsSinceEpoch,
         'manifestHash': 'c' * 64,
         'bytes': 4096,
