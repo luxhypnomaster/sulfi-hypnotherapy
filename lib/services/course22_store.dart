@@ -236,6 +236,8 @@ class Course22Store {
         'origin': 'personal',
         'title': draft['title'],
         'description': draft['description'],
+        for (final field in ['annotation', 'categories', 'lifeSpheres', 'goals', 'questions', 'tags', 'localCover'])
+          if (draft.containsKey(field)) field: draft[field],
         'programs': refs,
       };
       final oldDefinition = old == null

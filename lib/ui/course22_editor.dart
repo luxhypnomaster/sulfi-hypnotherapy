@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
+import '../models/diary_entry.dart';
 
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
@@ -9,6 +11,34 @@ import '../services/session_controller.dart';
 import '../services/course22_plan_store.dart';
 import '../services/course22_store.dart';
 import 'course22_screen.dart';
+
+class Course22Cover extends StatelessWidget {
+  const Course22Cover({super.key, required this.controller, this.cover, this.height = 64});
+  final SessionController controller;
+  final Object? cover;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    File? file;
+    try {
+      final raw = cover;
+      if (raw is Map) {
+        file = controller.diary?.mediaStore?.file(
+          DiaryMedia.fromMap(Map<String, dynamic>.from(raw)),
+        );
+      }
+    } catch (_) {}
+    final placeholder = SizedBox(
+      width: height, height: height,
+      child: const Icon(Icons.image_outlined),
+    );
+    return file == null ? placeholder : Image.file(
+      file, width: height, height: height, fit: BoxFit.cover,
+      errorBuilder: (_, _, _) => placeholder,
+    );
+  }
+}
 
 class Course22Drafts extends StatefulWidget {
   const Course22Drafts({
@@ -202,7 +232,10 @@ class _Course22DraftsState extends State<Course22Drafts> {
                         final d = draftFor(id);
                         return ListTile(
                           key: ValueKey('course22-plan-$id'),
-                          leading: Text('${i + 1}'),
+                          leading: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Text('${i + 1}'),
+                            Course22Cover(controller: widget.controller, cover: d?['localCover'], height: 40),
+                          ]),
                           title: Text(d?['title'] ?? 'Курс недоступен'),
                           subtitle: d == null
                               ? null
@@ -239,8 +272,9 @@ class _Course22DraftsState extends State<Course22Drafts> {
                   ),
                   for (final d in drafts)
                     ListTile(
+                      leading: Course22Cover(controller: widget.controller, cover: d['localCover'], height: 48),
                       title: Text(d['title']),
-                      subtitle: Text('${(d['programRefs'] as List).length} программ'),
+                      subtitle: Text([if ((d['annotation'] as String? ?? '').isNotEmpty) d['annotation'], '${(d['programRefs'] as List).length} программ'].join('\n')),
                       onTap: busy ? null : () => open(d['contentId']),
                       trailing: personal
                           ? IconButton(
@@ -287,7 +321,8 @@ class _Course22EditorState extends State<Course22Editor> {
       categories = TextEditingController(),
       lifeSpheres = TextEditingController(),
       goals = TextEditingController(),
-      questions = TextEditingController();
+      questions = TextEditingController(), tags = TextEditingController();
+  Map<String, dynamic>? localCover;
   late final id = widget.contentId ?? newId();
   late final String? owner;
   String? expectedRevision, requestId, confirmedDigest, pendingDigest;
@@ -308,13 +343,15 @@ class _Course22EditorState extends State<Course22Editor> {
     'title': title.text.trim(),
     'description': description.text.trim(),
     'programRefs': refs,
-    if (personal) ...{
-      'origin': 'personal',
+    if (personal) 'origin': 'personal',
+    ...{
       'annotation': annotation.text.trim(),
       'categories': entries(categories),
       'lifeSpheres': entries(lifeSpheres),
       'goals': entries(goals),
       'questions': entries(questions),
+      'tags': entries(tags),
+      if (localCover != null) 'localCover': localCover,
     },
   };
   @override
@@ -342,6 +379,7 @@ class _Course22EditorState extends State<Course22Editor> {
     lifeSpheres.dispose();
     goals.dispose();
     questions.dispose();
+    tags.dispose();
     super.dispose();
   }
 
@@ -362,12 +400,14 @@ class _Course22EditorState extends State<Course22Editor> {
         requestId = d['requestId'];
         pendingDigest = d['pendingDigest'];
         confirmedDigest = d['confirmedDigest'];
-        if (personal) {
+        {
           annotation.text = d['annotation'] as String? ?? '';
           categories.text = (d['categories'] as List? ?? []).join('\n');
           lifeSpheres.text = (d['lifeSpheres'] as List? ?? []).join('\n');
           goals.text = (d['goals'] as List? ?? []).join('\n');
           questions.text = (d['questions'] as List? ?? []).join('\n');
+          tags.text = (d['tags'] as List? ?? []).join('\n');
+          localCover = d['localCover'] is Map ? Map<String, dynamic>.from(d['localCover']) : null;
         }
       }
       if (personal) {
@@ -406,6 +446,22 @@ class _Course22EditorState extends State<Course22Editor> {
               'Список программ не обновлён. Локальный черновик сохранён.',
         );
       }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> chooseCover() async {
+    if (busy || owner != widget.controller.transferOwner) return;
+    setState(() => busy = true);
+    try {
+      final store = widget.controller.diary?.mediaStore;
+      if (store == null) throw const FormatException('COVER_UNAVAILABLE');
+      final block = await store.import(DiaryBlockType.image);
+      if (!mounted || owner != widget.controller.transferOwner || block == null) return;
+      setState(() => localCover = block.media!.toMap());
+    } catch (_) {
+      if (mounted) setState(() => status = 'Не удалось импортировать обложку.');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -453,9 +509,14 @@ class _Course22EditorState extends State<Course22Editor> {
       if (title.text.trim().isEmpty || refs.isEmpty) {
         throw const FormatException('COURSE_INCOMPLETE');
       }
-      final d = digest22(value());
+      // Legacy wire confirms only these fields. Rich metadata remains local
+      // until the agreed P22 contract is integrated.
+      final d = digest22({'contentId': id, 'title': title.text.trim(), 'description': description.text.trim(), 'programRefs': refs});
       if (d == confirmedDigest) {
-        setState(() => status = 'Эта редакция уже подтверждена сервером');
+        await save();
+        if (mounted) {
+          setState(() => status = 'Эта редакция уже подтверждена сервером');
+        }
         return;
       }
       if (pendingDigest != d) {
@@ -502,7 +563,7 @@ class _Course22EditorState extends State<Course22Editor> {
       if (mounted) {
         setState(
           () => status =
-              'Опубликовано: подтверждены редакция и квитанция сервера',
+              'Опубликовано: подтверждены редакция и квитанция сервера. Расширенные метаданные сохранены локально.',
         );
       }
     } catch (_) {
@@ -535,7 +596,10 @@ class _Course22EditorState extends State<Course22Editor> {
             controller: description,
             decoration: const InputDecoration(labelText: 'Описание'),
           ),
-          if (personal) ...[
+          ...[
+            if (localCover != null) Course22Cover(controller: widget.controller, cover: localCover, height: 128),
+            OutlinedButton(onPressed: busy ? null : chooseCover, child: const Text('Выбрать обложку')),
+            if (localCover != null) TextButton(onPressed: busy ? null : () => setState(() => localCover = null), child: const Text('Убрать обложку')),
             TextField(
               controller: annotation,
               decoration: const InputDecoration(labelText: 'Аннотация'),
@@ -545,6 +609,7 @@ class _Course22EditorState extends State<Course22Editor> {
               (lifeSpheres, 'Сферы жизни'),
               (goals, 'Цели'),
               (questions, 'Вопросы'),
+              (tags, 'Тематические признаки'),
             ])
               TextField(
                 controller: field.$1,
