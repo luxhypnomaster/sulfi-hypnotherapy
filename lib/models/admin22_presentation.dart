@@ -108,8 +108,7 @@ String adminApprovedState22(String id, Map? section, {required bool stale}) =>
     adminObservationState22(
       id,
       {for (final slot in adminSlots22[id] ?? const <AdminSlot22>[])
-        if (adminSlotMetric22(id, slot.id, section) case final value?)
-          slot.id: value},
+        slot.id: ?adminSlotMetric22(id, slot.id, section)},
       stale: stale,
       knownProblem: adminKnownProblem22(section),
     );
