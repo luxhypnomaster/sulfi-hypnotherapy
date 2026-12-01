@@ -226,13 +226,37 @@ void main() {
         await t.runAsync(() => s.call('control.seed', {'version': 1}));
         await show15(t, app.f, Catalog22BatchScreen(controller: app.c));
         await io15(t);
-        await t.tap(find.byKey(const ValueKey('batch22-module-one')));
+        await t.tap(find.text('Выбрать видимые'));
         await t.pump();
-        await t.ensureVisible(find.text('Предпросмотр и применение'));
-        await t.tap(find.text('Предпросмотр и применение'));
+        expect(find.text('Выбрано: 1 из 50 · Вне фильтра: 0'), findsOneWidget);
+        await t.enterText(find.byKey(const Key('catalog22-search')), 'нет совпадений');
+        await t.pump();
+        expect(find.text('Выбрано: 1 из 50 · Вне фильтра: 1'), findsOneWidget);
+        expect(find.byKey(const ValueKey('batch22-module-one')), findsNothing);
+        await t.enterText(find.byKey(const Key('catalog22-search')), '');
+        await t.pump();
+        expect(t.widget<CheckboxListTile>(find.byKey(const ValueKey('batch22-module-one'))).value, true);
+        final author = find.widgetWithText(TextField, 'Автор (пусто — сохранить прежнего)');
+        await t.scrollUntilVisible(author, 180, scrollable: find.byType(Scrollable).first);
+        await t.ensureVisible(author);
+        await t.enterText(author, 'Тестовый автор');
+        final submit = find.text('Предпросмотр и применение');
+        await t.scrollUntilVisible(submit, 180, scrollable: find.byType(Scrollable).first);
+        await t.ensureVisible(submit);
+        await t.pumpAndSettle();
+        await t.tap(submit);
+        await t.pumpAndSettle();
+        expect(find.text('Синтетический материал · version-1'), findsOneWidget);
+        await t.tap(find.text('Отмена'));
+        await t.pumpAndSettle();
+        final before = (await t.runAsync(() => s.call('control.state', {})))!;
+        expect(before['counts']['project.catalogBatch'] ?? 0, 0);
+        await t.tap(submit);
         await t.pumpAndSettle();
         await t.tap(find.text('Подтвердить правку'));
         await io15(t);
+        await t.drag(find.byType(ListView), const Offset(0, 1500));
+        await t.pumpAndSettle();
         expect(
           find.text('Пакетная правка подтверждена серверной квитанцией'),
           findsOneWidget,
@@ -243,6 +267,7 @@ void main() {
           () => s.call('project.catalogList', {}),
         ))!;
         expect((list['records'] as List).single['revisionId'], 'version-1');
+        expect((list['records'] as List).single['authorDisplayName'], 'Тестовый автор');
         expect(t.takeException(), null);
       } finally {
         await t.pumpWidget(const SizedBox());
