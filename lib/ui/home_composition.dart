@@ -177,7 +177,9 @@ class HomeComposition extends StatelessWidget {
                       onPressed: busy ? null : onLibrary,
                     ),
                     _NavButton(
-                      label: 'Программы\nи модули',
+                      label: controller.policy.clientEdition && controller.capsules != null
+                          ? 'Мои курсы'
+                          : 'Программы\nи модули',
                       icon: Icons.layers_outlined,
                       onPressed: busy ? null : onTemplates,
                     ),
