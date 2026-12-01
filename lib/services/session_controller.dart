@@ -112,6 +112,7 @@ class SessionController extends ChangeNotifier {
       : Feedback22Store(
           capsules!.database,
           owner: () => transferOwner,
+          epoch: () => diary?.api?.identityGeneration ?? 0,
           runtime: project22,
           queue: cloudQueue,
         );
