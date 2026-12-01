@@ -35,25 +35,28 @@ class ProductLibraryScreen extends StatelessWidget {
           Expanded(
             child: TabBarView(
               children: [
-                ListView(
-                  children: [
-                    ListTile(
-                      key: const Key('product-library-official-courses'),
-                      leading: const Icon(Icons.cloud_outlined),
-                      title: const Text('Официальные курсы'),
-                      subtitle: const Text('Каталог доступных курсов'),
-                      onTap: () => open(context, AlchemistStoreScreen(
-                        controller: controller, productKind: 'course',
-                      )),
-                    ),
-                    ListTile(
-                      key: const Key('product-library-local-courses'),
-                      leading: const Icon(Icons.playlist_play),
-                      title: const Text('Личные курсы'),
-                      subtitle: const Text('Создать, изменить или добавить в план'),
-                      onTap: () => open(context, Course22Drafts(controller: controller, personal: true)),
-                    ),
-                  ],
+                Course22Drafts(
+                  controller: controller,
+                  personal: true,
+                  libraryView: true,
+                  libraryHeader: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ListTile(
+                        key: const Key('product-library-official-courses'),
+                        leading: const Icon(Icons.cloud_outlined),
+                        title: const Text('Официальные курсы'),
+                        subtitle: const Text('Каталог доступных курсов'),
+                        onTap: () => open(context, AlchemistStoreScreen(
+                          controller: controller, productKind: 'course',
+                        )),
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.all(8),
+                        child: Text('Личные курсы'),
+                      ),
+                    ],
+                  ),
                 ),
                 _Programs(controller: controller),
               ],
@@ -110,10 +113,10 @@ class _Programs extends StatelessWidget {
                   : 'Моя',
               'На устройстве · ${template.plan.steps.length} элементов',
             ].join('\n')),
-            onTap: () async {
+            onTap: () => showActionError(context, () async {
               final accepted = await loadTemplateSafely(context, controller, template);
               if (accepted && context.mounted) Navigator.pop(context);
-            },
+            }),
           ),
       ],
     ),
