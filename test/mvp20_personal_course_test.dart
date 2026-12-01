@@ -66,7 +66,7 @@ void main() {
       expect((saved['programRefs'] as List).single['contentId'], program.id);
       expect(f.c.templates.map((v) => v.id), [program.id]);
 
-      await t.pageBack();
+      await t.tap(find.byType(BackButton));
       await io15(t);
       await t.tap(find.text('Мой первый курс'));
       await io15(t);
