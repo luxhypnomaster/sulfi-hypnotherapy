@@ -18,19 +18,21 @@ Future<ContentLink?> pickDiaryContent(BuildContext context, {
       false) {
     return pickPublishedDiaryContent(context, onLabel: onLabel);
   }
-  final scope = SessionScope.maybeOf(context);
-  final service = scope?.controller.capsules;
-  if (service == null) return null;
-  final owner = scope!.controller.transferOwner;
-  final generation = scope.controller.diary?.api?.identityGeneration ?? 0;
-  bool current() => owner == scope.controller.transferOwner &&
-      generation == (scope.controller.diary?.api?.identityGeneration ?? 0);
+  final controller = SessionScope.maybeOf(context)?.controller;
+  final service = controller?.capsules;
+  if (controller == null || service == null) return null;
+  final owner = controller.transferOwner;
+  final generation = controller.diary?.api?.identityGeneration ?? 0;
+  bool current() => owner == controller.transferOwner &&
+      generation == (controller.diary?.api?.identityGeneration ?? 0);
   final revisions = await LocalCatalogSource.currentIndex(service);
   if (!current()) throw const FormatException('ACCOUNT_CHANGED');
   // Retain exact keys and their dependencies; no current object or file mutation.
   for (final r in revisions) {
+    if (!current()) throw const FormatException('ACCOUNT_CHANGED');
     await ContentRevisionStore(service.database).put(r);
   }
+  if (!current()) throw const FormatException('ACCOUNT_CHANGED');
   if (!context.mounted) return null;
   final selected = await showDialog<ContentLink>(
     context: context,
