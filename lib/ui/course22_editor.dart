@@ -67,6 +67,9 @@ class _Course22DraftsState extends State<Course22Drafts> {
   bool showPlan = false, busy = true;
   String? error;
   late final String? owner;
+  late final int identityGeneration;
+  int get currentGeneration => widget.controller.diary?.api?.identityGeneration ?? 0;
+  bool get sameAccount => owner == widget.controller.transferOwner && identityGeneration == currentGeneration;
   late final Course22PlanStore planStore;
   bool get personal => widget.personal || widget.controller.policy.clientEdition;
   String get prefix => personal
@@ -76,10 +79,12 @@ class _Course22DraftsState extends State<Course22Drafts> {
   void initState() {
     super.initState();
     owner = widget.controller.transferOwner;
+    identityGeneration = currentGeneration;
     showPlan = personal && widget.initialPlan;
     planStore = Course22PlanStore(
       widget.controller.capsules!.database,
       owner: () => widget.controller.transferOwner,
+      epoch: () => currentGeneration,
     );
     widget.controller.addListener(accountChanged);
     load();
@@ -92,7 +97,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
   }
 
   void accountChanged() {
-    if (mounted && owner != widget.controller.transferOwner) {
+    if (mounted && !sameAccount) {
       setState(() {
         drafts = [];
         plan = [];
@@ -102,7 +107,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
   }
 
   Future<void> load() async {
-    if (!mounted || owner != widget.controller.transferOwner) return;
+    if (!mounted || !sameAccount) return;
     try {
       final p = prefix;
       final rows = await widget.controller.capsules!.database.query(
@@ -116,15 +121,16 @@ class _Course22DraftsState extends State<Course22Drafts> {
         final store = Course22Store(
           widget.controller.capsules!.database,
           owner: () => widget.controller.transferOwner,
+      epoch: () => currentGeneration,
           personal: true,
         );
         for (final id in nextPlan) {
-          if (owner != widget.controller.transferOwner) return;
+          if (!sameAccount) return;
           final saved = await store.load(id);
           nextProgress[id] = saved?['cursor'] as int? ?? 0;
         }
       }
-      if (mounted && owner == widget.controller.transferOwner && p == prefix) {
+      if (mounted && sameAccount && p == prefix) {
         setState(() {
           drafts = rows
               .map((r) => Map<String, dynamic>.from(
@@ -144,7 +150,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
   }
 
   Future<void> open([String? id]) async {
-    if (busy || owner != widget.controller.transferOwner) return;
+    if (busy || !sameAccount) return;
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -161,7 +167,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
   }
 
   Future<void> runCourse(String id) async {
-    if (busy || owner != widget.controller.transferOwner) return;
+    if (busy || !sameAccount) return;
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -178,7 +184,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
   }
 
   Future<void> changePlan(Future<void> Function() action) async {
-    if (busy || owner != widget.controller.transferOwner) return;
+    if (busy || !sameAccount) return;
     setState(() => busy = true);
     try {
       await action();
@@ -203,7 +209,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
 
   @override
   Widget build(BuildContext context) {
-    if (owner != widget.controller.transferOwner) {
+    if (!sameAccount) {
       return const Scaffold(body: Center(child: Text('Аккаунт изменён')));
     }
     final content = Column(
@@ -219,7 +225,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
                   return;
                 }
                 await openLibrary(context);
-                if (!mounted || owner != widget.controller.transferOwner) return;
+                if (!mounted || !sameAccount) return;
                 setState(() => busy = true);
                 await load();
               },
@@ -349,6 +355,9 @@ class _Course22EditorState extends State<Course22Editor> {
   Map<String, dynamic>? localCover;
   late final id = widget.contentId ?? newId();
   late final String? owner;
+  late final int identityGeneration;
+  int get currentGeneration => widget.controller.diary?.api?.identityGeneration ?? 0;
+  bool get sameAccount => owner == widget.controller.transferOwner && identityGeneration == currentGeneration;
   String? expectedRevision, requestId, confirmedDigest, pendingDigest;
   List<Map<String, dynamic>> refs = [], programs = [];
   String status = 'Черновик хранится отдельно от опубликованного курса.';
@@ -382,6 +391,7 @@ class _Course22EditorState extends State<Course22Editor> {
   void initState() {
     super.initState();
     owner = widget.controller.transferOwner;
+    identityGeneration = currentGeneration;
     widget.controller.addListener(accountChanged);
     if (personal) {
       status = 'Личный курс хранится на этом устройстве.';
@@ -390,7 +400,7 @@ class _Course22EditorState extends State<Course22Editor> {
   }
 
   void accountChanged() {
-    if (mounted && owner != widget.controller.transferOwner) setState(() {});
+    if (mounted && !sameAccount) setState(() {});
   }
 
   @override
@@ -414,7 +424,7 @@ class _Course22EditorState extends State<Course22Editor> {
         where: 'name=?',
         whereArgs: [key],
       );
-      if (!mounted || owner != widget.controller.transferOwner) return;
+      if (!mounted || !sameAccount) return;
       if (rows.isNotEmpty) {
         final d = jsonDecode(rows.single['value'] as String);
         title.text = d['title'];
@@ -453,6 +463,7 @@ class _Course22EditorState extends State<Course22Editor> {
         'project.catalogList',
         {},
       );
+      if (!mounted || !sameAccount) return;
       programs = (r['records'] as List)
           .cast<Map<String, dynamic>>()
           .where(
@@ -462,7 +473,7 @@ class _Course22EditorState extends State<Course22Editor> {
                 p['public'] == true,
           )
           .toList();
-      if (mounted && owner == widget.controller.transferOwner) setState(() {});
+      if (mounted && sameAccount) setState(() {});
     } catch (_) {
       if (mounted) {
         setState(
@@ -476,13 +487,13 @@ class _Course22EditorState extends State<Course22Editor> {
   }
 
   Future<void> chooseCover() async {
-    if (busy || owner != widget.controller.transferOwner) return;
+    if (busy || !sameAccount) return;
     setState(() => busy = true);
     try {
       final store = widget.controller.diary?.mediaStore;
       if (store == null) throw const FormatException('COVER_UNAVAILABLE');
       final block = await store.import(DiaryBlockType.image);
-      if (!mounted || owner != widget.controller.transferOwner || block == null) return;
+      if (!mounted || !sameAccount || block == null) return;
       setState(() => localCover = block.media!.toMap());
     } catch (_) {
       if (mounted) setState(() => status = 'Не удалось импортировать обложку.');
@@ -492,7 +503,7 @@ class _Course22EditorState extends State<Course22Editor> {
   }
 
   Future<void> savePersonal() async {
-    if (busy || owner != widget.controller.transferOwner) return;
+    if (busy || !sameAccount) return;
     if (title.text.trim().isEmpty || refs.isEmpty || refs.length > 200) {
       setState(() => status = 'Укажите название и добавьте от 1 до 200 программ.');
       return;
@@ -508,26 +519,29 @@ class _Course22EditorState extends State<Course22Editor> {
   }
 
   Future<void> save() async {
-    if (owner != widget.controller.transferOwner) {
+    if (!sameAccount) {
       throw const FormatException('ACCOUNT_CHANGED');
     }
-    await widget.controller.capsules!.database.insert('app_settings', {
-      'name': key,
-      'value': jsonEncode({
-        ...value(),
-        'expectedRevision': expectedRevision,
-        'requestId': requestId,
-        'pendingDigest': pendingDigest,
-        'confirmedDigest': confirmedDigest,
-      }),
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    final payload = jsonEncode({
+      ...value(),
+      'expectedRevision': expectedRevision,
+      'requestId': requestId,
+      'pendingDigest': pendingDigest,
+      'confirmedDigest': confirmedDigest,
+    });
+    await widget.controller.capsules!.database.transaction((tx) async {
+      if (!sameAccount) throw const FormatException('ACCOUNT_CHANGED');
+      await tx.insert('app_settings', {'name': key, 'value': payload},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      if (!sameAccount) throw const FormatException('ACCOUNT_CHANGED');
+    });
     if (mounted) {
       setState(() => status = personal ? 'Личный курс сохранён' : 'Черновик сохранён');
     }
   }
 
   Future<void> publish() async {
-    if (busy || personal || owner != widget.controller.transferOwner) return;
+    if (busy || personal || !sameAccount || !widget.controller.policy.isAuthor) return;
     setState(() => busy = true);
     try {
       if (title.text.trim().isEmpty || refs.isEmpty) {
@@ -548,6 +562,7 @@ class _Course22EditorState extends State<Course22Editor> {
         pendingDigest = d;
       }
       await save();
+      if (!sameAccount || !widget.controller.policy.isAuthor) throw const FormatException('ACCOUNT_CHANGED');
       final r = widget.controller.project22!,
           job = await r.call('project.catalogBatch', {
             'requestId': requestId,
@@ -565,6 +580,7 @@ class _Course22EditorState extends State<Course22Editor> {
               },
             ],
           });
+      if (!sameAccount) throw const FormatException('ACCOUNT_CHANGED');
       final done = await r.call('project.runOperation', {
         'operationId': job['operationId'],
       });
@@ -572,9 +588,11 @@ class _Course22EditorState extends State<Course22Editor> {
           done['receipt']?['outcome'] != 'COMMITTED') {
         throw const FormatException('NOT_COMMITTED');
       }
+      if (!sameAccount) throw const FormatException('ACCOUNT_CHANGED');
       final receipt = await r.call('project.operationResult', {
         'operationId': job['operationId'],
       });
+      if (!sameAccount) throw const FormatException('ACCOUNT_CHANGED');
       if (digest22(receipt) != done['receipt']['preparedHash'] ||
           receipt['requestId'] != requestId) {
         throw const FormatException('RECEIPT_HASH');
@@ -603,7 +621,7 @@ class _Course22EditorState extends State<Course22Editor> {
 
   @override
   Widget build(BuildContext context) {
-    if (owner != widget.controller.transferOwner) {
+    if (!sameAccount) {
       return const Scaffold(body: Center(child: Text('Аккаунт изменён')));
     }
     return Scaffold(
