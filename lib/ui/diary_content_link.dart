@@ -105,7 +105,7 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
 
   Future<void> openContent() async {
     final scope = SessionScope.maybeOf(context);
-    if (scope?.controller.capsules == null) {
+    if (scope == null || scope.controller.capsules == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -115,7 +115,7 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
       );
       return;
     }
-    final controller = scope!.controller;
+    final controller = scope.controller;
     final owner = controller.transferOwner;
     final generation = controller.diary?.api?.identityGeneration ?? 0;
     final link = widget.link;
@@ -133,6 +133,9 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
         await refresh();
       }
       check();
+      if (resolvedOwner != owner || resolvedGeneration != generation) {
+        throw const FormatException('ACCOUNT_CHANGED');
+      }
       if (strictAvailability && installed == null && !remoteVerified) {
         throw const FormatException('Право установки не подтверждено');
       }
@@ -163,7 +166,7 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
                     player: scope.player,
                   )
                 : TemplatesScreen(
-                    controller: scope!.controller,
+                    controller: controller,
                     player: scope.player,
                   ),
           ),
@@ -217,7 +220,7 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
         context,
         MaterialPageRoute(
           builder: (_) => ContentCatalogScreen(
-            controller: scope!.controller,
+            controller: controller,
             player: scope.player,
             requested: widget.link.key,
           ),
