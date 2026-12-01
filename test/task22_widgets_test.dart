@@ -126,11 +126,20 @@ void main() {
           find.byKey(const Key('course22-title')),
           'Синтетический курс',
         );
+        await t.scrollUntilVisible(
+          find.byType(DropdownButton<String>),
+          180,
+          scrollable: find.byType(Scrollable).first,
+        );
         await t.tap(find.byType(DropdownButton<String>));
         await t.pumpAndSettle();
         await t.tap(find.text('Синтетический материал').last);
         await t.pumpAndSettle();
-        await t.ensureVisible(find.text('Опубликовать курс'));
+        await t.scrollUntilVisible(
+          find.text('Опубликовать курс'),
+          180,
+          scrollable: find.byType(Scrollable).first,
+        );
         await t.tap(find.text('Опубликовать курс'));
         await io15(t);
         expect(
