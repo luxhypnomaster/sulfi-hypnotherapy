@@ -1,0 +1,41 @@
+name: MVP20 course revision checks
+on:
+  pull_request:
+    branches: [feat/task27-p22-integration]
+    paths:
+      - 'lib/services/course22_store.dart'
+      - 'lib/ui/course22_screen.dart'
+      - 'test/mvp20_course_revision_test.dart'
+      - '.github/workflows/mvp20-course-checks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  course:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: flutter/flutter
+          ref: '3.47.9'
+          path: .tooling/flutter
+          persist-credentials: false
+      - name: Verify pinned Flutter SDK
+        run: |
+          test "$(git -C .tooling/flutter rev-parse HEAD)" = c197ca5199e9ee5661e865596c9c07294dfab51c
+          git -C .tooling/flutter switch --create stable
+          echo "$GITHUB_WORKSPACE/.tooling/flutter/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            .tooling/flutter/bin/cache
+          key: flutter-3.47.9-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+      - run: flutter config --no-analytics
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --fatal-infos lib/services/course22_store.dart lib/ui/course22_screen.dart test/mvp20_course_revision_test.dart
+      - run: flutter test test/mvp20_course_revision_test.dart
