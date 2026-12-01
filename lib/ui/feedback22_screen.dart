@@ -25,6 +25,9 @@ class Feedback22Screen extends StatefulWidget {
 }
 
 class _Feedback22ScreenState extends State<Feedback22Screen> {
+  late final String? openingOwner;
+  late final int openingGeneration;
+  bool get sameAccount => widget.store.matches(openingOwner, openingGeneration);
   String get recordKey => widget.recordKey ?? widget.run.id;
   List<Map<String, dynamic>> occurrences = [];
   Map<String, dynamic>? target;
@@ -35,11 +38,14 @@ class _Feedback22ScreenState extends State<Feedback22Screen> {
   @override
   void initState() {
     super.initState();
+    openingOwner = widget.store.owner();
+    openingGeneration = widget.store.generation;
     load();
   }
 
   Future<void> load() async {
     final v = await widget.store.load(recordKey);
+    if (!mounted || !sameAccount) return;
     final captured = widget.exactTarget == null
         ? await playbackFeedback22(
             widget.store.db,
@@ -47,6 +53,7 @@ class _Feedback22ScreenState extends State<Feedback22Screen> {
             owner: widget.store.owner(),
           )
         : null;
+    if (!mounted || !sameAccount) return;
     target = widget.exactTarget ?? captured?['target'];
     occurrences =
         widget.occurrences ??
@@ -66,7 +73,12 @@ class _Feedback22ScreenState extends State<Feedback22Screen> {
   }
 
   Future<void> act({bool? share}) async {
-    if (rating == null) return;
+    if (rating == null || busy) return;
+    if (!sameAccount) {
+      setState(() => status = 'Аккаунт изменён. Откройте отзыв заново.');
+      return;
+    }
+    if (share != null && !widget.store.hasNetworkIdentity) return;
     setState(() => busy = true);
     try {
       await widget.store.save(
@@ -87,6 +99,7 @@ class _Feedback22ScreenState extends State<Feedback22Screen> {
             },
         ],
       );
+      if (!sameAccount) throw const FormatException('ACCOUNT_CHANGED');
       if (share != null) {
         await widget.store.consent(recordKey, share);
       }
@@ -111,7 +124,9 @@ class _Feedback22ScreenState extends State<Feedback22Screen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => !sameAccount
+      ? const Scaffold(body: Center(child: Text('Аккаунт изменён. Откройте отзыв заново.')))
+      : Scaffold(
     appBar: AppBar(title: const Text('Личный отзыв')),
     body: ListView(
       padding: const EdgeInsets.all(16),
@@ -165,7 +180,7 @@ class _Feedback22ScreenState extends State<Feedback22Screen> {
         ),
         CheckboxListTile(
           value: consent,
-          onChanged: busy ? null : (v) => setState(() => consent = v!),
+          onChanged: busy || !widget.store.hasNetworkIdentity ? null : (v) => setState(() => consent = v!),
           title: const Text('Разрешаю передать оценку для общей статистики'),
           subtitle: const Text(
             'Личные заметки, текст и записи голоса не передаются.',
@@ -177,12 +192,13 @@ class _Feedback22ScreenState extends State<Feedback22Screen> {
                   rating == null ||
                   !consent ||
                   !shareReady ||
+                  !widget.store.hasNetworkIdentity ||
                   widget.store.runtime == null
               ? null
               : () => act(share: true),
           child: const Text('Передать добровольно'),
         ),
-        if (!shareReady)
+        if (!shareReady || !widget.store.hasNetworkIdentity)
           const Text(
             'Передача доступна только для подтверждённой редакции каталога. Локальная оценка доступна всегда.',
           ),
