@@ -19,6 +19,7 @@ import '../services/session_transport.dart';
 import '../services/session_audio_handler.dart';
 import 'run_screen.dart';
 import 'feedback22_screen.dart';
+import 'program_rating_screen.dart';
 import 'session_scope.dart';
 
 class Course22Screen extends StatefulWidget {
@@ -464,12 +465,13 @@ class _Course22ScreenState extends State<Course22Screen> {
       if (run != null) {
         await store.complete(widget.contentId, ref['contentId'], run);
         if (mounted && sameAccount &&
+            c.policy.clientEdition &&
             run.status == RunStatus.completed &&
             c.feedback22 != null) {
           await Navigator.push<void>(
             context,
             MaterialPageRoute(
-              builder: (_) => Feedback22Screen(store: c.feedback22!, run: run),
+              builder: (_) => ProgramRatingScreen(store: c.feedback22!, run: run),
             ),
           );
         }

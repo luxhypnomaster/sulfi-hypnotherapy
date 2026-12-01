@@ -81,3 +81,16 @@ String directLabel22(Map? cohort) {
   }
   return '${(cohort['mean'] as num).toStringAsFixed(1).replaceAll('.', ',')} · N=${cohort['n']}${cohort['n'] == 1 ? ' · предварительно' : ''}';
 }
+
+/// Public MVP threshold. Unknown snapshot/cohort is not a zero-vote cohort.
+String publicOverallLabel22(Map? cohort, {bool stale = false}) {
+  if (cohort == null || cohort['n'] is! int || cohort['n'] < 0) {
+    return 'Нет данных';
+  }
+  final n = cohort['n'] as int;
+  if (n == 0) return 'Нет оценок';
+  if (n < 3) return 'Недостаточно оценок';
+  final mean = cohort['mean'];
+  if (mean is! num || !mean.isFinite || mean < 1 || mean > 5) return 'Нет данных';
+  return '${mean.toStringAsFixed(1).replaceAll('.', ',')} · N=$n';
+}

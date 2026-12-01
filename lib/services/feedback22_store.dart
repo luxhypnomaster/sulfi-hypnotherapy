@@ -112,6 +112,92 @@ class Feedback22Store {
     });
   }
 
+  /// Task27 §9: four independent, optional ratings for a completed program.
+  /// This is a local durable record, NOT a new server wire contract. The
+  /// existing v1 single-rating endpoint cannot represent these answers.
+  static const programDimensions = ['immersion', 'comfort', 'result', 'overall'];
+
+  Future<Map<String, dynamic>?> loadProgramAssessment(String runId) async {
+    final row = await load(runId);
+    final raw = row?['programAssessment'];
+    return raw is Map ? Map<String, dynamic>.from(raw) : null;
+  }
+
+  Future<void> saveProgramAssessment(
+    SessionRun run, Map<String, int?> answers,
+  ) async {
+    if (run.status != RunStatus.completed ||
+        answers.keys.any((k) => !programDimensions.contains(k)) ||
+        answers.values.any((v) => v != null && (v < 1 || v > 5))) {
+      throw const FormatException('PROGRAM_ASSESSMENT_INVALID');
+    }
+    final values = <String, int?>{
+      for (final k in programDimensions) k: answers[k],
+    };
+    if (values.values.every((v) => v == null)) return;
+    final a = owner(), captured = generation;
+    final evidence = await playbackFeedback22(db, run, owner: a);
+    check(a, captured);
+    final root = evidence?['target'];
+    final target = root is Map && root['type'] == 'PROGRAM' &&
+        root['contentId'] == run.snapshot.baseTemplateId &&
+        root['contentId'] is String && root['revisionId'] is String &&
+        root['ratingEpochId'] is String &&
+        root['ratingEpochId'] != 'local-unresolved'
+        ? <String, dynamic>{
+            for (final k in ['type', 'contentId', 'revisionId', 'ratingEpochId'])
+              k: root[k],
+          }
+        : null;
+    await db.transaction((tx) async {
+      check(a, captured);
+      final durableRows = await tx.query('session_runs',
+          where: 'id=?', whereArgs: [run.id]);
+      check(a, captured);
+      if (durableRows.length != 1 || durableRows.single['status'] != 'completed') {
+        throw const FormatException('PROGRAM_NOT_COMPLETED');
+      }
+      final durable = SessionRun.fromMap(Map<String, dynamic>.from(
+          jsonDecode(durableRows.single['payload'] as String)));
+      if (durable.status != RunStatus.completed ||
+          durable.snapshot.baseTemplateId != run.snapshot.baseTemplateId ||
+          digest22(durable.snapshot.plan.toMap()) != digest22(run.snapshot.plan.toMap())) {
+        throw const FormatException('PROGRAM_EXECUTION_CHANGED');
+      }
+      final key = _key(run.id, a);
+      final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [key]);
+      check(a, captured);
+      final old = rows.isEmpty ? <String, dynamic>{}
+          : Map<String, dynamic>.from(jsonDecode(rows.single['value'] as String));
+      final previous = old['programAssessment'];
+      if (previous != null) {
+        if (digest22(previous['answers']) != digest22(values)) {
+          throw const FormatException('ASSESSMENT_ALREADY_SAVED');
+        }
+        return;
+      }
+      await tx.insert('app_settings', {
+        'name': key,
+        'value': jsonEncode({
+          ...old,
+          'ownerBinding': a,
+          'runId': run.id,
+          'programAssessment': {
+            'eventId': newId(),
+            'runId': run.id,
+            'createdAt': DateTime.now().toUtc().toIso8601String(),
+            'target': target,
+            'answers': values,
+            'manifestHash': digest22(run.snapshot.plan.toMap()),
+            'state': a != null && a != 'public' && target != null
+                ? 'awaitingContract' : 'localOnly',
+          },
+        }),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      check(a, captured);
+    });
+  }
+
   Future<String> consent(String runId, bool share) async {
     final a = owner(), captured = generation;
     final old = await load(runId);
