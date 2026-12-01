@@ -70,6 +70,12 @@ const cookieFrom = response => response.headers.get('set-cookie')?.split(';')[0]
 test('bounded browser OAuth uses PKCE, exact owner and selected folder without refresh token in HTML',async t=>{
  const b=await browser(t);
  const start=()=>b.send('/start',{method:'POST',headers:{origin}});
+ for (const suffix of ['?utm_source=chat','/','/?utm_source=chat']) {
+  const entry=await b.send(suffix);
+  assert.equal(entry.status,200);
+  assert.match(await entry.text(),/Продолжить в Google/);
+  assert.equal(entry.headers.get('set-cookie'),null);
+ }
  const page=await b.send('');
  assert.match(await page.text(),/Продолжить в Google/);
  assert.equal(page.headers.get('referrer-policy'),'same-origin');

@@ -63,7 +63,7 @@ export function driveOAuthBootstrap({
  return async function setup(req,res) {
   const path = new URL(req.url,origin);
   if (path.origin !== origin ||
-      ![driveSetupPath,driveSetupPath+'/start',driveSetupPath+'/callback',driveSetupPath+'/finish'].includes(path.pathname)) return false;
+      ![driveSetupPath,driveSetupPath+'/',driveSetupPath+'/start',driveSetupPath+'/callback',driveSetupPath+'/finish'].includes(path.pathname)) return false;
   const nonce = random();
   const status = (code,title,content='',cookie,referrerPolicy='no-referrer',formAction="'self'") => {
    const headers = {
@@ -86,7 +86,7 @@ export function driveOAuthBootstrap({
     return status(410,'Окно настройки закрыто',rotationResult ? '<p>'+rotationResult+'</p>' : '') ?? true;
    }
    if (attempt && clock()>=attempt.expires) attempt = undefined;
-   if (req.method==='GET' && path.pathname===driveSetupPath && !path.search) {
+   if (req.method==='GET' && (path.pathname===driveSetupPath || path.pathname===driveSetupPath+'/')) {
     // Chromium sends Origin: null for a form navigation under no-referrer.
     // Retain the origin for this same-origin POST only.
     return status(200,'Подключение Google Drive',
