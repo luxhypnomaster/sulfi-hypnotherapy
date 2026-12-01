@@ -224,21 +224,37 @@ void main() {
       final author = find.byKey(const ValueKey('p22-field-authorDisplayName'));
       expect(author, findsOneWidget);
       await t.enterText(author, 'Новый автор');
-      await t.runAsync(() async {
-        await t.tap(find.text('Предпросмотр P22'));
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      });
-      await t.pumpAndSettle();
+      // Dialog completion runs in Flutter's fake clock, while SQLite and
+      // platform replies run on real isolates. Alternate frames and real I/O
+      // rather than waiting for an indeterminate progress animation to settle.
+      Future<void> waitFor(Finder target) async {
+        for (var attempt = 0; attempt < 100; attempt++) {
+          await t.pump(const Duration(milliseconds: 100));
+          if (target.evaluate().isNotEmpty) {
+            await t.pump(const Duration(milliseconds: 400));
+            return;
+          }
+          await t.runAsync(() => Future<void>.delayed(
+            const Duration(milliseconds: 50)));
+        }
+        expect(target, findsOneWidget, reason: 'Expected UI state after real I/O and dialog frames');
+      }
+
+      final preview = find.text('Предпросмотр P22');
+      await t.ensureVisible(preview);
+      await t.runAsync(() async { await t.tap(preview); });
+      final confirmation = find.text('Предпросмотр P22 подтверждён сервером');
+      await waitFor(confirmation);
       expect(fixture.previews, 1);
       expect(fixture.commits, 0);
-      expect(find.text('Предпросмотр P22 подтверждён сервером'), findsOneWidget);
-      await t.runAsync(() async {
-        await t.tap(find.text('Применить правку P22'));
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      });
-      await t.pumpAndSettle(const Duration(milliseconds: 100), EnginePhase.sendSemanticsUpdate, const Duration(seconds: 10));
+      expect(confirmation, findsOneWidget);
+      final apply = find.text('Применить правку P22');
+      await t.ensureVisible(apply);
+      await t.runAsync(() async { await t.tap(apply); });
+      final success = find.text('Метаданные подтверждены квитанцией P22 и текущим снимком.');
+      await waitFor(success);
       expect(fixture.commits, 1);
-      expect(find.text('Метаданные подтверждены квитанцией P22 и текущим снимком.'), findsOneWidget);
+      expect(success, findsOneWidget);
       expect(fixture.item['tags'], ['сон, фокус', 'спокойствие']);
     } finally {
       await t.pumpWidget(const SizedBox());
