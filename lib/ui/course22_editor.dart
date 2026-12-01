@@ -6,29 +6,42 @@ import 'package:sqflite/sqflite.dart';
 import '../models/session_plan.dart' show newId;
 import '../models/ratings22.dart';
 import '../services/session_controller.dart';
+import '../services/course22_plan_store.dart';
 
 class Course22Drafts extends StatefulWidget {
   const Course22Drafts({
     super.key,
     required this.controller,
     this.personal = false,
+    this.initialPlan = false,
   });
   final SessionController controller;
   final bool personal;
+  final bool initialPlan;
   @override
   State<Course22Drafts> createState() => _Course22DraftsState();
 }
 
 class _Course22DraftsState extends State<Course22Drafts> {
   List<Map<String, dynamic>> drafts = [];
+  List<String> plan = [];
+  bool showPlan = false, busy = true;
+  String? error;
   late final String? owner;
+  late final Course22PlanStore planStore;
   bool get personal => widget.personal || widget.controller.policy.clientEdition;
-  String get prefix =>
-      '${personal ? 'course22_personal_draft' : 'course22_draft'}:${digest22(owner)}:';
+  String get prefix => personal
+      ? Course22PlanStore.personalPrefix(owner)
+      : 'course22_draft:${digest22(owner)}:';
   @override
   void initState() {
     super.initState();
     owner = widget.controller.transferOwner;
+    showPlan = personal && widget.initialPlan;
+    planStore = Course22PlanStore(
+      widget.controller.capsules!.database,
+      owner: () => widget.controller.transferOwner,
+    );
     widget.controller.addListener(accountChanged);
     load();
   }
@@ -41,31 +54,43 @@ class _Course22DraftsState extends State<Course22Drafts> {
 
   void accountChanged() {
     if (mounted && owner != widget.controller.transferOwner) {
-      setState(() => drafts = []);
+      setState(() {
+        drafts = [];
+        plan = [];
+      });
     }
   }
 
   Future<void> load() async {
-    final p = prefix,
-        rows = await widget.controller.capsules!.database.query(
-          'app_settings',
-          where: 'substr(name, 1, ?) = ?',
-          whereArgs: [p.length, p],
-        );
-    if (mounted && owner == widget.controller.transferOwner && p == prefix) {
-      setState(
-        () => drafts = rows
-            .map(
-              (r) =>
-                  Map<String, dynamic>.from(jsonDecode(r['value'] as String)),
-            )
-            .toList(),
+    if (!mounted || owner != widget.controller.transferOwner) return;
+    try {
+      final p = prefix;
+      final rows = await widget.controller.capsules!.database.query(
+        'app_settings',
+        where: 'substr(name, 1, ?) = ?',
+        whereArgs: [p.length, p],
       );
+      final nextPlan = personal ? await planStore.load() : <String>[];
+      if (mounted && owner == widget.controller.transferOwner && p == prefix) {
+        setState(() {
+          drafts = rows
+              .map((r) => Map<String, dynamic>.from(
+                    jsonDecode(r['value'] as String),
+                  ))
+              .toList();
+          plan = nextPlan;
+          error = null;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => error = 'Не удалось прочитать список курсов.');
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
   Future<void> open([String? id]) async {
-    if (owner != widget.controller.transferOwner) return;
+    if (busy || owner != widget.controller.transferOwner) return;
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -76,29 +101,135 @@ class _Course22DraftsState extends State<Course22Drafts> {
         ),
       ),
     );
+    if (!mounted) return;
+    setState(() => busy = true);
     await load();
   }
 
+  Future<void> changePlan(Future<void> Function() action) async {
+    if (busy || owner != widget.controller.transferOwner) return;
+    setState(() => busy = true);
+    try {
+      await action();
+      await load();
+    } catch (_) {
+      await load();
+      if (mounted) setState(() => error = 'План изменился. Повторите действие.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void reorder(int a, int b) {
+    final previous = List<String>.of(plan);
+    final next = List<String>.of(plan);
+    next.insert(b, next.removeAt(a));
+    changePlan(() => planStore.reorder(previous, next));
+  }
+
+  Map<String, dynamic>? draftFor(String id) =>
+      drafts.where((d) => d['contentId'] == id).firstOrNull;
+
   @override
-  Widget build(BuildContext context) => owner != widget.controller.transferOwner
-      ? const Scaffold(body: Center(child: Text('Аккаунт изменён')))
-      : Scaffold(
-    appBar: AppBar(title: Text(personal ? 'Личные курсы' : 'Курсы')),
-    body: ListView(
-      children: [
-        FilledButton(
-          onPressed: () => open(),
-          child: Text(personal ? 'Создать свой курс' : 'Создать курс'),
-        ),
-        for (final d in drafts)
-          ListTile(
-            title: Text(d['title']),
-            subtitle: Text('${(d['programRefs'] as List).length} программ'),
-            onTap: () => open(d['contentId']),
-          ),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    if (owner != widget.controller.transferOwner) {
+      return const Scaffold(body: Center(child: Text('Аккаунт изменён')));
+    }
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(showPlan ? 'Мои курсы' : personal ? 'Личные курсы' : 'Курсы'),
+        actions: [
+          if (personal && !showPlan)
+            TextButton(
+              onPressed: busy ? null : () => setState(() => showPlan = true),
+              child: const Text('Мои курсы'),
+            ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (error != null) Text(error!),
+          if (busy) const LinearProgressIndicator(),
+          if (showPlan) ...[
+            FilledButton(
+              onPressed: busy ? null : () => setState(() => showPlan = false),
+              child: const Text('Добавить курс'),
+            ),
+            Expanded(
+              child: plan.isEmpty
+                  ? const Center(child: Text('В плане пока нет курсов.'))
+                  : ReorderableListView.builder(
+                      buildDefaultDragHandles: false,
+                      itemCount: plan.length,
+                      onReorderItem: reorder,
+                      itemBuilder: (_, i) {
+                        final id = plan[i];
+                        final d = draftFor(id);
+                        return ListTile(
+                          key: ValueKey('course22-plan-$id'),
+                          leading: Text('${i + 1}'),
+                          title: Text(d?['title'] ?? 'Курс недоступен'),
+                          subtitle: d == null
+                              ? null
+                              : Text('${(d['programRefs'] as List).length} программ'),
+                          onTap: busy || d == null ? null : () => open(id),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: 'Убрать из плана',
+                                onPressed: busy
+                                    ? null
+                                    : () => changePlan(() => planStore.remove(id)),
+                                icon: const Icon(Icons.remove_circle_outline),
+                              ),
+                              ReorderableDragStartListener(
+                                index: i,
+                                enabled: !busy,
+                                child: const Icon(Icons.drag_handle),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ] else
+            Expanded(
+              child: ListView(
+                children: [
+                  FilledButton(
+                    onPressed: busy ? null : () => open(),
+                    child: Text(personal ? 'Создать свой курс' : 'Создать курс'),
+                  ),
+                  for (final d in drafts)
+                    ListTile(
+                      title: Text(d['title']),
+                      subtitle: Text('${(d['programRefs'] as List).length} программ'),
+                      onTap: busy ? null : () => open(d['contentId']),
+                      trailing: personal
+                          ? IconButton(
+                              tooltip: plan.contains(d['contentId'])
+                                  ? 'В плане'
+                                  : 'Добавить в мои курсы',
+                              onPressed: busy || plan.contains(d['contentId'])
+                                  ? null
+                                  : () => changePlan(
+                                      () => planStore.addPersonal(d['contentId']),
+                                    ),
+                              icon: Icon(plan.contains(d['contentId'])
+                                  ? Icons.check
+                                  : Icons.add_circle_outline),
+                            )
+                          : null,
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class Course22Editor extends StatefulWidget {
