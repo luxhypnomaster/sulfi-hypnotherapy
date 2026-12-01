@@ -826,29 +826,35 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
       final latest = await client.backupOverview();
       if (!active) return;
       final saved = await client.pendingBackupCommand();
-      if (active) setState(() {
-        data = latest;
-        pending = saved;
-        authorized = true;
-        journalLoaded = true;
-      });
+      if (active) {
+        setState(() {
+          data = latest;
+          pending = saved;
+          authorized = true;
+          journalLoaded = true;
+        });
+      }
     } catch (failure) {
       if (active) report(failure);
     } finally {
-      if (mounted) setState(() {
-        busy = false;
-        if (!active) {
-          data = null;
-          pending = null;
-          authorized = false;
-        }
-      });
+      if (mounted) {
+        setState(() {
+          busy = false;
+          if (!active) {
+            data = null;
+            pending = null;
+            authorized = false;
+          }
+        });
+      }
     }
   }
 
   Future<void> execute(P22BackupIntent intent) async {
     if (!active || busy || !authorized || !journalLoaded ||
-        (pending != null && pending!.encode() != intent.encode())) return;
+        (pending != null && pending!.encode() != intent.encode())) {
+      return;
+    }
     setState(() {
       busy = true;
       error = null;
@@ -875,22 +881,26 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
       report(failure);
       try {
         final saved = await widget.client.pendingBackupCommand();
-        if (active) setState(() {
-          pending = saved;
-          journalLoaded = true;
-        });
+        if (active) {
+          setState(() {
+            pending = saved;
+            journalLoaded = true;
+          });
+        }
       } catch (_) {
         if (active) setState(() => journalLoaded = false);
       }
     } finally {
-      if (mounted) setState(() {
-        busy = false;
-        if (!active) {
-          data = null;
-          pending = null;
-          authorized = false;
-        }
-      });
+      if (mounted) {
+        setState(() {
+          busy = false;
+          if (!active) {
+            data = null;
+            pending = null;
+            authorized = false;
+          }
+        });
+      }
     }
   }
 
