@@ -6,7 +6,7 @@ const resumePath = '/upload/drive/v3/files';
 const metadataFields = 'id,parents,trashed,shared,mimeType,size,sha256Checksum,permissions(id,type,role,allowFileDiscovery)';
 const idPattern = /^[\w-]{1,180}$/;
 const shaPattern = /^[a-f0-9]{64}$/;
-const mimePattern = /^(audio\/(mpeg|mp4|aac|wav|ogg)|video\/(mp4|webm|quicktime)|image\/(png|jpeg|webp)|application\/zip)$/;
+const mimePattern = /^(audio\/(mpeg|mp4|aac|wav|ogg)|video\/(mp4|webm|quicktime)|image\/(png|jpeg|webp)|application\/(zip|octet-stream))$/;
 export const driveChunkBytes = 256 * 1024;
 const grantLifetimeMs = 15 * 60 * 1000;
 const isId = value => typeof value === 'string' && idPattern.test(value);
@@ -113,6 +113,17 @@ export class DriveBinaryStore {
    fail('DRIVE_PRIVATE_SCOPE');
   }
   return row;
+ }
+
+ async backupFreeBytes() {
+  await this.checkFolder();
+  const response=await this.#send(origin+'/drive/v3/about?fields=storageQuota(limit,usage)');
+  if(response.status!==200) fail('DRIVE_QUOTA_UNAVAILABLE');
+  const {storageQuota}=await jsonBody(response);
+  const {limit,usage}=storageQuota??{};
+  if(!/^\d+$/.test(limit??'') || !/^\d+$/.test(usage??'')) return null;
+  const remaining=BigInt(limit)-BigInt(usage);
+  return remaining>0n?remaining:0n;
  }
 
  async checkFolder() {

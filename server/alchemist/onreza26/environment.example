@@ -41,3 +41,11 @@ P22_PACKAGE_MEDIA=disabled
 P22_PACKAGE_MEDIA_MIGRATION=disabled
 
 P22_STAGING_ADMIN=disabled
+
+# G27-10. Explicit STAGING-only activation after checking private destination
+# and a persistent 0700 ledger mount outside the database recovery scope.
+P22_BACKUP=disabled
+P22_BACKUP_PRIVATE_FOLDER_ID=
+P22_BACKUP_LEDGER_DIR=
+P22_BACKUP_LEDGER_KEY=
+P22_BACKUP_ENCRYPTION_KEY=

@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {Buffer} from 'node:buffer';
 import test from 'node:test';
+import {DriveBackupStorage} from '../adapters/backup_storage.mjs';
 import {DriveBinaryStore,driveChunkBytes} from '../adapters/drive_binary.mjs';
 
-function fixture() {
+function fixture(mime='audio/mpeg') {
  const blob = Buffer.alloc(driveChunkBytes+3,7);
- const descriptor = {mime:'audio/mpeg',byteLength:blob.length,sha256:createHash('sha256').update(blob).digest('hex')};
+ const descriptor = {mime,byteLength:blob.length,sha256:createHash('sha256').update(blob).digest('hex')};
  const privateMeta = {
   shared:false,trashed:false,permissions:[{id:'fixture-owner',role:'owner',type:'user'}],
  };
@@ -22,6 +23,7 @@ function fixture() {
    assert.equal(url.origin,'https://www.googleapis.com');
    assert.equal(opts.redirect,'manual');
    assert.equal(opts.headers.Authorization,'Bearer test-provider-token-not-live');
+   if (url.pathname.endsWith('/about')) return Response.json({storageQuota:{limit:'2000000',usage:'70000'}});
    if (url.pathname.endsWith('/generateIds')) return Response.json({ids:[file.id]});
    if (url.pathname.endsWith('/'+folder.id)) return Response.json(folder);
    if (url.pathname.endsWith('/'+file.id)) {
@@ -173,4 +175,22 @@ test('Drive server refresh uses only a single-file scope and checks scope again 
  scopes = [scope,'https://www.googleapis.com/auth/drive'];
  await assert.rejects(acquire(),{code:'DRIVE_SCOPE_MISMATCH'});
  assert.equal(tokenChecks,2);
+});
+
+
+test('backup uses private opaque Drive files and reconciles an interrupted commit under the reserved ID',async()=>{
+ const {adapter,descriptor,blob,control,folder}=fixture('application/octet-stream');
+ const destination=new DriveBackupStorage(adapter);
+ assert.equal(await destination.capacity(),1930000n);
+ const reserved=await destination.reserve();
+ control.loseCommit=true;
+ const receipt=await destination.put(blob,{sha256:descriptor.sha256,bytes:blob.length,objectId:reserved});
+ assert.equal(receipt.id,reserved);
+ assert.deepEqual(await destination.read(receipt),blob);
+ const requestCount=control.requests;
+ assert.equal((await destination.put(blob,{sha256:descriptor.sha256,bytes:blob.length,objectId:reserved})).id,reserved);
+ // Only revalidation requests are needed. No new upload session or Drive ID.
+ assert.equal(control.requests-requestCount,2);
+ folder.shared=true;
+ await assert.rejects(destination.capacity(),{code:'DRIVE_PRIVATE_SCOPE'});
 });
