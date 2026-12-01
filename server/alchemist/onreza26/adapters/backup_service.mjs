@@ -378,7 +378,7 @@ export class BackupService {
       state.pins[record.backupId]=body.pinned;
       result={status:'PASS',pinned:body.pinned};
      } else if(action==='retention-plan') {
-      const current=this.#policies(state,record,await this.budget());
+      const current=this.#policies(state,record,await this.budget(),key);
       result={status:current? 'PLAN_ONLY':'BLOCKED',...(current??{code:'BACKUP_RETENTION_GUARD'})};
      } else {
       const stage=action==='maintenance'?safetyBudget(await this.budget(),this.clock(),state.policy??defaults):action;
@@ -392,7 +392,7 @@ export class BackupService {
         const evidence=await this.#testRestore(groups);
         record.restore={status:'PASS',at:this.clock(),...evidence};
         result.restore=record.restore;
-        if(action==='maintenance') result.retention=this.#policies(state,record,await this.budget());
+        if(action==='maintenance') result.retention=this.#policies(state,record,await this.budget(),key);
        }
       }
      }
@@ -416,11 +416,14 @@ export class BackupService {
   });
  }
 
- #policies(state,newest,budget) {
+ #policies(state,newest,budget,commandKey) {
   const records=Object.values(state.records);
   if(state.last?.id!==newest.backupId||newest.restore?.status!=='PASS' ||
      newest.integrity?.status!=='PASS'||safetyBudget(budget,this.clock(),state.policy??defaults)!=='restore-test' ||
-     budget.cleanupAffordable!==true || records.some(row=>row.active||row.integrity?.status!=='PASS'||row.restore?.status==='FAIL')) return null;
+     budget.cleanupAffordable!==true ||
+     Object.keys(state.pendingUploads??{}).length>0 ||
+     Object.entries(state.commands).some(([key,command])=>key!==commandKey&&command.status==='PENDING') ||
+     records.some(row=>row.active||row.integrity?.status!=='PASS'||row.restore?.status==='FAIL')) return null;
   const {regular,verified,monthly}=state.policy??defaults;
   const plan=retentionPlan(records,state.pins,this.clock(),{regular,verified,monthly});
   const referenced=new Set(records.filter(row=>plan.protected.includes(row.backupId)).flatMap(row=>row.blobs));

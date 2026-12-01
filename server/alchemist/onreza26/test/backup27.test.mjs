@@ -39,9 +39,9 @@ test('closed storage and isolated PostgreSQL, exact bigint, media reused, grants
  t.after(()=>rm(root,{recursive:true,force:true}));
  const ledgerRoot=join(root,'journal'), vault=join(root,'closed');
  await mkdir(ledgerRoot,{mode:0o700}); await mkdir(vault,{mode:0o700});
- let objects=0,sourceReads=0,budget=null,loseOnce=true;
+ let objects=0,sourceReads=0,budget=null,loseOnce=true,free=1000000000n;
  const key=randomBytes(32), journalKey=randomBytes(32);
- const storage={privateVerified:true,capacity:async()=>1000000000n,
+ const storage={privateVerified:true,capacity:async()=>free,
   async reserve() { return 'object-'+ ++objects; },
   async put(cipher,{objectId:id,bytes,sha256}) {
    try { await writeFile(join(vault,id),cipher,{mode:0o600,flag:'wx'}); }
@@ -137,6 +137,11 @@ test('closed storage and isolated PostgreSQL, exact bigint, media reused, grants
  assert.equal((await service().handle(a,'list',{})).recoveryAlert,false);
  const last=(await service().handle(a,'list',{})).lastRecovery;
  assert.equal(last.eventId,recovery.eventId);
+
+ await pool.query("INSERT INTO p22_stage26.receipts VALUES ('pending','sha','{}')");
+ free=null;
+ await assert.rejects(backup.handle(a,'create',{requestId:'no-capacity'}),{code:'BACKUP_CAPACITY_UNKNOWN'});
+ assert.equal((await backup.handle(a,'retention-plan',{requestId:'pending-other',backupId:next.backupId})).status,'BLOCKED');
 
  const corrupted=Buffer.from(await readFile(join(vault,'object-1'))); corrupted[30]^=1;
  await writeFile(join(vault,'object-1'),corrupted);
