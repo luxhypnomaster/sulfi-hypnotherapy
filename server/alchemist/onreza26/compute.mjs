@@ -22,7 +22,8 @@ const metadataBatchRoutes=new Set(['/_staging/catalog/metadata-batch-preview','/
 const courseRoutes=new Set(['/_staging/course/get','/_staging/course/publish','/_staging/course/admit','/_staging/course/install']);
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
-export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,backup=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,capsuleProofs=null,backup=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+ if (capsuleProofs && !packageMedia) fail('CAPSULE_CAPABILITY_REQUIRES_MEDIA');
  return async function(req,res) {
   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
   try {
@@ -87,7 +88,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
     apply:req.url.endsWith('/metadata-batch-apply'),previewKey:sessionKey,
    }));
    if(metadataRoutes.has(req.url)) return reply(200,await repository.editPublicMetadata(claims,q,{apply:req.url.endsWith('/metadata-apply'),previewKey:sessionKey}));
-   if(req.url==='/_staging/catalog/publish-committed') return reply(200,await repository.publish(claims,q,{committedMedia:true}));
+   if(req.url==='/_staging/catalog/publish-committed') return reply(200,await repository.publish(claims,q,{committedMedia:true,capsuleProofs}));
    if(req.url==='/_staging/catalog/sql-head'){
     if(Object.keys(q).some(key=>key!=='scope'))fail('INVALID_HEAD_REQUEST',422);
     const head=await repository.readPublicCatalog(claims,{scope:q.scope});

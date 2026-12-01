@@ -150,7 +150,7 @@ export class PostgresRepository {
    return receipt;
   });
  }
- async publish(claims,{requestId,snapshot,expectedRevision,ratingsRevision=null,ratingsSnapshotHash=null},{committedMedia=false}={}) {
+ async publish(claims,{requestId,snapshot,expectedRevision,ratingsRevision=null,ratingsSnapshotHash=null},{committedMedia=false,capsuleProofs=null}={}) {
   validateSnapshot(snapshot);
   const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title','byteLength','mime',...(committedMedia?['capsuleRoots','course',...catalogMetadataFields]:[])]);
   if(Object.keys(snapshot).some(k=>!top.has(k))||snapshot.items.some(r=>(!committedMedia&&!r.contentId.startsWith('synthetic-'))||Object.keys(r).some(k=>!itemKeys.has(k))||((r.mime!==undefined||r.byteLength!==undefined)&&!transferDescriptor(r))||r.dependencies.some(d=>Object.keys(d).some(k=>!['contentId','revisionId','sha256'].includes(k)))))fail(committedMedia?'INVALID_PUBLICATION':'SYNTHETIC_PUBLIC_SCHEMA_REQUIRED',422);
@@ -171,6 +171,10 @@ export class PostgresRepository {
   return this.transaction(async c=>{
    const actor=await this.session(claims.sid,c);checkSession(actor,claims,this.clock());
    if(!(committedMedia?['OWNER','ADMIN']:['OWNER','ADMIN','AUTHOR']).includes(actor.role))fail('PUBLISH_DENIED',403);
+   if (capsuleProofs) {
+    if (!committedMedia) fail('CAPSULE_CAPABILITY_REQUIRES_MEDIA');
+    await capsuleProofs.assertSnapshot(c,snapshot);
+   }
    const oldReceipt=(await c.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[receiptKey])).rows[0];
    if(oldReceipt){if(oldReceipt.fingerprint!==fingerprint)fail('IDEMPOTENCY_CONFLICT',409);return oldReceipt.payload;}
    if (committedMedia) {

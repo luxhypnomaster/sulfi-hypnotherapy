@@ -78,7 +78,7 @@ export class DriveBinaryStore {
   Object.assign(this,{folderId,ownerPermissionId,accessToken:credential,request,clock});
  }
 
- async #send(endpoint, options = {}) {
+ async #send(endpoint, options = {}, timeoutMs=20000) {
   let token;
   try { token = await this.accessToken(); } catch { fail('DRIVE_AUTH_REQUIRED'); }
   if (typeof token !== 'string' || !/^[A-Za-z0-9_.-]{20,4096}$/.test(token)) fail('DRIVE_AUTH_REQUIRED');
@@ -87,7 +87,8 @@ export class DriveBinaryStore {
    response = await this.request(endpoint,{
     ...options,
     headers:{...options.headers,Authorization:'Bearer '+token},
-    redirect:'manual', signal:AbortSignal.timeout(20000),
+    redirect:'manual', signal:options.signal
+     ? AbortSignal.any([options.signal,AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
    });
   } catch { fail('DRIVE_NETWORK'); }
   if (response.status === 429 || response.status >= 500) fail('DRIVE_RETRY_REQUIRED');
@@ -95,9 +96,9 @@ export class DriveBinaryStore {
   return response;
  }
 
- async #readMetadata(id, publicRead = false) {
+ async #readMetadata(id, publicRead = false, includeVersion = false) {
   if (!isId(id)) fail('DRIVE_ID_INVALID');
-  const params = new URLSearchParams({fields:metadataFields});
+  const params = new URLSearchParams({fields:metadataFields+(includeVersion?',version':'')});
   const response = await this.#send(origin+'/drive/v3/files/'+encodeURIComponent(id)+'?'+params);
   if (response.status === 404) fail('DRIVE_FILE_NOT_FOUND',404);
   if (response.status !== 200) fail('DRIVE_METADATA_FAILED');
@@ -138,8 +139,8 @@ export class DriveBinaryStore {
   if (folder.mimeType !== 'application/vnd.google-apps.folder') fail('DRIVE_FOLDER_REQUIRED');
  }
 
- async #checkFile(id, descriptor, verifyHash, publicRead = false) {
-  const row = await this.#readMetadata(id, publicRead);
+ async #checkFile(id, descriptor, verifyHash, publicRead = false, includeVersion = false) {
+  const row = await this.#readMetadata(id, publicRead, includeVersion);
   if (!Array.isArray(row.parents) || row.parents.length !== 1 ||
       row.parents[0] !== this.folderId || row.mimeType !== descriptor.mime ||
       row.size !== String(descriptor.byteLength)) fail('DRIVE_METADATA_MISMATCH');
@@ -248,6 +249,29 @@ export class DriveBinaryStore {
    await this.#checkFile(privateLocation.fileId, descriptor, true);
   }
   return {offset:descriptor.byteLength,committed:true};
+ }
+
+ async capsuleObjectVersion(fileId,descriptor) {
+  validateDescriptor(descriptor);
+  if (descriptor.mime!=='application/zip') fail('CAPSULE_DESCRIPTOR_INVALID',422);
+  await this.checkFolder();
+  const {version}=await this.#checkFile(fileId,descriptor,true,false,true);
+  if (typeof version!=='string' || !/^[1-9][0-9]{0,19}$/.test(version)) fail('CAPSULE_STORAGE_VERSION_INVALID');
+  return version;
+ }
+
+ async openCapsuleObject(fileId,descriptor,{signal}={}) {
+  const version=await this.capsuleObjectVersion(fileId,descriptor);
+  const response=await this.#send(origin+'/drive/v3/files/'+encodeURIComponent(fileId)+'?alt=media',{
+   headers:{'Accept-Encoding':'identity'},signal,
+  },120000);
+  const length=response.headers.get('Content-Length'),encoding=response.headers.get('Content-Encoding');
+  if (response.status!==200 || !response.body || response.headers.has('Content-Range') ||
+      (length!==null && length!==String(descriptor.byteLength)) || (encoding!==null && encoding!=='identity')) {
+   await response.body?.cancel();
+   fail('CAPSULE_STORAGE_READ_FAILED');
+  }
+  return {version,stream:response.body};
  }
 
  async readRange(fileId, descriptor, offset, length) {
