@@ -46,10 +46,16 @@ class Course22Drafts extends StatefulWidget {
     required this.controller,
     this.personal = false,
     this.initialPlan = false,
+    this.onAddCourse,
+    this.libraryView = false,
+    this.libraryHeader,
   });
   final SessionController controller;
   final bool personal;
   final bool initialPlan;
+  final Future<void> Function(BuildContext)? onAddCourse;
+  final bool libraryView;
+  final Widget? libraryHeader;
   @override
   State<Course22Drafts> createState() => _Course22DraftsState();
 }
@@ -200,24 +206,23 @@ class _Course22DraftsState extends State<Course22Drafts> {
     if (owner != widget.controller.transferOwner) {
       return const Scaffold(body: Center(child: Text('Аккаунт изменён')));
     }
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(showPlan ? 'Мои курсы' : personal ? 'Личные курсы' : 'Курсы'),
-        actions: [
-          if (personal && !showPlan)
-            TextButton(
-              onPressed: busy ? null : () => setState(() => showPlan = true),
-              child: const Text('Мои курсы'),
-            ),
-        ],
-      ),
-      body: Column(
+    final content = Column(
         children: [
           if (error != null) Text(error!),
           if (busy) const LinearProgressIndicator(),
           if (showPlan) ...[
             FilledButton(
-              onPressed: busy ? null : () => setState(() => showPlan = false),
+              onPressed: busy ? null : () async {
+                final openLibrary = widget.onAddCourse;
+                if (openLibrary == null) {
+                  setState(() => showPlan = false);
+                  return;
+                }
+                await openLibrary(context);
+                if (!mounted || owner != widget.controller.transferOwner) return;
+                setState(() => busy = true);
+                await load();
+              },
               child: const Text('Добавить курс'),
             ),
             Expanded(
@@ -266,16 +271,22 @@ class _Course22DraftsState extends State<Course22Drafts> {
             Expanded(
               child: ListView(
                 children: [
-                  FilledButton(
-                    onPressed: busy ? null : () => open(),
-                    child: Text(personal ? 'Создать свой курс' : 'Создать курс'),
-                  ),
+                  if (widget.libraryHeader != null) widget.libraryHeader!,
+                  if (!widget.libraryView)
+                    FilledButton(
+                      onPressed: busy ? null : () => open(),
+                      child: Text(personal ? 'Создать свой курс' : 'Создать курс'),
+                    ),
+                  if (widget.libraryView && drafts.isEmpty && !busy)
+                    const ListTile(title: Text('Личных курсов пока нет')),
                   for (final d in drafts)
                     ListTile(
                       leading: Course22Cover(controller: widget.controller, cover: d['localCover'], height: 48),
                       title: Text(d['title']),
                       subtitle: Text([if ((d['annotation'] as String? ?? '').isNotEmpty) d['annotation'], '${(d['programRefs'] as List).length} программ'].join('\n')),
-                      onTap: busy ? null : () => open(d['contentId']),
+                      onTap: busy ? null : () => widget.libraryView
+                          ? runCourse(d['contentId'])
+                          : open(d['contentId']),
                       trailing: personal
                           ? IconButton(
                               tooltip: plan.contains(d['contentId'])
@@ -296,7 +307,20 @@ class _Course22DraftsState extends State<Course22Drafts> {
               ),
             ),
         ],
+    );
+    if (widget.libraryView) return content;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(showPlan ? 'Мои курсы' : personal ? 'Личные курсы' : 'Курсы'),
+        actions: [
+          if (personal && !showPlan)
+            TextButton(
+              onPressed: busy ? null : () => setState(() => showPlan = true),
+              child: const Text('Мои курсы'),
+            ),
+        ],
       ),
+      body: content,
     );
   }
 }

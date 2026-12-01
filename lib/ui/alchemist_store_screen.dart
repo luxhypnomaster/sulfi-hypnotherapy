@@ -21,8 +21,9 @@ import 'rating22_summary.dart';
 
 /// No automatic media transfer: loading cards only fetches metadata.
 class AlchemistStoreScreen extends StatefulWidget {
-  const AlchemistStoreScreen({super.key, required this.controller});
+  const AlchemistStoreScreen({super.key, required this.controller, this.productKind});
   final SessionController controller;
+  final String? productKind;
   @override
   State<AlchemistStoreScreen> createState() => _AlchemistStoreScreenState();
 }
@@ -191,6 +192,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
   @override
   void initState() {
     super.initState();
+    kind = widget.productKind;
     _scope = widget.controller.diary?.api?.readerScope ?? 'public';
     authenticated = widget.controller.diary?.authenticated ?? false;
     widget.controller.diary?.addListener(accountChanged);
@@ -381,7 +383,11 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
 
   @override
   Widget build(BuildContext context) => LeatherScaffold(
-    title: 'Облачный каталог',
+    title: switch (widget.productKind) {
+      'course' => 'Официальные курсы',
+      'template' => 'Официальные программы',
+      _ => 'Облачный каталог',
+    },
     child: RefreshIndicator(
       onRefresh: load,
       child: ListView(
@@ -400,7 +406,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
                   ? null
                   : () => checkP22Catalogue(staging),
             ),
-          if (widget.controller.p22Media != null &&
+          if (widget.productKind == null && widget.controller.p22Media != null &&
               widget.controller.p22Catalog != null)
             TextButton.icon(
               icon: const Icon(Icons.download_outlined),
@@ -507,7 +513,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
               ),
             ],
           ),
-          DropdownButton<String?>(
+          if (widget.productKind == null) DropdownButton<String?>(
             value: kind,
             isExpanded: true,
             items: [
@@ -546,7 +552,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
             ),
           if (error != null)
             Text(error!, style: const TextStyle(color: neonPink)),
-          for (final c in cards)
+          for (final c in cards.where((c) => widget.productKind == null || c['type'] == widget.productKind))
             ListTile(
               leading: c['card']['coverAssetId'] == null
                   ? null
