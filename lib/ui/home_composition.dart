@@ -277,12 +277,14 @@ class HomeComposition extends StatelessWidget {
                     ignoring: previewEntry != null,
                     child: DiaryHomeBoard(
                       diary: homeDiary,
-                      management: controller.policy.clientEdition
-                          ? null
-                          : homeDiary,
+                      management: !controller.policy.clientEdition &&
+                              (controller.policy.isAuthor || controller.project22?.admin == true)
+                          ? homeDiary
+                          : null,
                       managementSignal: ManagementSignal.fromOverview(
                         controller.project22?.overview,
                         DateTime.now(),
+                        stale: controller.project22?.stale ?? true,
                       ),
                       child: LayoutBuilder(
                         builder: (context, content) {
