@@ -17,6 +17,8 @@ class SignalFixture {
   int epoch = 1, overviewCalls = 0, backupCalls = 0;
   bool allowed = true, denied = false, offline = false, unseen = true;
   String? used = '8000000000000000000', limit = '10000000000000000000';
+  bool denyOverview = false;
+  Completer<void>? holdBackup, backupStarted;
 
   P22StagingClient client() => P22StagingClient(
     db: f.db, owner: () => account, epoch: () => epoch,
@@ -33,6 +35,7 @@ class SignalFixture {
       }
       if (action == 'overview') {
         overviewCalls++;
+        if (denyOverview) return const DiaryResponse(403, '{"error":"ADMIN_SCOPE_DENIED"}');
         return response({'source': 'authoritative-sql', 'observedAt': now.toIso8601String(),
           'accounts': 2, 'blockedInstallations': 4, 'pendingProjectionEvents': 9,
           'catalogRevision': 12, 'driveQuota': used == null ? null : {
@@ -42,13 +45,16 @@ class SignalFixture {
       }
       if (action == 'list') {
         backupCalls++;
-        return response({
+        final result = response({
           'items': [], 'lastRecovery': {'status': 'PASS'}, 'recoveryAlert': unseen,
           'unseenRecoveryIds': [if (unseen) 'event-1'],
           'unacknowledgedRecovery': [if (unseen) {
             'eventId': 'event-1', 'status': 'PASS', 'at': now.millisecondsSinceEpoch,
           }],
         });
+        backupStarted?.complete();
+        await holdBackup?.future;
+        return result;
       }
       throw StateError('Unexpected endpoint');
     },
@@ -128,4 +134,52 @@ void main() {
     expect(second.hasProblem, isFalse);
     expect(second.metric('server', 'drive'), isNull);
   });
+
+  test('explicit admin denial stops secondary reads until manual verified refresh', () async {
+    final f = await Fixture15.open();
+    addTearDown(f.close);
+    final fixture = SignalFixture(f);
+    final signals = fixture.signals();
+    addTearDown(signals.dispose);
+    await signals.refresh();
+    expect(signals.hasProblem, isTrue);
+    fixture.denyOverview = true;
+    final calls = fixture.backupCalls;
+    await signals.refresh(force: true);
+    expect(fixture.backupCalls, calls);
+    expect(signals.hasProblem, isFalse);
+    expect(signals.metric('server', 'drive'), isNull);
+    await signals.refresh();
+    await expectLater(signals.backupForDetails(), throwsA(anything));
+    expect(fixture.backupCalls, calls);
+    fixture.denyOverview = false;
+    await signals.refresh(force: true);
+    expect(fixture.backupCalls, calls + 1);
+    expect(signals.hasProblem, isTrue);
+  });
+
+  test('concurrent backup details coalesce and late read cannot overwrite newer command readback', () async {
+    final f = await Fixture15.open();
+    addTearDown(f.close);
+    final fixture = SignalFixture(f);
+    final signals = fixture.signals();
+    addTearDown(signals.dispose);
+    await signals.refresh();
+    fixture.holdBackup = Completer<void>();
+    fixture.backupStarted = Completer<void>();
+    final first = signals.backupForDetails(force: true);
+    await fixture.backupStarted!.future;
+    final second = signals.backupForDetails(force: true);
+    final calls = fixture.backupCalls;
+    final latest = (items: <P22BackupRecord>[], recoveryAlert: false,
+      lastRecovery: 'PASS', unacknowledged: <P22RecoveryEvent>[],
+      policy: null as Map<String, int>?);
+    await signals.observeBackup(latest);
+    fixture.holdBackup!.complete();
+    final results = await Future.wait([first, second]);
+    expect(fixture.backupCalls, calls);
+    expect(results.every((value) => !value.recoveryAlert), isTrue);
+    expect(signals.backupProblem, isFalse);
+  });
+
 }
