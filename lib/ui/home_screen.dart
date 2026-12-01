@@ -19,7 +19,7 @@ import 'templates_modules_screen.dart';
 import 'product_library_screen.dart';
 import 'course22_editor.dart';
 import 'home_composition.dart';
-import 'feedback22_screen.dart';
+import 'program_rating_screen.dart';
 import '../services/library_service.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -195,6 +195,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _start() async {
     SessionRun? repeat;
     await _run(() async {
+      final openingOwner = c.transferOwner;
+      final openingGeneration = c.diary?.api?.identityGeneration ?? 0;
       await widget.player.stop();
       final engine = sessionAudioHandler != null
           ? await sessionAudioHandler!.startSession()
@@ -217,12 +219,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           final finished = c.runs.where((r) => r.id == finishedId).firstOrNull;
           if (c.policy.clientEdition &&
               finished?.status == RunStatus.completed &&
+              openingOwner == c.transferOwner &&
+              openingGeneration == (c.diary?.api?.identityGeneration ?? 0) &&
               c.feedback22 != null) {
             await Navigator.push<void>(
               context,
               MaterialPageRoute(
                 builder: (_) =>
-                    Feedback22Screen(store: c.feedback22!, run: finished!),
+                    ProgramRatingScreen(store: c.feedback22!, run: finished!),
               ),
             );
           }
