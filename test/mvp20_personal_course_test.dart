@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:crypto/crypto.dart';
+import 'package:sulfi_hypnotherapy/models/diary_entry.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sulfi_hypnotherapy/ui/course22_editor.dart';
 import 'package:sulfi_hypnotherapy/data/diary_repository.dart';
@@ -13,7 +15,39 @@ import 'package:sulfi_hypnotherapy/ui/templates_modules_screen.dart';
 import 'support/task15_fixture.dart';
 import 'support/task15_harness.dart';
 
+// Widget tests exercise the real editor, SQLite and retained file reference.
+// Native image decoding is tested separately in a non-widget async test.
+class _PreparedCoverStore extends DiaryMediaStore {
+  _PreparedCoverStore(super.directory, this.block)
+    : super(pick: (_) async => null, probe: (_) async => null);
+  final DiaryBlock block;
+  @override
+  Future<DiaryBlock?> import(DiaryBlockType type, {String? blockId}) async {
+    if (type != DiaryBlockType.image) throw StateError('Expected image');
+    return block;
+  }
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('MVP20 cover bytes decode and copy through existing image importer', () async {
+    final dir = await Directory.systemTemp.createTemp('course-cover');
+    final source = File('test/fixtures/task16b_cover.png');
+    try {
+      final store = DiaryMediaStore(dir, pick: (_) async =>
+        (name: 'cover.png', path: source.path), probe: (_) async => null);
+      final result = (await store.import(DiaryBlockType.image))!;
+      final bytes = await source.readAsBytes();
+      expect(result.media!.hash, sha256.convert(bytes).toString());
+      expect(result.width, greaterThan(0));
+      expect(result.height, greaterThan(0));
+      expect(await store.file(result.media)!.readAsBytes(), bytes);
+      expect(await source.exists(), true);
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(seconds: 30)));
+
   testWidgets('MVP20 client creates and reopens a personal course offline',
       (t) async {
     final f = (await t.runAsync(() => Fixture15.open(client: true)))!;
@@ -139,14 +173,22 @@ void main() {
       await t.runAsync(f.close);
     }
   });
-  testWidgets('MVP20 course cover is imported, saved, reopened and detached without deleting its bytes', (t) async {
+  testWidgets('MVP20 editor saves, reopens and detaches a prepared cover without deleting its bytes', (t) async {
     final f = (await t.runAsync(() => Fixture15.open(client: true)))!;
     final source = File('test/fixtures/task16b_cover.png');
-    final media = DiaryMediaStore(
-      Directory('${f.root.path}/diary'),
-      pick: (_) async => (name: 'cover.png', path: source.path),
-      probe: (_) async => null,
-    );
+    final media = (await t.runAsync(() async {
+      final dir = Directory('${f.root.path}/diary');
+      await dir.create(recursive: true);
+      final file = await source.copy('${dir.path}/prepared-cover.png');
+      final bytes = await file.readAsBytes();
+      return _PreparedCoverStore(dir, DiaryBlock(
+        id: 'cover-block',
+        type: DiaryBlockType.image,
+        media: DiaryMedia(assetId: 'cover', mime: 'image/png',
+          bytes: bytes.length, localPath: file.path,
+          hash: sha256.convert(bytes).toString()),
+      ));
+    }))!;
     final diary = DiaryController(
       DiaryRepository(f.db),
       policy: f.c.policy,
@@ -176,29 +218,10 @@ void main() {
       });
       await show15(t, f, Course22Editor(controller: c, personal: true));
       await t.enterText(find.byKey(const Key('course22-title')), 'Курс с обложкой');
-      // Decode on the real I/O zone, not while pumpAndSettle waits for
-      // an indefinite progress animation in the fake widget clock.
       await t.ensureVisible(find.text('Выбрать обложку'));
       await t.pumpAndSettle();
-      final choose = t.widget<OutlinedButton>(
-        find.widgetWithText(OutlinedButton, 'Выбрать обложку'),
-      ).onPressed!;
-      await t.runAsync(() async {
-        choose();
-        final deadline = DateTime.now().add(const Duration(seconds: 10));
-        while (DateTime.now().isBefore(deadline)) {
-          if (await media.directory.exists() &&
-              (await media.directory.list().toList()).any(
-                (f) => f.path.endsWith('.png'),
-              )) {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-            return;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 25));
-        }
-        fail('Cover import did not produce a verified local image');
-      });
-      await t.pump();
+      await t.tap(find.text('Выбрать обложку'));
+      await io15(t);
       expect(find.text('Убрать обложку'), findsOneWidget);
       await scrollTo(find.byType(DropdownButton<String>));
       await t.tap(find.byType(DropdownButton<String>));
