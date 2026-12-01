@@ -472,9 +472,8 @@ void main() {
         expect(draft.contentLinks.single.key.digest, hasLength(64));
         expect(draft.extra['futureRoot'], {'keep': true});
         final link = draft.contentLinks.single;
-        final label = (draft.extra['localContentLinkLabels'] as Map).values.single;
-        expect(label, isA<String>());
-        expect((label as String).isNotEmpty, true);
+        final label = (draft.extra['localContentLinkLabels'] as Map).values.single as String;
+        expect(label.isNotEmpty, true);
         final attached = find.byKey(ValueKey('diary-attached-${link.key.token}'));
         expect(attached, findsOneWidget);
         expect(find.descendant(of: attached, matching: find.text(label)), findsOneWidget);
