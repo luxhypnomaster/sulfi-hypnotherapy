@@ -1,3 +1,4 @@
+import 'catalog22_batch_screen.dart';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -852,6 +853,19 @@ class _AlchemistCatalogScreenState extends State<AlchemistCatalogScreen> {
                       icon: const Icon(Icons.playlist_add),
                       label: const Text('Текущая сессия'),
                     ),
+                    if (widget.service.controller.project22 != null)
+                      TextButton.icon(
+                        icon: const Icon(Icons.checklist),
+                        label: const Text('Массовые операции'),
+                        onPressed: () async {
+                          await Navigator.push<void>(context, MaterialPageRoute(
+                            builder: (_) => Catalog22BatchScreen(
+                              controller: widget.service.controller,
+                            ),
+                          ));
+                          if (mounted) await load();
+                        },
+                      ),
                     TextButton.icon(
                       onPressed: createCollection,
                       icon: const Icon(Icons.add),
