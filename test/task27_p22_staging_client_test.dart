@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sulfi_hypnotherapy/services/p22_package_transfer.dart';
+import 'package:sulfi_hypnotherapy/models/content_revision.dart';
 import 'package:sulfi_hypnotherapy/services/alchemist_errors.dart';
 import 'package:sulfi_hypnotherapy/services/diary_api.dart';
 import 'package:sulfi_hypnotherapy/services/p22_staging_client.dart';
@@ -160,6 +162,98 @@ void main() {
       );
       expect(exchanges, 2);
       expect(reads, 3);
+    },
+  );
+
+  test(
+    'P22 recovers a capsule publication after editorial metadata changes',
+    () async {
+      final f = await Fixture15.open();
+      addTearDown(f.close);
+      final now = DateTime.utc(2026, 11, 30);
+      final original = <String, dynamic>{
+        'contentId': 'example',
+        'revisionId': 'original',
+        'sha256': 'a' * 64,
+        'byteLength': 3,
+        'mime': 'application/zip',
+        'title': 'Original',
+        'dependencies': <Object>[],
+        'capsuleRoots': <Object>[],
+      };
+      final command = P22PackageTransfer.capsuleUpload(original);
+      final receipt = {
+        'verified': true,
+        'direction': 'upload',
+        'operationId': command['operationId'],
+        'manifestHash': command['manifestHash'],
+      };
+      final current = {
+        ...original,
+        'authorDisplayName': 'New public display name',
+        'categoryIds': ['training'],
+        'tags': ['sleep'],
+        'language': 'en',
+        'metadataRevisionId': 'b' * 64,
+      };
+      final snapshot = {
+        'schemaVersion': 1,
+        'scope': P22StagingClient.scope,
+        'catalogRevision': 2,
+        'items': [current],
+      };
+      final head = {
+        'catalogRevision': 2,
+        'snapshotId': 'sha256-${contentDigest(snapshot)}',
+        'snapshotHash': contentDigest(snapshot),
+      };
+      final client = P22StagingClient(
+        db: f.db,
+        owner: () => 'existing-owner',
+        epoch: () => 1,
+        clock: () => now,
+        googleCredential: () async => 'fixture-id',
+        request: (_, uri, _, _) async {
+          final response = switch (uri.path) {
+            '/_staging/session/google' => {
+              'token': 'fixture-session',
+              'expiresAt': now.millisecondsSinceEpoch + 240000,
+            },
+            '/_staging/catalog/sql-head' => {
+              'source': 'authoritative-sql',
+              'head': head,
+            },
+            '/_staging/catalog/snapshot' => {'snapshot': snapshot},
+            _ => throw StateError('Unexpected P22 request ${uri.path}'),
+          };
+          return DiaryResponse(200, jsonEncode(response));
+        },
+      );
+      final package = P22PackageTransfer(client, f.c.capsules!);
+      expect(
+        await package.publishCapsule(
+          original,
+          receipt,
+          interrupted: () => false,
+        ),
+        head,
+      );
+      final distinct = {...original, 'revisionId': 'different'};
+      final distinctCommand = P22PackageTransfer.capsuleUpload(distinct);
+      await expectLater(
+        package.publishCapsule(distinct, {
+          ...receipt,
+          'operationId': distinctCommand['operationId'],
+          'manifestHash': distinctCommand['manifestHash'],
+        }, interrupted: () => false),
+        throwsA(
+          isA<AlchemistFailure>().having(
+            (e) => e.code,
+            'code',
+            'P22_CAPSULE_ALREADY_PUBLISHED',
+          ),
+        ),
+      );
     },
   );
 

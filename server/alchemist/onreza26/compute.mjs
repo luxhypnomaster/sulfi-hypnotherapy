@@ -15,6 +15,7 @@ import {driveOAuthVault,vaultDriveCredential} from './adapters/drive_oauth_vault
 
 const backupPrefix='/_staging/admin/backup/';
 const adminRoutes = new Set(['/_staging/admin/overview','/_staging/admin/installation']);
+const metadataRoutes=new Set(['/_staging/catalog/metadata-preview','/_staging/catalog/metadata-apply']);
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
 export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,backup=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
@@ -28,7 +29,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
    const backupAction=backup && req.url?.startsWith(backupPrefix) && req.url.slice(backupPrefix.length);
    if(!(backupAction && backupActions.has(backupAction)) && !['/_staging/session/restore','/_staging/session/google','/_staging/catalog/publish',
     '/_staging/catalog/sql-head','/_staging/catalog/snapshot','/_staging/ops/migrate'].includes(req.url)
-    && !(packageMedia && (packageMediaPath(req.url)||req.url==='/_staging/catalog/publish-committed')) && !(packageGate && transferRoutes.has(req.url)) && !(admin && adminRoutes.has(req.url)))return reply(404,{error:'NOT_FOUND'});
+    && !(packageMedia && (packageMediaPath(req.url)||metadataRoutes.has(req.url)||req.url==='/_staging/catalog/publish-committed')) && !(packageGate && transferRoutes.has(req.url)) && !(admin && adminRoutes.has(req.url)))return reply(404,{error:'NOT_FOUND'});
    if(packageMedia && req.url==='/_staging/catalog/publish')return reply(404,{error:'NOT_FOUND'});
    if(req.method!=='POST')return reply(405,{error:'METHOD_NOT_ALLOWED'});
    if(!enabled||!repository)fail('STAGING_SYNTHETIC_DISABLED');
@@ -75,6 +76,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
     const token = sign({iss:sessionIssuer,aud:'protocol22-staging',kind:'session',sub:s.uid,sid:s.sid,iid:s.iid,rv:s.roleVersion,scopes:s.scopes,iat:clock(),exp},sessionKey);
     return reply(200, googleRestore ? {token, uid:s.uid, role:s.role, expiresAt:exp * 1000} : {token});
    }
+   if(metadataRoutes.has(req.url)) return reply(200,await repository.editPublicMetadata(claims,q,{apply:req.url.endsWith('/metadata-apply'),previewKey:sessionKey}));
    if(req.url==='/_staging/catalog/publish-committed') return reply(200,await repository.publish(claims,q,{committedMedia:true}));
    if(req.url==='/_staging/catalog/sql-head'){
     if(Object.keys(q).some(key=>key!=='scope'))fail('INVALID_HEAD_REQUEST',422);

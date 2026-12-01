@@ -239,7 +239,19 @@ class P22PackageTransfer {
         .where((entry) => entry['contentId'] == item['contentId'])
         .firstOrNull;
     if (previous != null) {
-      if (contentDigest(previous) != contentDigest(item)) {
+      const editorialFields = {
+        'authorDisplayName',
+        'categoryIds',
+        'tags',
+        'language',
+        'metadataRevisionId',
+      };
+      Map<String, dynamic> publicationFields(Map<String, dynamic> card) => {
+        for (final entry in card.entries)
+          if (!editorialFields.contains(entry.key)) entry.key: entry.value,
+      };
+      if (contentDigest(publicationFields(previous)) !=
+          contentDigest(publicationFields(item))) {
         throw AlchemistFailure.server(409, 'P22_CAPSULE_ALREADY_PUBLISHED');
       }
       return head!;

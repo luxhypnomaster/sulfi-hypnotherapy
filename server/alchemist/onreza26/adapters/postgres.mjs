@@ -3,7 +3,9 @@ import {readFile} from 'node:fs/promises';
 import {digest,validateSnapshot} from '../core/contracts.mjs';
 import {fail,checkSession} from '../core/security.mjs';
 import {identifier,transferDescriptor} from '../core/package_manifest.mjs';
+import {catalogMetadataFields,matchesMetadataPreview,metadataProjection,parseMetadataEdit,projectMetadataEdit} from '../core/catalog_metadata.mjs';
 const number=v=>Number(v);
+const catalogContentHash=({schemaVersion,scope,items})=>digest({schemaVersion,scope,items});
 export class PostgresRepository {
  constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{},googleAudience=null,ownerSubjects=[],syntheticOwner=null}={}) {
   Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner});
@@ -96,22 +98,61 @@ export class PostgresRepository {
    if (snapshotId === undefined) return head;
    // A stale HEAD must be refreshed. Historical IDs are not a data access grant.
    if (snapshotId !== head.snapshotId) fail('HEAD_CHANGED',409);
-   const selected = await client.query(
-    'SELECT sha,payload FROM p22_stage26.snapshots WHERE id=$1 AND scope=$2',
-    [snapshotId,scope]);
-   const snapshot = selected.rows[0];
-   if (!snapshot || snapshot.sha !== head.snapshotHash ||
-       digest(snapshot.payload) !== head.snapshotHash ||
-       snapshot.payload.scope !== scope ||
-       snapshot.payload.catalogRevision !== head.catalogRevision) {
-    fail('SNAPSHOT_INTEGRITY_FAILURE');
+   return this.catalogSnapshot(client,head);
+  });
+ }
+ async catalogSnapshot(client,head) {
+  const snapshot=(await client.query(
+   'SELECT sha,payload FROM p22_stage26.snapshots WHERE id=$1 AND scope=$2',
+   [head.snapshotId,head.scope])).rows[0];
+  if (!snapshot || snapshot.sha!==head.snapshotHash || digest(snapshot.payload)!==head.snapshotHash ||
+      snapshot.payload.scope!==head.scope || snapshot.payload.catalogRevision!==head.catalogRevision) {
+   fail('SNAPSHOT_INTEGRITY_FAILURE');
+  }
+  return snapshot.payload;
+ }
+ async editPublicMetadata(claims,input,{apply,previewKey}) {
+  const q=parseMetadataEdit(input,apply);
+  const fingerprint=apply ? digest(q) : null;
+  const receiptKey='catalog-metadata:'+claims.sub+':'+q.requestId;
+  return this.transaction(async c=>{
+   const actor=await this.session(claims.sid,c);
+   checkSession(actor,claims,this.clock());
+   if (!['OWNER','ADMIN'].includes(actor.role)) fail('PUBLISH_DENIED',403);
+   if (apply) {
+    const prior=(await c.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[receiptKey])).rows[0];
+    if (prior) {
+     if (prior.fingerprint!==fingerprint) fail('IDEMPOTENCY_CONFLICT',409);
+     return prior.payload;
+    }
    }
-   return snapshot.payload;
+   const current=(await c.query('SELECT version,payload FROM p22_stage26.heads WHERE scope=$1 FOR UPDATE',[q.scope])).rows[0];
+   if (number(current?.version)!==q.expectedCatalogRevision) fail('REVISION_CONFLICT',409);
+   if (current.payload.scope!==q.scope || current.payload.catalogRevision!==q.expectedCatalogRevision) fail('HEAD_INTEGRITY_FAILURE');
+   const previous=await this.catalogSnapshot(c,current.payload);
+   const item=previous.items.find(value=>value.contentId===q.contentId && value.revisionId===q.revisionId);
+   if (!item) fail('CATALOG_REVISION_NOT_CURRENT',409);
+   if ((item.metadataRevisionId ?? null)!==q.expectedMetadataRevisionId) fail('METADATA_REVISION_CONFLICT',409);
+   const prepared=projectMetadataEdit(q,actor,item,previewKey);
+   if (!apply) return prepared;
+   if (!matchesMetadataPreview(q.previewId,prepared.previewId)) fail('METADATA_PREVIEW_CHANGED',409);
+   const {metadataRevisionId}=prepared.preview;
+   let head=current.payload;
+   if (metadataRevisionId!==item.metadataRevisionId) {
+    head=await this.commitCatalogSnapshot(c,{
+     ...previous,catalogRevision:q.expectedCatalogRevision+1,createdAt:new Date(this.clock()*1000).toISOString(),
+     items:previous.items.map(value=>value===item ? {...item,...q.metadata,metadataRevisionId} : value),
+    });
+   }
+   const receipt={source:'authoritative-sql',requestId:q.requestId,contentId:q.contentId,
+    revisionId:q.revisionId,metadataRevisionId,head};
+   await c.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3)',[receiptKey,fingerprint,receipt]);
+   return receipt;
   });
  }
  async publish(claims,{requestId,snapshot,expectedRevision,ratingsRevision=null,ratingsSnapshotHash=null},{committedMedia=false}={}) {
   validateSnapshot(snapshot);
-  const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title','byteLength','mime',...(committedMedia?['capsuleRoots']:[])]);
+  const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title','byteLength','mime',...(committedMedia?['capsuleRoots',...catalogMetadataFields]:[])]);
   if(Object.keys(snapshot).some(k=>!top.has(k))||snapshot.items.some(r=>(!committedMedia&&!r.contentId.startsWith('synthetic-'))||Object.keys(r).some(k=>!itemKeys.has(k))||((r.mime!==undefined||r.byteLength!==undefined)&&!transferDescriptor(r))||r.dependencies.some(d=>Object.keys(d).some(k=>!['contentId','revisionId','sha256'].includes(k)))))fail(committedMedia?'INVALID_PUBLICATION':'SYNTHETIC_PUBLIC_SCHEMA_REQUIRED',422);
   if (committedMedia && snapshot.items.some(item => item.capsuleRoots !== undefined &&
       (!identifier(item.contentId) || item.mime !== 'application/zip' || item.revisionId !== item.sha256 ||
@@ -134,7 +175,7 @@ export class PostgresRepository {
    if(oldReceipt){if(oldReceipt.fingerprint!==fingerprint)fail('IDEMPOTENCY_CONFLICT',409);return oldReceipt.payload;}
    if (committedMedia) {
     for (const item of snapshot.items) {
-     const {title,...immutable}=item;
+     const immutable=Object.fromEntries(Object.entries(item).filter(([key])=>key!=='title' && !catalogMetadataFields.includes(key)));
      const reference=[item.contentId,item.revisionId,digest(immutable)];
      await c.query('INSERT INTO p22_stage26.catalog_media_revisions VALUES($1,$2,$3) ON CONFLICT DO NOTHING',reference);
      const matched=(await c.query('SELECT 1 FROM p22_stage26.catalog_media_revisions WHERE content_id=$1 AND revision_id=$2 AND fingerprint=$3',reference)).rows[0];
@@ -147,20 +188,35 @@ export class PostgresRepository {
     }
    }
    const current=(await c.query('SELECT * FROM p22_stage26.heads WHERE scope=$1 FOR UPDATE',[snapshot.scope])).rows[0];
-   const contentHash=digest({schemaVersion:snapshot.schemaVersion,scope:snapshot.scope,items:snapshot.items});
+   const contentHash=catalogContentHash(snapshot);
    if(current?.content_hash===contentHash){await c.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3)',[receiptKey,fingerprint,current.payload]);return current.payload;}
    if(number(current?.version||0)!==expectedRevision||snapshot.catalogRevision!==expectedRevision+1)fail('REVISION_CONFLICT',409);
-   const hash=digest(snapshot),id='sha256-'+hash;
-   await c.query('INSERT INTO p22_stage26.snapshots VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',[id,snapshot.scope,hash,snapshot]);
-   const readback=(await c.query('SELECT payload FROM p22_stage26.snapshots WHERE id=$1',[id])).rows[0];
-   if(digest(readback.payload)!==hash)fail('HASH_MISMATCH',422);
-   const head={scope:snapshot.scope,catalogRevision:snapshot.catalogRevision,snapshotId:id,snapshotHash:hash,schemaVersion:snapshot.schemaVersion,createdAt:snapshot.createdAt};
-   if(!head.createdAt||!Number.isFinite(Date.parse(head.createdAt)))fail('INVALID_DATE',422);
-   await c.query('INSERT INTO p22_stage26.heads VALUES($1,$2,$3,$4) ON CONFLICT(scope) DO UPDATE SET version=excluded.version,content_hash=excluded.content_hash,payload=excluded.payload',[head.scope,head.catalogRevision,contentHash,head]);
-   await this.inject('afterHeadBeforeOutbox');
-   await this.event(c,'head:'+head.scope,head.catalogRevision,head);
-   await c.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3)',[receiptKey,fingerprint,head]);return head;
+   if (committedMedia) {
+    const previous=current ? (await this.catalogSnapshot(c,current.payload)).items : [];
+    const byId=new Map(previous.map(item=>[item.contentId,item]));
+    for (const item of snapshot.items) {
+     const prior=byId.get(item.contentId);
+     if (digest(metadataProjection(item))!==digest(metadataProjection(prior?.revisionId===item.revisionId ? prior : null))) {
+      fail('METADATA_CAS_REQUIRED',409);
+     }
+    }
+   }
+   const head=await this.commitCatalogSnapshot(c,snapshot);
+   await c.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3)',[receiptKey,fingerprint,head]);
+   return head;
   });
+ }
+ async commitCatalogSnapshot(c,snapshot) {
+  const hash=digest(snapshot),id='sha256-'+hash;
+  await c.query('INSERT INTO p22_stage26.snapshots VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',[id,snapshot.scope,hash,snapshot]);
+  const readback=(await c.query('SELECT payload FROM p22_stage26.snapshots WHERE id=$1',[id])).rows[0];
+  if(digest(readback.payload)!==hash)fail('HASH_MISMATCH',422);
+  const head={scope:snapshot.scope,catalogRevision:snapshot.catalogRevision,snapshotId:id,snapshotHash:hash,schemaVersion:snapshot.schemaVersion,createdAt:snapshot.createdAt};
+  if(!head.createdAt||!Number.isFinite(Date.parse(head.createdAt)))fail('INVALID_DATE',422);
+  await c.query('INSERT INTO p22_stage26.heads VALUES($1,$2,$3,$4) ON CONFLICT(scope) DO UPDATE SET version=excluded.version,content_hash=excluded.content_hash,payload=excluded.payload',[head.scope,head.catalogRevision,catalogContentHash(snapshot),head]);
+  await this.inject('afterHeadBeforeOutbox');
+  await this.event(c,'head:'+head.scope,head.catalogRevision,head);
+  return head;
  }
  async pending(limit){return (await this.pool.query("SELECT id,key,version FROM p22_stage26.outbox WHERE state='PENDING' ORDER BY id LIMIT $1",[limit])).rows;}
  async pendingPublicHead() {
