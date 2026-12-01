@@ -225,7 +225,7 @@ void main() {
         await t.ensureVisible(finder);
         await t.pumpAndSettle();
       }
-      Future<void> save() async {
+      Future<void> save({bool succeed = true}) async {
         await scrollTo(find.text(saveLabel));
         await t.tap(find.text(saveLabel));
         // Reference scanning and file hash verification are real async I/O.
@@ -235,7 +235,7 @@ void main() {
             find.widgetWithText(OutlinedButton, saveLabel));
           if (button.onPressed != null) break;
         }
-        expect(find.text(savedLabel), findsOneWidget);
+        expect(find.text(succeed ? savedLabel : (client ? 'Не удалось сохранить личный курс.' : 'Не удалось сохранить черновик.')), findsOneWidget);
       }
       Future<void> reopen(String id) async {
         await t.pumpWidget(const SizedBox());
@@ -274,6 +274,15 @@ void main() {
         await io15(t);
         expect(await t.runAsync(() => File(firstPath).exists()), true);
         expect((await saved())['localCover'], first);
+        await t.runAsync(() => f.db.execute(
+          "CREATE TRIGGER reject_cover_save BEFORE INSERT ON app_settings "
+          "WHEN NEW.name GLOB 'course22_*draft:*' "
+          "BEGIN SELECT RAISE(ABORT, 'test write failure'); END",
+        ));
+        await save(succeed: false);
+        expect((await saved())['localCover'], first);
+        expect(await t.runAsync(() => File(firstPath).exists()), true);
+        await t.runAsync(() => f.db.execute('DROP TRIGGER reject_cover_save'));
         await save();
         final second = (await saved())['localCover'] as Map;
         final secondPath = second['localPath'] as String;
