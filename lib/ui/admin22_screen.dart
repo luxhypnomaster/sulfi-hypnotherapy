@@ -9,8 +9,7 @@ import '../models/session_plan.dart' show newId;
 import '../models/admin22_presentation.dart';
 import 'alchemist_catalog_screen.dart';
 import 'design.dart';
-
-export '../models/admin22_presentation.dart';
+import 'alchemist_sync_screen.dart';
 import '../services/p22_staging_client.dart';
 import '../services/project22_runtime.dart';
 import '../services/session_controller.dart';
@@ -18,6 +17,8 @@ import 'alchemist_store_screen.dart';
 import 'rating22_summary.dart';
 import 'vitrine_settings_screen.dart';
 import 'rating_policy22_screen.dart';
+
+export '../models/admin22_presentation.dart';
 
 const metricLabels22 = {
   'published': 'Опубликовано',
@@ -124,7 +125,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
     if (!allowed) return;
     final c = widget.controller;
     final originalGeneration = c.diary?.api?.identityGeneration ?? 0;
-    final p22 = id == 'server' && r?.admin == true ? c.p22Admin : null;
+    final p22 = id == 'server' ? c.p22Admin : null;
     final p22Epoch = p22?.epoch();
     final page = switch (id) {
       'publications' =>
@@ -184,11 +185,24 @@ class _Admin22ScreenState extends State<Admin22Screen> {
             operation: 'project.operations',
             listKey: 'jobs',
             allowRun: false,
+            header: Column(children: [
+              const Text('Серверные операции (прежний контракт)'),
+              TextButton(
+                onPressed: c.capsules != null && c.transferOwner != null
+                    ? () => AlchemistSyncScreen.open(navigator: Navigator.of(context), controller: c)
+                    : null,
+                child: const Text('Локальная очередь Android'),
+              ),
+            ]),
           ),
           RemotePanel22(
             runtime: r,
             operation: 'project.incidents',
             listKey: 'incidents',
+            header: const Column(children: [
+              Text('Журнал серверных инцидентов (прежний контракт)'),
+              OutlinedButton(onPressed: null, child: Text('Экспорт диагностического отчёта')),
+            ]),
           ),
         ],
       ),
@@ -425,10 +439,12 @@ class RemotePanel22 extends StatefulWidget {
     required this.operation,
     required this.listKey,
     this.allowRun = false,
+    this.header,
   });
   final Project22Runtime? runtime;
   final String operation, listKey;
   final bool allowRun;
+  final Widget? header;
   @override
   State<RemotePanel22> createState() => _RemotePanel22State();
 }
@@ -489,6 +505,7 @@ class _RemotePanel22State extends State<RemotePanel22> {
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.all(12),
     children: [
+      ?widget.header,
       if (status != null) Text(status!),
       TextButton(
         onPressed: busy || widget.runtime?.admin != true ? null : load,
@@ -497,9 +514,11 @@ class _RemotePanel22State extends State<RemotePanel22> {
       if (rows.isEmpty && !busy)
         Text(received ? 'Записей от источника нет' : 'Нет подтверждённых данных'),
       if (widget.operation == 'project.backups') ...const [
+        AdminMetricGrid22(id: 'backups'),
         OutlinedButton(onPressed: null, child: Text('Создать резервную копию')),
         OutlinedButton(onPressed: null, child: Text('Проверить целостность')),
         OutlinedButton(onPressed: null, child: Text('Изолированный тест восстановления')),
+        OutlinedButton(onPressed: null, child: Text('Подтвердить просмотр аварийного восстановления')),
         Text('Штатные команды P22 ожидают подключения проверенного API. Это не GAS6.'),
       ],
       for (final raw in rows.whereType<Map>())
