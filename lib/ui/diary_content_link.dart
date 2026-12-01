@@ -9,6 +9,7 @@ import '../services/local_content_catalog.dart';
 import 'content_catalog_screen.dart';
 import 'session_scope.dart';
 import 'session_actions.dart';
+import 'diary_content_picker.dart' show matchesDiaryCatalogReference;
 import 'modules_screen.dart';
 import 'templates_screen.dart';
 
@@ -25,6 +26,9 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
   bool get strictAvailability =>
       SessionScope.maybeOf(context)?.controller.project22Enabled == true;
   String? problem;
+  int refreshEpoch = 0;
+  String? resolvedOwner;
+  int? resolvedGeneration;
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -53,6 +57,8 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
     String? error;
     var available = false;
     final account = scope?.controller.transferOwner;
+    final generation = scope?.controller.diary?.api?.identityGeneration ?? 0;
+    final request = ++refreshEpoch;
     final strict = scope?.controller.project22Enabled == true;
     try {
       if (service != null) {
@@ -73,22 +79,21 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
             'digest': key.digest,
           },
         );
-        available =
-            card['logicalContentId'] == key.content.id &&
-            card['immutableRevisionId'] == key.revision &&
-            card['type'] == key.content.type.name &&
-            key.digest == key.revision;
+        available = matchesDiaryCatalogReference(widget.link, card);
       }
     } catch (_) {
       error = 'Точная ссылка недоступна или повреждена.';
     }
-    if (mounted &&
+    if (mounted && request == refreshEpoch &&
         account == scope?.controller.transferOwner &&
+        generation == (scope?.controller.diary?.api?.identityGeneration ?? 0) &&
         widget.link.key.token == key.token &&
         widget.link.key.digest == key.digest) {
       setState(() {
         installed = result;
         remoteVerified = available;
+        resolvedOwner = account;
+        resolvedGeneration = generation;
         problem =
             error ??
             (strict && result == null && !available
@@ -110,11 +115,36 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
       );
       return;
     }
+    final controller = scope!.controller;
+    final owner = controller.transferOwner;
+    final generation = controller.diary?.api?.identityGeneration ?? 0;
+    final link = widget.link;
+    bool sameIdentity() => mounted &&
+        owner == controller.transferOwner &&
+        generation == (controller.diary?.api?.identityGeneration ?? 0) &&
+        link.key.token == widget.link.key.token &&
+        link.key.digest == widget.link.key.digest;
+    void check() {
+      if (!sameIdentity()) throw const FormatException('ACCOUNT_CHANGED');
+    }
     setState(() => busy = true);
     await showActionError(context, () async {
+      if (resolvedOwner != owner || resolvedGeneration != generation) {
+        await refresh();
+      }
+      check();
+      if (strictAvailability && installed == null && !remoteVerified) {
+        throw const FormatException('Право установки не подтверждено');
+      }
       final r = installed;
+      if (r != null &&
+          !await LocalCatalogSource.installedRevision(controller.capsules!, r)) {
+        await refresh();
+        throw const FormatException('Редакция изменилась. Выберите материал заново.');
+      }
+      check();
       if (r != null && r.key.content.type == ContentType.track) {
-        final asset = scope!.controller.asset(r.key.content.id);
+        final asset = scope.controller.asset(r.key.content.id);
         if (asset != null) {
           await scope.player.toggle(
             asset,
@@ -129,7 +159,7 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
           MaterialPageRoute(
             builder: (_) => r.key.content.type == ContentType.module
                 ? ModulesScreen(
-                    controller: scope!.controller,
+                    controller: scope.controller,
                     player: scope.player,
                   )
                 : TemplatesScreen(
@@ -141,7 +171,7 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
         return;
       }
       if (const String.fromEnvironment('SULFI_ALCHEMIST_API').isNotEmpty) {
-        final c = scope!.controller,
+        final c = scope.controller,
             api = c.alchemistApi(authenticated: strictAvailability),
             key = widget.link.key;
         final card = await api.call('catalog.resolveReference', {
@@ -149,7 +179,10 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
           'revisionId': key.revision,
           'digest': key.digest,
         });
-        if (!mounted) return;
+        check();
+        if (!matchesDiaryCatalogReference(link, card)) {
+          throw const FormatException('CATALOG_REFERENCE_MISMATCH');
+        }
         final accepted = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -170,7 +203,9 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
           ),
         );
         if (accepted == true) {
-          await AlchemistInstall(c.capsules!, api).install(card);
+          check();
+          await AlchemistInstall(c.capsules!, api).install(card, interrupted: () => !sameIdentity());
+          check();
           await c.reload();
           if (mounted) await refresh();
         }
