@@ -76,6 +76,7 @@ class _Course22ScreenState extends State<Course22Screen> {
         check();
         await store.installDefinition(
           Map<String, dynamic>.from(remote['definition']),
+          allowCompletedAppend: true,
         );
         access = {
           for (final p in remote['programs'])
