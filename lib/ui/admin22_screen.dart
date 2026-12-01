@@ -694,7 +694,7 @@ class AdminCatalogMaterialPanel22 extends StatelessWidget {
         child: const Text('Создать курс'),
       ),
       TextButton(
-        onPressed: runtime?.admin == true
+        onPressed: (runtime?.admin == true || (c.policy.isAuthor && c.p22Media != null))
             ? () => Navigator.push<void>(context, MaterialPageRoute(
                 builder: (_) => Catalog22BatchScreen(controller: c),
               ))
