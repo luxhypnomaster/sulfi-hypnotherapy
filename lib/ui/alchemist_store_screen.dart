@@ -579,6 +579,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
                         : 'Не скачано'}',
                   ),
                   Rating22Summary(
+                    publicOnly: widget.controller.policy.clientEdition,
                     value: widget.controller.project22?.summaryFor(
                       c['type'],
                       c['logicalContentId'] as String? ??
