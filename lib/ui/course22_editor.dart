@@ -7,6 +7,8 @@ import '../models/session_plan.dart' show newId;
 import '../models/ratings22.dart';
 import '../services/session_controller.dart';
 import '../services/course22_plan_store.dart';
+import '../services/course22_store.dart';
+import 'course22_screen.dart';
 
 class Course22Drafts extends StatefulWidget {
   const Course22Drafts({
@@ -25,6 +27,7 @@ class Course22Drafts extends StatefulWidget {
 class _Course22DraftsState extends State<Course22Drafts> {
   List<Map<String, dynamic>> drafts = [];
   List<String> plan = [];
+  Map<String, int> progress = {};
   bool showPlan = false, busy = true;
   String? error;
   late final String? owner;
@@ -57,6 +60,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
       setState(() {
         drafts = [];
         plan = [];
+        progress = {};
       });
     }
   }
@@ -71,6 +75,19 @@ class _Course22DraftsState extends State<Course22Drafts> {
         whereArgs: [p.length, p],
       );
       final nextPlan = personal ? await planStore.load() : <String>[];
+      final nextProgress = <String, int>{};
+      if (personal) {
+        final store = Course22Store(
+          widget.controller.capsules!.database,
+          owner: () => widget.controller.transferOwner,
+          personal: true,
+        );
+        for (final id in nextPlan) {
+          if (owner != widget.controller.transferOwner) return;
+          final saved = await store.load(id);
+          nextProgress[id] = saved?['cursor'] as int? ?? 0;
+        }
+      }
       if (mounted && owner == widget.controller.transferOwner && p == prefix) {
         setState(() {
           drafts = rows
@@ -79,6 +96,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
                   ))
               .toList();
           plan = nextPlan;
+          progress = nextProgress;
           error = null;
         });
       }
@@ -98,6 +116,23 @@ class _Course22DraftsState extends State<Course22Drafts> {
           controller: widget.controller,
           contentId: id,
           personal: personal,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() => busy = true);
+    await load();
+  }
+
+  Future<void> runCourse(String id) async {
+    if (busy || owner != widget.controller.transferOwner) return;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Course22Screen(
+          controller: widget.controller,
+          contentId: id,
+          personal: true,
         ),
       ),
     );
@@ -171,8 +206,8 @@ class _Course22DraftsState extends State<Course22Drafts> {
                           title: Text(d?['title'] ?? 'Курс недоступен'),
                           subtitle: d == null
                               ? null
-                              : Text('${(d['programRefs'] as List).length} программ'),
-                          onTap: busy || d == null ? null : () => open(id),
+                              : Text('${progress[id] ?? 0} из ${(d['programRefs'] as List).length} завершено'),
+                          onTap: busy || d == null ? null : () => runCourse(id),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
