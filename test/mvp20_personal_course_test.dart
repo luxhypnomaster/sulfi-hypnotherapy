@@ -109,6 +109,19 @@ void main() {
       await io15(t);
       await t.tap(find.text('Создать курс'));
       await io15(t);
+      await t.enterText(find.byKey(const Key('course22-title')), 'Авторский курс');
+      await t.enterText(find.widgetWithText(TextField, 'Аннотация'), 'Аннотация MASTER');
+      await t.scrollUntilVisible(find.text('Сохранить черновик'), 180,
+          scrollable: find.byType(Scrollable).first);
+      await t.tap(find.text('Сохранить черновик'));
+      await io15(t);
+      final rows = (await t.runAsync(() => f.db.query('app_settings',
+          where: 'name GLOB ?', whereArgs: ['course22_draft:*'])))!;
+      final saved = jsonDecode(rows.single['value'] as String) as Map;
+      expect(saved['annotation'], 'Аннотация MASTER');
+      expect(saved['title'], 'Авторский курс');
+      await t.scrollUntilVisible(find.text('Опубликовать курс'), 120,
+          scrollable: find.byType(Scrollable).first);
       expect(find.text('Опубликовать курс'), findsOneWidget);
       expect(find.text('Сохранить личный курс'), findsNothing);
       expect(t.takeException(), isNull);
