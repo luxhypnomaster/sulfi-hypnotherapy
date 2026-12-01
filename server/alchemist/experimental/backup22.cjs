@@ -10,10 +10,11 @@ function pack(values,files){const b={schemaVersion:1,groups:values,files:files.m
 function encrypt(bundle,key){verifyBundle(bundle);if(!Buffer.isBuffer(key)||key.length!==32)fail(422,'BACKUP_KEY_REQUIRED');const iv=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',key,iv);cipher.setAAD(Buffer.from('ALCHEMIC-BACKUP-1'));return Buffer.concat([Buffer.from('ALCBK1'),iv,...seal(cipher,bundle)]);}
 function seal(cipher,bundle){const data=Buffer.concat([cipher.update(canonical22(bundle),'utf8'),cipher.final()]);return [cipher.getAuthTag(),data];}
 function decrypt(bytes,key){if(bytes.subarray(0,6).toString()!=='ALCBK1')fail(422,'BACKUP_FORMAT');try{const c=crypto.createDecipheriv('aes-256-gcm',key,bytes.subarray(6,18));c.setAAD(Buffer.from('ALCHEMIC-BACKUP-1'));c.setAuthTag(bytes.subarray(18,34));return verifyBundle(JSON.parse(Buffer.concat([c.update(bytes.subarray(34)),c.final()]).toString('utf8')));}catch(_){fail(422,'BACKUP_AUTH_OR_INTEGRITY');}}
-async function verifiedPrivateBackup(bundle,key,destination,{restoreVerifier}={}){
+async function verifiedPrivateBackup(bundle,key,destination,{restoreVerifier,sealedBytes,objectId}={}){
  if(destination?.privateVerified!==true)fail(403,'PRIVATE_BACKUP_DESTINATION_REQUIRED');
- const bytes=encrypt(bundle,key),sha256=crypto.createHash('sha256').update(bytes).digest('hex');
- const receipt=await destination.put(bytes,{sha256,bytes:bytes.length}),read=await destination.read(receipt);
+ const bytes=sealedBytes??encrypt(bundle,key),sha256=crypto.createHash('sha256').update(bytes).digest('hex');
+ if(sealedBytes!==undefined&&decrypt(bytes,key).manifestHash!==bundle.manifestHash)fail(422,'BACKUP_SEALED_MISMATCH');
+ const receipt=await destination.put(bytes,{sha256,bytes:bytes.length,...(objectId?{objectId}:{})}),read=await destination.read(receipt);
  if(crypto.createHash('sha256').update(read).digest('hex')!==sha256)fail(422,'BACKUP_READBACK_MISMATCH');
  const restored=decrypt(read,key);let proof=null;
  if(restoreVerifier){proof=await restoreVerifier(read,key);if(proof?.databaseVerified!==true||proof.manifestHash!==restored.manifestHash||proof.filesVerified!==restored.files.length)fail(422,'RESTORE_PROOF_REQUIRED');}
