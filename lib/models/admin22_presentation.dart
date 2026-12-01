@@ -44,6 +44,7 @@ const Map<String, List<AdminSlot22>> adminSlots22 = {
     (id: 'storageAvailability', label: 'Storage'),
     (id: 'costs', label: 'Расходы'),
     (id: 'kv', label: 'KV'),
+    (id: 'drive', label: 'Google Drive'),
     (id: 'resourceLimits', label: 'Ресурсные лимиты'),
   ],
   'users': [
