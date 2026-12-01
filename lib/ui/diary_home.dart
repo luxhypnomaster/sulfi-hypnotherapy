@@ -16,7 +16,8 @@ enum ManagementSignal {
   final Color color;
   final String label;
 
-  static ManagementSignal fromOverview(Map? overview, DateTime now, {bool stale = false}) {
+  static ManagementSignal fromOverview(Map? overview, DateTime now, {bool stale = false, bool p22Problem = false}) {
+    if (p22Problem) return problem;
     final sections = overview?['sections'];
     if (sections is! List) return unknown;
     if (sections.any((section) => section is Map && adminKnownProblem22(section))) {
