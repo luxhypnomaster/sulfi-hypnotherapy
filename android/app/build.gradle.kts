@@ -38,6 +38,7 @@ android {
         // Keep this ID stable to preserve the on-device library across upgrades.
         applicationId = (if (sulfiClientTest) "ru.sulfi.sulfi_hypnotherapy.clienttest" else "ru.sulfi.sulfi_hypnotherapy") + (if (sulfiTransferProbe) ".transferprobe" else if (sulfiAuth19) ".auth19" else "")
         manifestPlaceholders["sulfiAppLabel"] = if (sulfiClientTest) "Сульфи — клиент (тест)" else "Сульфи"
+        manifestPlaceholders["sulfiLauncherIcon"] = if (sulfiClientTest) "@mipmap/ic_launcher_client" else "@mipmap/ic_launcher"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         if (sulfiAuth19) {
@@ -53,6 +54,9 @@ android {
         versionName = flutter.versionName
     }
 
+    if (sulfiClientTest) {
+        sourceSets.getByName("main").res.srcDir("src/clientLauncher/res")
+    }
     if (sulfiTransferProbe) {
         sourceSets.getByName("main").java.srcDir("../../test_driver/android")
         sourceSets.getByName("debug").manifest.srcFile("../../test_driver/android/AndroidManifest.xml")

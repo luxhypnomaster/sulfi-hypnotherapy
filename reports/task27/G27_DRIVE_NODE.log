@@ -1,0 +1,14 @@
+✔ private Drive gateway resumes committed ranges and reconciles a lost receipt without new objects (44.766316ms)
+✔ untrusted locations, changed ACL, foreign parent and mismatched checksum cannot fetch bytes (2.454179ms)
+✔ malformed ranges and private credential failures are rejected without leaking details (1.963635ms)
+✔ public offer requires an exact immutable object and explicit link ACL (4.463006ms)
+✔ direct upload offer exposes only one session and independent readback validates the object (4.077229ms)
+✔ Drive server refresh uses only a single-file scope and checks scope again on renewal (1.042756ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 233.65912

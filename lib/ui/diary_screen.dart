@@ -36,7 +36,9 @@ class _DiaryScreenState extends State<DiaryScreen> {
   @override
   void initState() {
     super.initState();
-    unawaited(d.sync());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(d.sync());
+    });
   }
 
   Future<void> action(Future<void> Function() work) async {

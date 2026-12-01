@@ -479,9 +479,19 @@ void main() {
       await open(t, f);
       Future<void> dialog() async {
         await t.tap(find.text('Закончить сеанс'));
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
+        // The action checks for local media asynchronously before pushing.
+        final title = find.text('Закончить сеанс?');
+        for (
+          var attempt = 0;
+          attempt < 100 && title.evaluate().isEmpty;
+          attempt++
+        ) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await t.pump();
+        }
+        expect(title, findsOneWidget);
         await t.pumpAndSettle();
       }
 

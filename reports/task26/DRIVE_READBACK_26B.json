@@ -1,0 +1,97 @@
+{
+  "at": "2026-11-29T16:30:29.460025+00:00",
+  "status": "PASS_DRIVE_RAW_BYTE_READBACK",
+  "files": [
+    {
+      "name": "RESULT.md",
+      "driveFileId": "16Dj7ozaJiBXz63MVV3_oYtEV4QTB0pSp",
+      "bytes": 28135,
+      "sha256": "75c954ffe1c0eb27d5b51eb0d5f6c9947f07c1985f9becb62aef0e3dbe345e63",
+      "exactByteMatch": true
+    },
+    {
+      "name": "CHANGES.md",
+      "driveFileId": "1xBZoITzumvIsUheBil1z2qgYtUc5OtD2",
+      "bytes": 8242,
+      "sha256": "c7b5b5a9a356bbb9afb83a828108757769b8c047af764806bc7f3470c1b7de4c",
+      "exactByteMatch": true
+    },
+    {
+      "name": "TESTS.md",
+      "driveFileId": "1qk_Esy5soOfgbFTHiv2jelhdjkYZd_fU",
+      "bytes": 14269,
+      "sha256": "c61d072afd4e9eaaf78e90a2d4e60f469b5cd1236e42fcbd5b45c978aed19597",
+      "exactByteMatch": true
+    },
+    {
+      "name": "ISSUES.md",
+      "driveFileId": "1X6EPd9k1RNYMuqe3o0vKNDAwDVsezBda",
+      "bytes": 17698,
+      "sha256": "147fc6e2c0e72dcdf036ab538f13be27a223a3a5168619b5a3aa52ea090f84fb",
+      "exactByteMatch": true
+    },
+    {
+      "name": "ACCEPTANCE.md",
+      "driveFileId": "196tH41pePSosNVdtBxUf8eWvMqvKOLFA",
+      "bytes": 4237,
+      "sha256": "63bdd5cd67ce11065a08eae01f942bf38b667adcddd1b14f3b2ba74b98db6cf3",
+      "exactByteMatch": true
+    },
+    {
+      "name": "ACCEPTANCE.csv",
+      "driveFileId": "1-NQC_vE1sYEUu0zz0xfXt77W_b29Qbec",
+      "bytes": 8424,
+      "sha256": "73e9e86aa30b227ecf9b5d26a8d2fee18da417709cfaee5df9e2ecec1dc728e8",
+      "exactByteMatch": true
+    },
+    {
+      "name": "KV_VERSIONED_26B.md",
+      "driveFileId": "1H6g84xUbPSflISlYhIYNDMgSR9yU6K50",
+      "bytes": 9615,
+      "sha256": "8b148cabbff25c0c5a7c8fd4e75f26b3fa3953631690e4c5ecdb03835ea25551",
+      "exactByteMatch": true
+    },
+    {
+      "name": "FINAL_TRACE_26B.json",
+      "driveFileId": "1UsEbaMnmVQFUx9RfSz-6oL38s2-YY0Ib",
+      "bytes": 28891,
+      "sha256": "e2509bce0739b298422b663ac87f1e96a0fa1cc26c1bd0590f28da2dde2c5b3b",
+      "exactByteMatch": true
+    },
+    {
+      "name": "CLOSED_PROCESS_26B.json",
+      "driveFileId": "1D17VtX9S_8BZxGxax37DH4KWFhptxR6B",
+      "bytes": 247,
+      "sha256": "784c78f39e02d5d7d94d7980a625cfd4ae1b2bc1ff73b9d9a926306b4835ef17",
+      "exactByteMatch": true
+    },
+    {
+      "name": "OBSERVATION_AUDIT_26B.json",
+      "driveFileId": "1RuY3hKrL1uSqubNIsKwyf1l3pLXVbKhV",
+      "bytes": 181,
+      "sha256": "2b12d7bfe45cecd68549987ab1ca9844ffe753d099565167503bc9255f43f36a",
+      "exactByteMatch": true
+    },
+    {
+      "name": "MANIFEST_26B.json",
+      "driveFileId": "1X6tFpOLl9NgVf81Q5o-gszng9487x6yn",
+      "bytes": 3990,
+      "sha256": "d29caeea50c11cb5d010391641f786ac465be712e9b989c633593b326692e4fe",
+      "exactByteMatch": true
+    },
+    {
+      "name": "EVIDENCE_26B.zip",
+      "driveFileId": "1BH_1cfrIGL5P45RtutDV3s11I5cEtx55",
+      "bytes": 73679,
+      "sha256": "145b145feabba83b9b770cfcd5d71bc248e98611a63f625b3ea419966db6cb03",
+      "exactByteMatch": true
+    },
+    {
+      "name": "VERSIONED_KV_CONTRACT_26B.md",
+      "driveFileId": "10beTFAsQTCnq9mD7lkvWQ4zQ6xzfbPWc",
+      "bytes": 5159,
+      "sha256": "dc5837bd5d502af6651f5c3cd19228aff7564c20626f1fb7747dc4639ee00a0e",
+      "exactByteMatch": true
+    }
+  ]
+}

@@ -7,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 import '../models/session_plan.dart';
 import '../models/ratings22.dart';
 import '../services/course22_store.dart';
+import '../services/alchemist_errors.dart';
 import '../services/session_controller.dart';
 import '../services/session_engine.dart';
 import '../services/session_transport.dart';
@@ -86,19 +87,29 @@ class _Course22ScreenState extends State<Course22Screen> {
         }, conflictAlgorithm: ConflictAlgorithm.replace);
         course = await store.load(widget.contentId);
         error = null;
+      } on AlchemistFailure catch (failure) {
+        check();
+        if (failure.status == 410 ||
+            (failure.status == 403 &&
+                const {
+                  'COURSE_NOT_AVAILABLE',
+                  'ENTITLEMENT_REVOKED',
+                  'CONTENT_WITHDRAWN',
+                  'INSTALLATION_BLOCKED',
+                }.contains(failure.code))) {
+          // Durable current denial outranks previous offline entitlements.
+          access = {};
+          await c.capsules!.database.insert('app_settings', {
+            'name': accessKey,
+            'value': jsonEncode({'denied': true}),
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+          error = 'Сервер отозвал доступ к курсу. Локальные файлы сохранены.';
+        } else {
+          await loadCachedAccess();
+        }
       } catch (_) {
         check();
-        final rows = await c.capsules!.database.query(
-          'app_settings',
-          where: 'name=?',
-          whereArgs: [accessKey],
-        );
-        if (rows.isNotEmpty) {
-          access = Map<String, dynamic>.from(
-            jsonDecode(rows.single['value'] as String),
-          ).map((k, v) => MapEntry(k, Map<String, dynamic>.from(v)));
-        }
-        error = 'Сервер не обновлён; показана сохранённая копия.';
+        await loadCachedAccess();
       }
       await c.reload();
       check();
@@ -162,6 +173,24 @@ class _Course22ScreenState extends State<Course22Screen> {
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  Future<void> loadCachedAccess() async {
+    final rows = await c.capsules!.database.query(
+      'app_settings',
+      where: 'name=?',
+      whereArgs: [accessKey],
+    );
+    check();
+    final cached = rows.isEmpty
+        ? <String, dynamic>{}
+        : Map<String, dynamic>.from(jsonDecode(rows.single['value'] as String));
+    access = cached['denied'] == true
+        ? {}
+        : cached.map((k, v) => MapEntry(k, Map<String, dynamic>.from(v)));
+    error = cached['denied'] == true
+        ? 'Доступ к курсу отозван. Локальные файлы сохранены.'
+        : 'Сервер не обновлён; показана сохранённая копия.';
   }
 
   Future<void> download() async {

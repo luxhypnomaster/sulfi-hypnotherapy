@@ -19,6 +19,9 @@ import 'alchemist_errors.dart';
 import 'metadata_runtime.dart';
 import 'metadata_gateway.dart';
 import 'project22_runtime.dart';
+import 'p22_staging_client.dart';
+import 'p22_package_transfer.dart';
+import 'drive_direct_transfer.dart';
 import 'feedback22_store.dart';
 
 import 'dart:convert';
@@ -56,6 +59,7 @@ class SessionController extends ChangeNotifier {
     this.snapshotTransport,
     this.metadataRpc,
     this.project22Rpc,
+    this.requireP22NetworkLease,
     bool? project22Enabled,
     bool? metadataEnabled,
   }) : project22Enabled =
@@ -101,6 +105,7 @@ class SessionController extends ChangeNotifier {
   final MetadataRpc? metadataRpc;
   final bool project22Enabled;
   final MetadataRpc? project22Rpc;
+  final Future<void> Function()? requireP22NetworkLease;
   Project22Runtime? _project22;
   Feedback22Store? get feedback22 => capsules == null
       ? null
@@ -163,6 +168,41 @@ class SessionController extends ChangeNotifier {
           transport: snapshotTransport!,
           owner: () => transferOwner,
         );
+  P22StagingClient? _p22Client;
+  P22StagingClient? get _p22 {
+    final api = diary?.api;
+    final store = capsules;
+    if (api == null || store == null) return null;
+    return _p22Client ??= P22StagingClient(
+      db: store.database,
+      owner: () => transferOwner,
+      epoch: () => api.identityGeneration,
+      googleCredential: api.verifiedIdentityToken,
+      requireNetworkLease: requireP22NetworkLease,
+    );
+  }
+
+  P22StagingClient? get p22Admin =>
+      P22StagingClient.adminEnabled && !policy.clientEdition ? _p22 : null;
+
+  P22StagingClient? get p22Media =>
+      P22StagingClient.transferEnabled ? _p22 : null;
+
+  CatalogSnapshotSync? _p22Catalog;
+  CatalogSnapshotSync? get p22Catalog {
+    if (!P22StagingClient.enabled) return null;
+    final transport = _p22;
+    if (transport == null) return null;
+    return _p22Catalog ??= CatalogSnapshotSync(
+      db: transport.db,
+      owner: transport.owner,
+      epoch: transport.epoch,
+      cacheDomain: 'catalog-p22-staging',
+      jobKind: 'catalogP22Staging',
+      transport: transport,
+    );
+  }
+
   bool get nativeTransfers =>
       !backgroundWorker && NativeTransferBridge.available;
   AccessPolicy get policy => library.policy;
@@ -399,6 +439,123 @@ class SessionController extends ChangeNotifier {
       await runtime.execute(value, stop);
       return;
     }
+    if (value['download']?['kind'] == 'p22Package') {
+      final transport = p22Media;
+      final account = transferOwner;
+      if (transport == null ||
+          account == null ||
+          value['ownerBinding'] != account) {
+        throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+      }
+      final generation = transport.epoch();
+      final task = Map<String, dynamic>.from(value['download']);
+      final command = Map<String, dynamic>.from(task['command']);
+      final local = Map<String, String>.from(task['localFiles'] ?? const {});
+      if (command['direction'] == 'upload') {
+        if (policy.clientEdition) {
+          throw AlchemistFailure.server(403, 'PACKAGE_PUBLISH_DENIED');
+        }
+        final directory = task['publishCapsule'] == null
+            ? library.directory
+            : Directory(
+                p.join(library.directory.parent.path, 'alchemist_packages'),
+              );
+        final root = await directory.resolveSymbolicLinks();
+        for (final entry in local.entries.toList()) {
+          final resolved = await File(entry.value).resolveSymbolicLinks();
+          if (!p.isWithin(root, resolved)) {
+            throw const FormatException('P22_SOURCE_OUTSIDE_LIBRARY');
+          }
+          local[entry.key] = resolved;
+        }
+      }
+      stage('transferring');
+      final package = P22PackageTransfer(
+        transport,
+        capsules!,
+        directDrive: DriveDirectTransfer.enabled
+            ? const DriveDirectTransfer()
+            : null,
+      );
+      bool interrupted() =>
+          stop() || transferOwner != account || transport.epoch() != generation;
+      final result = await package.execute(
+        command,
+        localFiles: local,
+        interrupted: interrupted,
+        progress: progress,
+      );
+      final selection = task['capsuleSelection'] as List?;
+      final publish = task['publishCapsule'] as Map?;
+      Map<String, dynamic>? publishedHead;
+      if (selection != null) {
+        stage('installing');
+        await package.installCapsule(
+          command,
+          selection
+              .map((raw) => RevisionKey.fromMap(Map<String, dynamic>.from(raw)))
+              .toList(),
+          result.downloaded,
+          interrupted: interrupted,
+        );
+      } else if (publish != null) {
+        stage('publishing');
+        publishedHead = await package.publishCapsule(
+          Map<String, dynamic>.from(publish),
+          result.receipt,
+          interrupted: interrupted,
+        );
+      }
+      await capsules!.database.transaction((tx) async {
+        final rows = await tx.query(
+          'app_settings',
+          where: 'name=?',
+          whereArgs: [name],
+        );
+        if (rows.isEmpty ||
+            stop() ||
+            transferOwner != account ||
+            transport.epoch() != generation) {
+          throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+        }
+        final record = Map<String, dynamic>.from(
+          jsonDecode(rows.single['value'] as String),
+        );
+        final original = (record['_work'] as Map?)?['revision'];
+        if (record['ownerBinding'] != account ||
+            original != (value['_work'] as Map?)?['revision']) {
+          throw const FormatException('P22_JOB_CHANGED');
+        }
+        record['_work'] = {
+          ...Map<String, dynamic>.from(record['_work']),
+          'receipt': result.receipt,
+          'p22Downloaded': result.downloaded,
+          'p22Installed': ?selection,
+          'p22PublishedHead': ?publishedHead,
+        };
+        await tx.update(
+          'app_settings',
+          {'value': jsonEncode(record)},
+          where: 'name=?',
+          whereArgs: [name],
+        );
+      });
+      stage(
+        selection != null
+            ? 'installed'
+            : publishedHead != null
+            ? 'catalog_committed'
+            : 'package_transferred',
+      );
+      return;
+    }
+    if (value['download']?['kind'] == 'catalogP22Staging') {
+      final sync = p22Catalog;
+      if (sync == null) throw const FormatException('P22_CATALOG_UNAVAILABLE');
+      stage('catalog_checking');
+      await sync.execute(value, stop);
+      return;
+    }
     if (value['download']?['kind'] == 'catalogSnapshot20') {
       final runtime = metadata;
       if (runtime != null) {
@@ -590,6 +747,40 @@ class SessionController extends ChangeNotifier {
       );
     });
     await cloudQueue.enqueue(name);
+  }
+
+  Future<String> queueP22Package(
+    Map<String, dynamic> command, {
+    required String title,
+    Map<String, String> localFiles = const {},
+    Map<String, dynamic>? publishCapsule,
+    List<RevisionKey>? capsuleSelection,
+  }) async {
+    final transport = p22Media;
+    final account = transferOwner;
+    if (transport == null || account == null || account == 'public') {
+      throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
+    }
+    final operationId = command['operationId'];
+    if (operationId is! String ||
+        !RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(operationId)) {
+      throw const FormatException('P22_PACKAGE_OPERATION');
+    }
+    if (command['direction'] == 'upload' && !policy.isAuthor) {
+      throw AlchemistFailure.server(403, 'PACKAGE_PUBLISH_DENIED');
+    }
+    final selected = capsuleSelection?.map((key) => key.toMap()).toList();
+    final suffix = selected == null ? '' : ':${contentDigest(selected)}';
+    final name = 'alchemist_download:$account:p22-package:$operationId$suffix';
+    await cloudQueue.enqueueDownload(name, {
+      'kind': 'p22Package',
+      'title': title,
+      'command': command,
+      'localFiles': localFiles,
+      'publishCapsule': ?publishCapsule,
+      'capsuleSelection': ?selected,
+    });
+    return name;
   }
 
   Future<String> installInBackground(Map<String, dynamic> card) async {
@@ -1371,6 +1562,7 @@ class SessionController extends ChangeNotifier {
     library.policy.removeListener(_notify);
     _cloudQueue?.dispose();
     _snapshotSync?.dispose();
+    _p22Catalog?.dispose();
     if (_project22 != null) diary?.removeListener(_project22!.identityChanged);
     _project22?.removeListener(_notify);
     _project22?.dispose();

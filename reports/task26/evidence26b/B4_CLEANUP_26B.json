@@ -1,0 +1,1046 @@
+[
+  {
+    "at": "2026-11-29T16:08:44.513140+00:00",
+    "op": "preflight",
+    "result": {
+      "status": "RESUME_PREFLIGHT_PASS",
+      "checks": {
+        "project": true,
+        "service": true,
+        "deployment": true,
+        "sourceBranch": true,
+        "sql": true,
+        "environment": true
+      },
+      "workspace": {
+        "at": "2026-11-29T16:08:39.795332+00:00",
+        "httpStatus": 200,
+        "bytes": 502
+      },
+      "project": {
+        "at": "2026-11-29T16:08:40.950647+00:00",
+        "httpStatus": 200,
+        "bytes": 5044
+      },
+      "service": {
+        "at": "2026-11-29T16:08:41.523341+00:00",
+        "httpStatus": 200,
+        "bytes": 533
+      },
+      "serving": {
+        "at": "2026-11-29T16:08:42.457139+00:00",
+        "httpStatus": 200,
+        "bytes": 1421
+      },
+      "sql": {
+        "at": "2026-11-29T16:08:43.413157+00:00",
+        "httpStatus": 200,
+        "bytes": 8090
+      },
+      "environment": {
+        "at": "2026-11-29T16:08:44.082409+00:00",
+        "httpStatus": 200,
+        "bytes": 1183
+      },
+      "phase": "FINISHED",
+      "result": "SUCCEEDED",
+      "sqlObserved": "stopped",
+      "sqlDesired": "stopped",
+      "plan": "HOBBY",
+      "settlementMode": "NOT_REQUIRED",
+      "autoDeployExpected": true,
+      "compositionSameAsPassport": false,
+      "noNativeHTTP": true
+    }
+  },
+  {
+    "at": "2026-11-29T16:11:22.530144+00:00",
+    "op": "last",
+    "result": [
+      {
+        "at": "2026-11-29T16:08:44.513140+00:00",
+        "op": "preflight",
+        "result": {
+          "status": "RESUME_PREFLIGHT_PASS",
+          "checks": {
+            "project": true,
+            "service": true,
+            "deployment": true,
+            "sourceBranch": true,
+            "sql": true,
+            "environment": true
+          },
+          "workspace": {
+            "at": "2026-11-29T16:08:39.795332+00:00",
+            "httpStatus": 200,
+            "bytes": 502
+          },
+          "project": {
+            "at": "2026-11-29T16:08:40.950647+00:00",
+            "httpStatus": 200,
+            "bytes": 5044
+          },
+          "service": {
+            "at": "2026-11-29T16:08:41.523341+00:00",
+            "httpStatus": 200,
+            "bytes": 533
+          },
+          "serving": {
+            "at": "2026-11-29T16:08:42.457139+00:00",
+            "httpStatus": 200,
+            "bytes": 1421
+          },
+          "sql": {
+            "at": "2026-11-29T16:08:43.413157+00:00",
+            "httpStatus": 200,
+            "bytes": 8090
+          },
+          "environment": {
+            "at": "2026-11-29T16:08:44.082409+00:00",
+            "httpStatus": 200,
+            "bytes": 1183
+          },
+          "phase": "FINISHED",
+          "result": "SUCCEEDED",
+          "sqlObserved": "stopped",
+          "sqlDesired": "stopped",
+          "plan": "HOBBY",
+          "settlementMode": "NOT_REQUIRED",
+          "autoDeployExpected": true,
+          "compositionSameAsPassport": false,
+          "noNativeHTTP": true
+        }
+      }
+    ]
+  },
+  {
+    "at": "2026-11-29T16:12:16.968435+00:00",
+    "op": "export",
+    "result": {
+      "exported": true,
+      "events": 2
+    }
+  },
+  {
+    "at": "2026-11-29T16:12:28.079374+00:00",
+    "op": "shape",
+    "result": {
+      "projectKeys": [
+        "id",
+        "productId",
+        "workspaceId",
+        "workspaceBindingGeneration",
+        "application",
+        "name",
+        "displayName",
+        "sourceType",
+        "gitUrl",
+        "branch",
+        "frameworkPreset",
+        "installCommand",
+        "installCommandSource",
+        "buildCommand",
+        "buildCommandSource",
+        "outputDirectory",
+        "outputDirectorySource",
+        "buildTimeoutMinutes",
+        "rootDirectory",
+        "includeFilesOutsideRoot",
+        "nodeVersion",
+        "packageManager",
+        "ignoredBuildBehavior",
+        "ignoredBuildFolder",
+        "ignoredBuildCommand",
+        "gitProvider",
+        "gitConnectionId",
+        "gitverseRepoId",
+        "gitverseWebhookId",
+        "autoDeployEnabled",
+        "autoDeployTriggerScope",
+        "prCommentsEnabled",
+        "deploymentStatusEnabled",
+        "commitStatusEnabled",
+        "gitLfsEnabled",
+        "sourceUrl",
+        "forkedFrom",
+        "exposeSystemEnvVars",
+        "concurrentBuildsEnabled",
+        "prioritizeProductionBuilds",
+        "commonBuildCompute",
+        "previewProtectionEnabled",
+        "detectedFramework",
+        "detectedComputeType",
+        "detectionSource",
+        "lastDetectionAt",
+        "sessionTtlSeconds",
+        "deletedAt",
+        "cleanedAt",
+        "createdAt",
+        "updatedAt",
+        "deployments",
+        "envVars",
+        "_count",
+        "hasPreviewPassword"
+      ],
+      "deployments": [
+        {
+          "status": "LIVE",
+          "commitSha": "eb7056dab8f104402e28dd6972d15c8629766ba2",
+          "createdAt": "2026-11-25T19:13:21.175Z",
+          "fields": [
+            "id",
+            "previewBuildQueue",
+            "isPreview",
+            "isRollback",
+            "status",
+            "branch",
+            "commitSha",
+            "message",
+            "author",
+            "url",
+            "createdAt",
+            "deployedAt",
+            "isActive",
+            "finishedAt",
+            "buildStartedAt",
+            "layers",
+            "previewScreenshotUrl",
+            "previewScreenshotStatus"
+          ]
+        },
+        {
+          "status": "LIVE",
+          "commitSha": "eb7056dab8f104402e28dd6972d15c8629766ba2",
+          "createdAt": "2026-11-25T19:06:46.994Z",
+          "fields": [
+            "id",
+            "previewBuildQueue",
+            "isPreview",
+            "isRollback",
+            "status",
+            "branch",
+            "commitSha",
+            "message",
+            "author",
+            "url",
+            "createdAt",
+            "deployedAt",
+            "isActive",
+            "finishedAt",
+            "buildStartedAt",
+            "layers",
+            "previewScreenshotUrl",
+            "previewScreenshotStatus"
+          ]
+        },
+        {
+          "status": "CANCELLED",
+          "commitSha": "01a21412ca9076d0a9b71ed8b7116390",
+          "createdAt": "2026-11-25T18:58:25.831Z",
+          "fields": [
+            "id",
+            "previewBuildQueue",
+            "isPreview",
+            "isRollback",
+            "status",
+            "branch",
+            "commitSha",
+            "message",
+            "author",
+            "url",
+            "createdAt",
+            "deployedAt",
+            "isActive",
+            "finishedAt",
+            "buildStartedAt",
+            "layers",
+            "previewScreenshotUrl",
+            "previewScreenshotStatus"
+          ]
+        }
+      ],
+      "servingKeys": [
+        "environmentId",
+        "address",
+        "desired",
+        "observed"
+      ],
+      "addressKeys": [
+        "url",
+        "subdomain",
+        "enabled"
+      ]
+    }
+  },
+  {
+    "at": "2026-11-29T16:12:34.391903+00:00",
+    "op": "prepare_window",
+    "result": {
+      "status": "WINDOW_PREPARED",
+      "request": {
+        "at": "2026-11-29T16:12:33.614936+00:00",
+        "httpStatus": 200,
+        "bytes": 572
+      },
+      "untilUTC": "2026-11-29T16:32:33+00:00",
+      "capabilityOnlyInMemory": true,
+      "runId": "9f19eebbb11b917494b7e441"
+    }
+  },
+  {
+    "at": "2026-11-29T16:13:12.001351+00:00",
+    "op": "deployment_status",
+    "result": {
+      "status": "WAIT_CODE",
+      "matches": 1,
+      "deploymentFields": [
+        "id",
+        "previewBuildQueue",
+        "isPreview",
+        "isRollback",
+        "status",
+        "branch",
+        "commitSha",
+        "message",
+        "author",
+        "url",
+        "createdAt",
+        "deployedAt",
+        "isActive",
+        "finishedAt",
+        "buildStartedAt",
+        "layers",
+        "previewScreenshotUrl",
+        "previewScreenshotStatus"
+      ],
+      "phase": "EXECUTING",
+      "result": null,
+      "readback": {
+        "at": "2026-11-29T16:13:11.190282+00:00",
+        "httpStatus": 200,
+        "bytes": 1409
+      },
+      "noNativeHTTP": true
+    }
+  },
+  {
+    "at": "2026-11-29T16:13:43.004338+00:00",
+    "op": "deployment_status",
+    "result": {
+      "status": "WAIT_CODE",
+      "matches": 1,
+      "deploymentFields": [
+        "id",
+        "previewBuildQueue",
+        "isPreview",
+        "isRollback",
+        "status",
+        "branch",
+        "commitSha",
+        "message",
+        "author",
+        "url",
+        "createdAt",
+        "deployedAt",
+        "isActive",
+        "finishedAt",
+        "buildStartedAt",
+        "layers",
+        "previewScreenshotUrl",
+        "previewScreenshotStatus"
+      ],
+      "phase": "QUEUED",
+      "result": null,
+      "readback": {
+        "at": "2026-11-29T16:13:42.280071+00:00",
+        "httpStatus": 200,
+        "bytes": 1337
+      },
+      "noNativeHTTP": true
+    }
+  },
+  {
+    "at": "2026-11-29T16:14:06.556651+00:00",
+    "op": "deployment_status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matches": 1,
+      "buildStatus": "LIVE",
+      "buildStartedAt": "2026-11-29T16:13:05.491Z",
+      "finishedAt": "2026-11-29T16:13:54.875Z",
+      "deploymentFields": [
+        "id",
+        "previewBuildQueue",
+        "isPreview",
+        "isRollback",
+        "status",
+        "branch",
+        "commitSha",
+        "message",
+        "author",
+        "url",
+        "createdAt",
+        "deployedAt",
+        "isActive",
+        "finishedAt",
+        "buildStartedAt",
+        "layers",
+        "previewScreenshotUrl",
+        "previewScreenshotStatus"
+      ],
+      "phase": "EXECUTING",
+      "result": null,
+      "readback": {
+        "at": "2026-11-29T16:14:05.965698+00:00",
+        "httpStatus": 200,
+        "bytes": 1409
+      },
+      "noNativeHTTP": true
+    }
+  },
+  {
+    "at": "2026-11-29T16:14:26.415348+00:00",
+    "op": "deployment_status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matches": 1,
+      "buildStatus": "LIVE",
+      "buildStartedAt": "2026-11-29T16:13:05.491Z",
+      "finishedAt": "2026-11-29T16:13:54.875Z",
+      "deploymentFields": [
+        "id",
+        "previewBuildQueue",
+        "isPreview",
+        "isRollback",
+        "status",
+        "branch",
+        "commitSha",
+        "message",
+        "author",
+        "url",
+        "createdAt",
+        "deployedAt",
+        "isActive",
+        "finishedAt",
+        "buildStartedAt",
+        "layers",
+        "previewScreenshotUrl",
+        "previewScreenshotStatus"
+      ],
+      "phase": "EXECUTING",
+      "result": null,
+      "readback": {
+        "at": "2026-11-29T16:14:26.060225+00:00",
+        "httpStatus": 200,
+        "bytes": 1409
+      },
+      "noNativeHTTP": true
+    }
+  },
+  {
+    "at": "2026-11-29T16:14:46.112437+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:14:44.447016+00:00",
+      "httpStatus": 401,
+      "latencyMs": 1665.37,
+      "requestNumber": 1,
+      "step": "capabilities",
+      "operation": "kv-versioned",
+      "authorizationPresent": false,
+      "body": {
+        "error": "DIAGNOSTIC_AUTH_REQUIRED"
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:14:58.415470+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:14:57.170056+00:00",
+      "httpStatus": 422,
+      "latencyMs": 1245.39,
+      "requestNumber": 2,
+      "step": "capabilities",
+      "operation": "not-an-operation",
+      "authorizationPresent": true,
+      "body": {
+        "error": "FIXED_DIAGNOSTIC_OPERATION_REQUIRED"
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:15:10.846981+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:15:08.530489+00:00",
+      "httpStatus": 200,
+      "latencyMs": 2316.47,
+      "requestNumber": 3,
+      "step": "cleanup",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "CLEANUP_VERIFIED",
+        "verifiedMiss": 8,
+        "residualLabels": [],
+        "scopeOnlyCurrentRun": true,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:15:23.766375+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:15:22.416561+00:00",
+      "httpStatus": 200,
+      "latencyMs": 1349.79,
+      "requestNumber": 4,
+      "step": "capabilities",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "NATIVE_LIST_CALL_CONFIRMED",
+        "complete": true,
+        "reason": null,
+        "pages": 1,
+        "listed": 0,
+        "invalid": 0,
+        "ignoredNeighborOrDiagnostic": 0,
+        "missing": 0,
+        "selected": null,
+        "sqlFreshnessGuaranteed": false,
+        "globalConsistencyGuaranteed": false,
+        "noTTLDocumentedNotYetTested": true,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:15:42.895215+00:00",
+    "op": "export",
+    "result": {
+      "exported": true,
+      "events": 13
+    }
+  },
+  {
+    "at": "2026-11-29T16:16:07.091460+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:16:04.052059+00:00",
+      "httpStatus": 200,
+      "latencyMs": 3039.37,
+      "requestNumber": 5,
+      "step": "seed",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "STEP_VERIFIED",
+        "complete": true,
+        "reason": null,
+        "pages": 2,
+        "listed": 3,
+        "invalid": 0,
+        "ignoredNeighborOrDiagnostic": 1,
+        "missing": 0,
+        "selected": {
+          "scope": "synthetic-public-26b",
+          "revision": 2,
+          "hash": "630f801fc44487e73513568013e8f9a1d09b47833ddb08b1bc2adbfcbd46bae1",
+          "synthetic": true
+        },
+        "sqlFreshnessGuaranteed": false,
+        "globalConsistencyGuaranteed": false,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:16:17.204144+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:16:15.680904+00:00",
+      "httpStatus": 200,
+      "latencyMs": 1523.21,
+      "requestNumber": 6,
+      "step": "sweep-v1",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "BOUNDED_SWEEP",
+        "complete": true,
+        "reason": null,
+        "pages": 2,
+        "listed": 3,
+        "invalid": 0,
+        "ignoredNeighborOrDiagnostic": 1,
+        "missing": 0,
+        "selected": {
+          "scope": "synthetic-public-26b",
+          "revision": 2,
+          "hash": "630f801fc44487e73513568013e8f9a1d09b47833ddb08b1bc2adbfcbd46bae1",
+          "synthetic": true
+        },
+        "sqlFreshnessGuaranteed": false,
+        "globalConsistencyGuaranteed": false,
+        "deletedV1": true,
+        "cleanupAllowed": true,
+        "retainedSelected": true,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:16:33.233313+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:16:31.236969+00:00",
+      "httpStatus": 200,
+      "latencyMs": 1996.31,
+      "requestNumber": 7,
+      "step": "publish-v3",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "STEP_VERIFIED",
+        "complete": true,
+        "reason": null,
+        "pages": 2,
+        "listed": 3,
+        "invalid": 0,
+        "ignoredNeighborOrDiagnostic": 1,
+        "missing": 0,
+        "selected": {
+          "scope": "synthetic-public-26b",
+          "revision": 3,
+          "hash": "7cd65d32371078f67699ab34fbb052ad618b14c2d86dec4d3c62437ea51190e4",
+          "synthetic": true
+        },
+        "sqlFreshnessGuaranteed": false,
+        "globalConsistencyGuaranteed": false,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:16:47.331064+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:16:45.227440+00:00",
+      "httpStatus": 200,
+      "latencyMs": 2103.59,
+      "requestNumber": 8,
+      "step": "late-v1",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "STEP_VERIFIED",
+        "complete": true,
+        "reason": null,
+        "pages": 2,
+        "listed": 4,
+        "invalid": 0,
+        "ignoredNeighborOrDiagnostic": 1,
+        "missing": 0,
+        "selected": {
+          "scope": "synthetic-public-26b",
+          "revision": 3,
+          "hash": "7cd65d32371078f67699ab34fbb052ad618b14c2d86dec4d3c62437ea51190e4",
+          "synthetic": true
+        },
+        "sqlFreshnessGuaranteed": false,
+        "globalConsistencyGuaranteed": false,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:17:06.482468+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:17:04.731097+00:00",
+      "httpStatus": 200,
+      "latencyMs": 1751.34,
+      "requestNumber": 9,
+      "step": "sweep-v1",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "BOUNDED_SWEEP",
+        "complete": true,
+        "reason": null,
+        "pages": 2,
+        "listed": 4,
+        "invalid": 0,
+        "ignoredNeighborOrDiagnostic": 1,
+        "missing": 0,
+        "selected": {
+          "scope": "synthetic-public-26b",
+          "revision": 3,
+          "hash": "7cd65d32371078f67699ab34fbb052ad618b14c2d86dec4d3c62437ea51190e4",
+          "synthetic": true
+        },
+        "sqlFreshnessGuaranteed": false,
+        "globalConsistencyGuaranteed": false,
+        "deletedV1": true,
+        "cleanupAllowed": true,
+        "retainedSelected": true,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:17:20.133985+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:17:17.570683+00:00",
+      "httpStatus": 200,
+      "latencyMs": 2563.27,
+      "requestNumber": 10,
+      "step": "invalid",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "INVALID_FIXTURES_CHECKED",
+        "complete": true,
+        "reason": null,
+        "pages": 3,
+        "listed": 5,
+        "invalid": 2,
+        "ignoredNeighborOrDiagnostic": 1,
+        "missing": 0,
+        "selected": {
+          "scope": "synthetic-public-26b",
+          "revision": 3,
+          "hash": "7cd65d32371078f67699ab34fbb052ad618b14c2d86dec4d3c62437ea51190e4",
+          "synthetic": true
+        },
+        "sqlFreshnessGuaranteed": false,
+        "globalConsistencyGuaranteed": false,
+        "invalidFixturesRemoved": true,
+        "missingObjectRejected": true,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:17:31.956491+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:17:29.851862+00:00",
+      "httpStatus": 200,
+      "latencyMs": 2104.58,
+      "requestNumber": 11,
+      "step": "no-ttl-create",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "NO_TTL_WRITE_VERIFIED",
+        "recoveryKeyPredefined": true,
+        "indefinitePersistenceProven": false,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:17:53.438205+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:17:51.655388+00:00",
+      "httpStatus": 200,
+      "latencyMs": 1782.79,
+      "requestNumber": 12,
+      "step": "no-ttl-recover",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "NO_TTL_RECOVERY_VERIFIED",
+        "wasPresent": true,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:18:30.020800+00:00",
+    "op": "export",
+    "result": {
+      "exported": true,
+      "events": 22
+    }
+  },
+  {
+    "at": "2026-11-29T16:18:54.959415+00:00",
+    "op": "observe",
+    "result": {
+      "at": "2026-11-29T16:18:54.959384+00:00",
+      "servingReadback": {
+        "at": "2026-11-29T16:18:53.306668+00:00",
+        "httpStatus": 200,
+        "bytes": 1409
+      },
+      "sqlReadback": {
+        "at": "2026-11-29T16:18:53.997957+00:00",
+        "httpStatus": 200,
+        "bytes": 8089
+      },
+      "sameNewDeployment": true,
+      "phase": "EXECUTING",
+      "sqlObserved": "stopped",
+      "sqlDesired": "stopped",
+      "computeIntervalCoverage": "UNAVAILABLE",
+      "sqlIntervalCoverage": "POINT_ONLY",
+      "usage": "PENDING",
+      "noHealthOrSQLQuery": true
+    }
+  },
+  {
+    "at": "2026-11-29T16:19:41.562240+00:00",
+    "op": "deployment_status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matches": 1,
+      "buildStatus": "LIVE",
+      "buildStartedAt": "2026-11-29T16:13:05.491Z",
+      "finishedAt": "2026-11-29T16:13:54.875Z",
+      "deploymentFields": [
+        "id",
+        "previewBuildQueue",
+        "isPreview",
+        "isRollback",
+        "status",
+        "branch",
+        "commitSha",
+        "message",
+        "author",
+        "url",
+        "createdAt",
+        "deployedAt",
+        "isActive",
+        "finishedAt",
+        "buildStartedAt",
+        "layers",
+        "previewScreenshotUrl",
+        "previewScreenshotStatus"
+      ],
+      "phase": "FINISHED",
+      "result": "SUCCEEDED",
+      "readback": {
+        "at": "2026-11-29T16:19:41.059784+00:00",
+        "httpStatus": 200,
+        "bytes": 1421
+      },
+      "noNativeHTTP": true
+    }
+  },
+  {
+    "at": "2026-11-29T16:20:52.716819+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:20:50.787568+00:00",
+      "httpStatus": 200,
+      "latencyMs": 1929.22,
+      "requestNumber": 13,
+      "step": "select",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "MAX_VISIBLE_VALID",
+        "complete": true,
+        "reason": null,
+        "pages": 2,
+        "listed": 3,
+        "invalid": 0,
+        "ignoredNeighborOrDiagnostic": 1,
+        "missing": 0,
+        "selected": {
+          "scope": "synthetic-public-26b",
+          "revision": 3,
+          "hash": "7cd65d32371078f67699ab34fbb052ad618b14c2d86dec4d3c62437ea51190e4",
+          "synthetic": true
+        },
+        "sqlFreshnessGuaranteed": false,
+        "globalConsistencyGuaranteed": false,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:21:03.032469+00:00",
+    "op": "observe",
+    "result": {
+      "at": "2026-11-29T16:21:03.032439+00:00",
+      "servingReadback": {
+        "at": "2026-11-29T16:21:01.866561+00:00",
+        "httpStatus": 200,
+        "bytes": 1421
+      },
+      "sqlReadback": {
+        "at": "2026-11-29T16:21:02.358478+00:00",
+        "httpStatus": 200,
+        "bytes": 8090
+      },
+      "sameNewDeployment": true,
+      "phase": "FINISHED",
+      "sqlObserved": "stopped",
+      "sqlDesired": "stopped",
+      "computeIntervalCoverage": "UNAVAILABLE",
+      "sqlIntervalCoverage": "POINT_ONLY",
+      "usage": "PENDING",
+      "noHealthOrSQLQuery": true
+    }
+  },
+  {
+    "at": "2026-11-29T16:21:23.576767+00:00",
+    "op": "export",
+    "result": {
+      "exported": true,
+      "events": 27
+    }
+  },
+  {
+    "at": "2026-11-29T16:21:40.037187+00:00",
+    "op": "native",
+    "result": {
+      "at": "2026-11-29T16:21:37.453834+00:00",
+      "httpStatus": 200,
+      "latencyMs": 2583.33,
+      "requestNumber": 14,
+      "step": "cleanup",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "CLEANUP_VERIFIED",
+        "verifiedMiss": 8,
+        "residualLabels": [],
+        "scopeOnlyCurrentRun": true,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:21:49.980632+00:00",
+    "op": "close_window",
+    "result": {
+      "status": "MODE_OFF_REQUESTED",
+      "request": {
+        "at": "2026-11-29T16:21:49.463799+00:00",
+        "httpStatus": 200,
+        "bytes": 572
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:21:54.388750+00:00",
+    "op": "closure_check",
+    "result": {
+      "at": "2026-11-29T16:21:53.094964+00:00",
+      "httpStatus": 200,
+      "latencyMs": 1293.76,
+      "requestNumber": 15,
+      "step": "select",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "status": "NO_VALID_OBJECT",
+        "complete": true,
+        "reason": null,
+        "pages": 1,
+        "listed": 0,
+        "invalid": 0,
+        "ignoredNeighborOrDiagnostic": 0,
+        "missing": 0,
+        "selected": null,
+        "sqlFreshnessGuaranteed": false,
+        "globalConsistencyGuaranteed": false,
+        "nativeReleaseBound": true
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T16:22:15.042046+00:00",
+    "op": "final_inventory",
+    "result": {
+      "at": "2026-11-29T16:22:15.042001+00:00",
+      "oneExistingService": true,
+      "sameSQL": true,
+      "sameNewDeployment": true,
+      "sqlObserved": "stopped",
+      "sqlDesired": "stopped",
+      "numericCapacityFields": {
+        "configured_cu": 0.25,
+        "resource_version": 63
+      },
+      "phase": "EXECUTING",
+      "result": null,
+      "requests": [
+        {
+          "at": "2026-11-29T16:22:13.200477+00:00",
+          "httpStatus": 200,
+          "bytes": 533
+        },
+        {
+          "at": "2026-11-29T16:22:13.687616+00:00",
+          "httpStatus": 200,
+          "bytes": 8090
+        },
+        {
+          "at": "2026-11-29T16:22:14.554168+00:00",
+          "httpStatus": 200,
+          "bytes": 1409
+        }
+      ],
+      "HOBBY_ACTIVE": true,
+      "settlementMode": "NOT_REQUIRED",
+      "noNativeHTTP": true
+    }
+  },
+  {
+    "at": "2026-11-29T16:22:46.787595+00:00",
+    "op": "closure_state",
+    "result": {
+      "readback": {
+        "at": "2026-11-29T16:22:46.449405+00:00",
+        "httpStatus": 200,
+        "bytes": 1409
+      },
+      "phase": "EXECUTING",
+      "result": null,
+      "desiredFields": [
+        "generation",
+        "operationId",
+        "releaseId",
+        "phase",
+        "result",
+        "activeEverywhere",
+        "pendingReason"
+      ],
+      "observedFields": [
+        "known",
+        "releaseId",
+        "deploymentId",
+        "members"
+      ],
+      "sameNewDeployment": true,
+      "sameCompositionAsBeforeModeOff": false,
+      "desiredObservedReleaseMatch": true
+    }
+  },
+  {
+    "at": "2026-11-29T16:22:54.034749+00:00",
+    "op": "closure_check",
+    "result": {
+      "at": "2026-11-29T16:22:52.844350+00:00",
+      "httpStatus": 403,
+      "latencyMs": 1190.37,
+      "requestNumber": 16,
+      "step": "select",
+      "operation": "kv-versioned",
+      "authorizationPresent": true,
+      "body": {
+        "error": "DIAGNOSTIC_WINDOW_CLOSED"
+      }
+    }
+  }
+]

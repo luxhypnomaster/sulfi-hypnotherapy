@@ -1,0 +1,31 @@
+{
+  "status": "UNSIGNED_SMOKE_ONLY",
+  "pair": [
+    {
+      "edition": "master",
+      "applicationId": "ru.sulfi.sulfi_hypnotherapy",
+      "versionCode": 30,
+      "versionName": "0.4.22",
+      "sha256": "7fb9cacedd10b0c3c0058a1ad7dfa75ad238d851d6ad9905d5d3badf6956a912",
+      "bytes": 42965054,
+      "certificateSHA256": null,
+      "signed": false,
+      "debuggable": false
+    },
+    {
+      "edition": "client",
+      "applicationId": "ru.sulfi.sulfi_hypnotherapy.clienttest",
+      "versionCode": 30,
+      "versionName": "0.4.22",
+      "sha256": "fd376b5866c14e5ebfd7d206a617719e20faf5066024f7d15fa55e33b1431163",
+      "bytes": 42515405,
+      "certificateSHA256": null,
+      "signed": false,
+      "debuggable": false
+    }
+  ],
+  "sourceSHA": "47f14c1a83e1b724ef248afaeed71086794d36a0",
+  "p22EndpointConfigured": false,
+  "physicalUpgrade": "DEFERRED_TO_28",
+  "distributable": false
+}

@@ -1,0 +1,12 @@
+00:00 +0: loading /dev/shm/task27/repo/test/task17_ui_test.dart
+00:00 +0: /dev/shm/task27/repo/test/task17_ui_test.dart: 27 diary keyboard hides footer and keeps text and focus
+00:01 +1: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 new category resolves existing case/whitespace while legacy IDs stay unchanged
+00:02 +2: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 verification is not 0/0 upload; pause causes and permission waits remain distinct
+00:02 +3: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 catalog autosave keeps active field, selection and composing input; editable author default persists
+00:03 +4: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 mandatory preview requires every page, not jumping to last; no reader status writes
+00:05 +5: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 five editor taps open one review; enqueue failure preserves editor and exact local draft
+00:06 +6: /dev/shm/task27/repo/test/task17_ui_test.dart: 17 authoritative published author row is not Draft while reader feed cache has not refreshed
+00:07 +7: loading /dev/shm/task27/repo/test/task21_preview_test.dart
+00:07 +7: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 selected draft static preview reuses exact HOME9:16 geometry, no save/read/rotation/remote/media effects
+00:10 +8: /dev/shm/task27/repo/test/task21_preview_test.dart: 21 existing full reader preview remains reachable from same editor
+00:11 +9: All tests passed!

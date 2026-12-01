@@ -9,13 +9,21 @@ import 'alchemist_api.dart';
 import 'alchemist_diagnostics.dart';
 import 'alchemist_errors.dart';
 import 'diary_api.dart';
+import 'drive_direct_transfer.dart';
 
 /// Existing upload checkpoints, now account-bound. Never trusts a byte counter
 /// as a commit receipt and never deletes a local source on pause/cancel/failure.
 class AlchemistMediaTransfer {
-  AlchemistMediaTransfer(this.db, this.api);
+  AlchemistMediaTransfer(
+    this.db,
+    this.api, {
+    this.directDrive = DriveDirectTransfer.enabled
+        ? const DriveDirectTransfer()
+        : null,
+  });
   final Database db;
   final AlchemistApi api;
+  final DriveDirectTransfer? directDrive;
   static final Map<String, Future<Map<String, dynamic>>> _active = {};
   Future<Map<String, dynamic>> upload(
     File file, {
@@ -188,6 +196,29 @@ class AlchemistMediaTransfer {
       }
       state['sessionId'] = start['sessionId'];
       var offset = start['offset'] as int;
+      final directGrant = directDrive == null ? null : start['directUpload'];
+      if (directGrant != null) {
+        if (directGrant is! Map ||
+            directGrant['sessionId'] != start['sessionId'] ||
+            directGrant['byteLength'] != size ||
+            directGrant['sha256'] != hash) {
+          throw const FormatException(
+            'Прямая передача не соответствует допуску',
+          );
+        }
+        if (offset != size) {
+          final confirmed = await directDrive!.upload(
+            directGrant,
+            mime: mime,
+            size: size,
+            check: check,
+          );
+          if (confirmed < offset) {
+            throw const FormatException('Drive не подтвердил позицию передачи');
+          }
+          offset = confirmed;
+        }
+      }
       if (offset < 0 ||
           offset > size ||
           offset != size && offset % 262144 != 0) {
@@ -204,30 +235,38 @@ class AlchemistMediaTransfer {
           final bytes = await input.read(262144);
           if (bytes.isEmpty) throw const FormatException('Файл оборвался');
           final chunkClock = Stopwatch()..start();
-          final result = await api.call(
-            'media.uploadChunk',
-            {
-              'sessionId': start['sessionId'],
-              'offset': offset,
-              'base64': base64Encode(bytes),
-            },
-            beforeRetry: () async {
-              check();
-              final remote = await api.call(
-                'media.beginUpload',
-                beginParameters,
-              );
-              if (remote['sessionId'] != start['sessionId'] ||
-                  remote['offset'] != offset &&
-                      remote['offset'] != offset + bytes.length) {
-                throw const FormatException(
-                  'Сервер не подтвердил позицию повторяемого блока',
-                );
-              }
-            },
-          );
+          final next = directGrant is Map
+              ? await directDrive!.upload(
+                  directGrant,
+                  mime: mime,
+                  size: size,
+                  check: check,
+                  offset: offset,
+                  bytes: bytes,
+                )
+              : (await api.call(
+                  'media.uploadChunk',
+                  {
+                    'sessionId': start['sessionId'],
+                    'offset': offset,
+                    'base64': base64Encode(bytes),
+                  },
+                  beforeRetry: () async {
+                    check();
+                    final remote = await api.call(
+                      'media.beginUpload',
+                      beginParameters,
+                    );
+                    if (remote['sessionId'] != start['sessionId'] ||
+                        remote['offset'] != offset &&
+                            remote['offset'] != offset + bytes.length) {
+                      throw const FormatException(
+                        'Сервер не подтвердил позицию повторяемого блока',
+                      );
+                    }
+                  },
+                ))['offset'];
           check();
-          final next = result['offset'];
           if (next is! int || next != offset + bytes.length) {
             throw const FormatException('Сервер не подтвердил блок');
           }

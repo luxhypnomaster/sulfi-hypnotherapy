@@ -1,0 +1,13 @@
+✔ curated build is reproducible, excludes Android/GAS/tests/secrets and serves health (204.146733ms)
+✔ CORE is free of provider ctx and environment binding dependencies (6.42948ms)
+✔ HTTP SQL HEAD and snapshot enforce current authority and reject obsolete IDs (4087.129089ms)
+✔ versioned binding uses no TTL, verifies retries and rejects incomplete listing (2.570058ms)
+✔ projection coalesces pending SQL HEAD and an old delivery leaves newer intent pending (1474.85996ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6011.611362

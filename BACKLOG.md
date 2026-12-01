@@ -432,3 +432,22 @@ MASTER25/26→27 и CLIENT25→27: native PASS. Пара APK27 независи�
 - Курсы (точные ссылки/курсор/установка через очередь №18), семь разделов управления, пакетные metadata-правки и категории. Флаг SULFI_PROJECT22 по умолчанию OFF.
 - Требуют продолжения: production adapter/полный GAS+Drive backup gate, автоматическая рематериализация official зависимостей, merge категорий/запланированный backup, утверждённая Rubedo-графика; реальные аккаунты/live не заявлены.
 - APK/Gradle/эмуляторы/телефоны в №22 отложены владельцем. Подробная матрица и фактические проверки: reports/task22.
+
+### №26-Б — versioned KV (изолированный STAGING)
+
+- [x] Ограниченный protected probe с заранее сохранённым журналом, live list/get/delete, V1/V2/V3 и lateV1, no-TTL recovery, адресная cleanup и modeoff403.
+- [x] Адресные11CONTROLLED tests и отдельный контракт будущего versioned adapter; действующие core guards сохранены.
+- [ ] Доказать полный no-wake по интерваловой телеметрии всех Compute/SQL; Usage/расход PENDING.
+- [ ] Отдельно согласовать wiring реального adapter/publisher и concurrent/region/SQL freshness guarantees. Не включать автоматически.
+
+### №27 · P22 STAGING / MASTER / CLIENT
+
+- [ ] Довести интеграцию и совместимое обновление APK после P0-проверок. [Аудит и критерии](reports/task27/AUDIT_A.md).
+- [x] Проверить P22 HTTP допуск, квитанции, защищённую докачку, выборочную установку из ZIP и изолированный архив редакции каталога с медиа. [Границы проверки](reports/task27/P22_ADMISSION_WIRE.md).
+
+## №27 · прямой Drive transport
+
+- [x] Сверить разделы действующего хранилища и точный хеш нового закрытого синтетического WAV.
+- [x] Добавить opt-in Drive upload/download в прежние checkpoints и защищённые квитанции. Локальные регрессии range, resume и scope.
+- [ ] Живой GDRIVE-01: scoped OAuth, resumable upload, public Range/redirect и проверенное снятие тестовой ACL.
+- [ ] Сквозной допуск неизменяемого пакета, интеграция обоих приложений, P0/E1, прежняя подпись и две кандидатные APK.

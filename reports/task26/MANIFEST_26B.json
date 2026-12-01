@@ -1,0 +1,117 @@
+{
+  "task": "26-B",
+  "sourceSHA": "4189d558284918e17ee04436d26e8c3ac1152996",
+  "curatedSHA": "d9725700e6d2beec4547dd135a71c95075a6e6e5",
+  "files": [
+    {
+      "path": "reports/task26/RESULT.md",
+      "bytes": 28135,
+      "sha256": "75c954ffe1c0eb27d5b51eb0d5f6c9947f07c1985f9becb62aef0e3dbe345e63"
+    },
+    {
+      "path": "reports/task26/CHANGES.md",
+      "bytes": 8242,
+      "sha256": "c7b5b5a9a356bbb9afb83a828108757769b8c047af764806bc7f3470c1b7de4c"
+    },
+    {
+      "path": "reports/task26/TESTS.md",
+      "bytes": 14269,
+      "sha256": "c61d072afd4e9eaaf78e90a2d4e60f469b5cd1236e42fcbd5b45c978aed19597"
+    },
+    {
+      "path": "reports/task26/ISSUES.md",
+      "bytes": 17698,
+      "sha256": "147fc6e2c0e72dcdf036ab538f13be27a223a3a5168619b5a3aa52ea090f84fb"
+    },
+    {
+      "path": "reports/task26/ACCEPTANCE.md",
+      "bytes": 4237,
+      "sha256": "63bdd5cd67ce11065a08eae01f942bf38b667adcddd1b14f3b2ba74b98db6cf3"
+    },
+    {
+      "path": "reports/task26/ACCEPTANCE.csv",
+      "bytes": 8424,
+      "sha256": "73e9e86aa30b227ecf9b5d26a8d2fee18da417709cfaee5df9e2ecec1dc728e8"
+    },
+    {
+      "path": "reports/task26/KV_VERSIONED_26B.md",
+      "bytes": 9615,
+      "sha256": "8b148cabbff25c0c5a7c8fd4e75f26b3fa3953631690e4c5ecdb03835ea25551"
+    },
+    {
+      "path": "reports/task26/evidence26b/B0_PREFLIGHT.json",
+      "bytes": 2055,
+      "sha256": "43a2d1a5fc85388136f4509e2e4adf976ee379a616999c19776b9143feb0f5ab"
+    },
+    {
+      "path": "reports/task26/evidence26b/B1_LIVE_26B.json",
+      "bytes": 12897,
+      "sha256": "84b95e9937b9867325e8520179de0dbad3aae82ad9308a1c76567c48ea26b427"
+    },
+    {
+      "path": "reports/task26/evidence26b/B2_LIVE_26B.json",
+      "bytes": 19649,
+      "sha256": "6f1702acef809f84be0b5f8562d7f10269af564a4dc6b74b130a54377f51f70f"
+    },
+    {
+      "path": "reports/task26/evidence26b/B3_READ_26B.json",
+      "bytes": 22985,
+      "sha256": "d4b42a64df105bb578233755b966c27824a0e319c5a08b1693ceb1fca6127b4f"
+    },
+    {
+      "path": "reports/task26/evidence26b/B4_CLEANUP_26B.json",
+      "bytes": 26678,
+      "sha256": "a6086353bb899871366f9a80d49bd75fb54cffe4f4d0f358b88a5985f6175d21"
+    },
+    {
+      "path": "reports/task26/evidence26b/CLI_FUNCTION_CHECK_26B.json",
+      "bytes": 751,
+      "sha256": "7c9ee750542d92a75f6e1cbb0697e5b7d8858fc9fc596c39b3331d859fde2ad0"
+    },
+    {
+      "path": "reports/task26/evidence26b/CLOSED_PROCESS_26B.json",
+      "bytes": 247,
+      "sha256": "784c78f39e02d5d7d94d7980a625cfd4ae1b2bc1ff73b9d9a926306b4835ef17"
+    },
+    {
+      "path": "reports/task26/evidence26b/FINAL_TRACE_26B.json",
+      "bytes": 28891,
+      "sha256": "e2509bce0739b298422b663ac87f1e96a0fa1cc26c1bd0590f28da2dde2c5b3b"
+    },
+    {
+      "path": "reports/task26/evidence26b/OBSERVATION_AUDIT_26B.json",
+      "bytes": 181,
+      "sha256": "2b12d7bfe45cecd68549987ab1ca9844ffe753d099565167503bc9255f43f36a"
+    },
+    {
+      "path": "reports/task26/evidence26b/RESUME_PREFLIGHT_29.json",
+      "bytes": 3057,
+      "sha256": "55b09314b214d5cdaa3b7d72130e42426f413b4b221b835974fb8f92496aee9e"
+    },
+    {
+      "path": "reports/task26/evidence26b/RUN_JOURNAL_26B.json",
+      "bytes": 1724,
+      "sha256": "63b77c1e7fccad145741e16efda169fa20f49af88bd2c050cb4ef162e020e19b"
+    },
+    {
+      "path": "reports/task26/evidence26b/TARGETED_TESTS_26B.log",
+      "bytes": 1301,
+      "sha256": "96ceea4bae53e44990eb894974c7af2625dd92d1e49fd0c7547bc5812f8ffcc1"
+    },
+    {
+      "path": "docs/task26/VERSIONED_KV_CONTRACT_26B.md",
+      "bytes": 5159,
+      "sha256": "dc5837bd5d502af6651f5c3cd19228aff7564c20626f1fb7747dc4639ee00a0e"
+    },
+    {
+      "path": "docs/task26/ADDENDUM_26B.md",
+      "bytes": 21618,
+      "sha256": "22421131d61195f467b25dbcba1c7292c80e49b2d3412a09cdfe7d1c4226aef4"
+    },
+    {
+      "path": "scripts/task26/verify_trace26b.py",
+      "bytes": 3110,
+      "sha256": "42400e7c6e3babaae196c9bd1fcecd40175b13f99680ee83f301e65654917c48"
+    }
+  ]
+}

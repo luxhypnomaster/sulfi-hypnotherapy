@@ -1,0 +1,11 @@
+✔ curated build is reproducible, excludes Android/GAS/tests/secrets and serves health (844.002084ms)
+✔ CORE is free of provider ctx and environment binding dependencies (18.771376ms)
+✔ official CLI validates the frozen Compute entry and exact Function runtime (442.487758ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1617.276038

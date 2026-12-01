@@ -1,0 +1,12 @@
+✔ verified Google signature binds issuer, audience, subject and current SQL authority (4814.769631ms)
+✔ Google and synthetic modes cannot share a process and no owner config opens no routes (2.326219ms)
+✔ migration operation denies unauthorized or expired calls before the repository (1.336463ms)
+✔ the runtime synthetic window expires before credentials or SQL are accessed (35.325546ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5236.225815

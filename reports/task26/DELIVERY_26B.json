@@ -1,0 +1,76 @@
+{
+  "task": "26-B",
+  "reportFolder": "https://drive.google.com/drive/folders/1h0KUMDdr6eh86QZF00SRHd7GaxxoFylE",
+  "applicationSourceSHA": "4189d558284918e17ee04436d26e8c3ac1152996",
+  "curatedDeploymentSHA": "d9725700e6d2beec4547dd135a71c95075a6e6e5",
+  "reportCheckpointSHA": "9e36af426f28d9e21fca944b2564a7f14a01df82",
+  "pr": "https://github.com/luxhypnomaster/sulfi-hypnotherapy/pull/77",
+  "files": [
+    {
+      "name": "RESULT.md",
+      "id": "16Dj7ozaJiBXz63MVV3_oYtEV4QTB0pSp",
+      "url": "https://docs.google.com/document/d/16Dj7ozaJiBXz63MVV3_oYtEV4QTB0pSp/edit?usp=drivesdk&ouid=111638930277954985481&rtpof=true&sd=true"
+    },
+    {
+      "name": "CHANGES.md",
+      "id": "1xBZoITzumvIsUheBil1z2qgYtUc5OtD2",
+      "url": "https://docs.google.com/document/d/1xBZoITzumvIsUheBil1z2qgYtUc5OtD2/edit?usp=drivesdk&ouid=111638930277954985481&rtpof=true&sd=true"
+    },
+    {
+      "name": "TESTS.md",
+      "id": "1qk_Esy5soOfgbFTHiv2jelhdjkYZd_fU",
+      "url": "https://docs.google.com/document/d/1qk_Esy5soOfgbFTHiv2jelhdjkYZd_fU/edit?usp=drivesdk&ouid=111638930277954985481&rtpof=true&sd=true"
+    },
+    {
+      "name": "ISSUES.md",
+      "id": "1X6EPd9k1RNYMuqe3o0vKNDAwDVsezBda",
+      "url": "https://docs.google.com/document/d/1X6EPd9k1RNYMuqe3o0vKNDAwDVsezBda/edit?usp=drivesdk&ouid=111638930277954985481&rtpof=true&sd=true"
+    },
+    {
+      "name": "ACCEPTANCE.md",
+      "id": "196tH41pePSosNVdtBxUf8eWvMqvKOLFA",
+      "url": "https://docs.google.com/document/d/196tH41pePSosNVdtBxUf8eWvMqvKOLFA/edit?usp=drivesdk&ouid=111638930277954985481&rtpof=true&sd=true"
+    },
+    {
+      "name": "ACCEPTANCE.csv",
+      "id": "1-NQC_vE1sYEUu0zz0xfXt77W_b29Qbec",
+      "url": "https://drive.google.com/file/d/1-NQC_vE1sYEUu0zz0xfXt77W_b29Qbec/view?usp=drivesdk"
+    },
+    {
+      "name": "KV_VERSIONED_26B.md",
+      "id": "1H6g84xUbPSflISlYhIYNDMgSR9yU6K50",
+      "url": "https://docs.google.com/document/d/1H6g84xUbPSflISlYhIYNDMgSR9yU6K50/edit?usp=drivesdk&ouid=111638930277954985481&rtpof=true&sd=true"
+    },
+    {
+      "name": "FINAL_TRACE_26B.json",
+      "id": "1UsEbaMnmVQFUx9RfSz-6oL38s2-YY0Ib",
+      "url": "https://drive.google.com/file/d/1UsEbaMnmVQFUx9RfSz-6oL38s2-YY0Ib/view?usp=drivesdk"
+    },
+    {
+      "name": "CLOSED_PROCESS_26B.json",
+      "id": "1D17VtX9S_8BZxGxax37DH4KWFhptxR6B",
+      "url": "https://drive.google.com/file/d/1D17VtX9S_8BZxGxax37DH4KWFhptxR6B/view?usp=drivesdk"
+    },
+    {
+      "name": "OBSERVATION_AUDIT_26B.json",
+      "id": "1RuY3hKrL1uSqubNIsKwyf1l3pLXVbKhV",
+      "url": "https://drive.google.com/file/d/1RuY3hKrL1uSqubNIsKwyf1l3pLXVbKhV/view?usp=drivesdk"
+    },
+    {
+      "name": "MANIFEST_26B.json",
+      "id": "1X6tFpOLl9NgVf81Q5o-gszng9487x6yn",
+      "url": "https://drive.google.com/file/d/1X6tFpOLl9NgVf81Q5o-gszng9487x6yn/view?usp=drivesdk"
+    },
+    {
+      "name": "EVIDENCE_26B.zip",
+      "id": "1BH_1cfrIGL5P45RtutDV3s11I5cEtx55",
+      "url": "https://drive.google.com/file/d/1BH_1cfrIGL5P45RtutDV3s11I5cEtx55/view?usp=drivesdk"
+    },
+    {
+      "name": "VERSIONED_KV_CONTRACT_26B.md",
+      "id": "10beTFAsQTCnq9mD7lkvWQ4zQ6xzfbPWc",
+      "url": "https://docs.google.com/document/d/10beTFAsQTCnq9mD7lkvWQ4zQ6xzfbPWc/edit?usp=drivesdk&ouid=111638930277954985481&rtpof=true&sd=true"
+    }
+  ],
+  "notes": "Raw byte readback recorded separately; provider privileged IDs and credentials excluded."
+}

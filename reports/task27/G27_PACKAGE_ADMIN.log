@@ -1,0 +1,12 @@
+✔ SQL package admits immutable upload, supports idempotent cancel, isolates identity and revokes after generation change (8132.898136ms)
+✔ HTTP exact download admission uses current verified SQL snapshot and status gate (4182.844858ms)
+✔ course admission resolves an exact transitive closure and rejects a subset or unrelated track (3807.512099ms)
+✔ authoritative installation control checks roles and makes old package unusable after unblock (5441.203896ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 22246.248823

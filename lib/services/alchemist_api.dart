@@ -20,8 +20,20 @@ class AlchemistApiException extends AlchemistFailure {
   ]);
 }
 
+abstract interface class AlchemistReadApi {
+  Uri get endpoint;
+  String? get currentIdentityScope;
+  String? get ownerBinding;
+  int Function()? get identityEpoch;
+
+  Future<Map<String, dynamic>> call(
+    String operation,
+    Map<String, dynamic> parameters,
+  );
+}
+
 /// Same GAS6 envelope and redirect policy; retries keep the original account.
-class AlchemistApi {
+class AlchemistApi implements AlchemistReadApi {
   AlchemistApi(
     this.endpoint, {
     DiaryRequest? connection,
@@ -42,8 +54,11 @@ class AlchemistApi {
     }
   }
   final String Function()? identityScope;
+  @override
   final int Function()? identityEpoch;
+  @override
   String? get currentIdentityScope => identityScope?.call();
+  @override
   String? get ownerBinding =>
       currentIdentityScope == null || currentIdentityScope == 'public'
       ? null
@@ -51,6 +66,7 @@ class AlchemistApi {
             .convert(utf8.encode('$endpoint|$currentIdentityScope'))
             .toString();
   final int maxAttempts;
+  @override
   final Uri endpoint;
   final DiaryRequest connection;
   final Future<String?> Function()? credential;
@@ -148,6 +164,7 @@ class AlchemistApi {
     }
   }
 
+  @override
   Future<Map<String, dynamic>> call(
     String operation,
     Map<String, dynamic> parameters, {

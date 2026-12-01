@@ -1,0 +1,15 @@
+00:00 +0: loading /dev/shm/task27/repo/test/task27_ratings_high_water_test.dart
+00:00 +0: 27 concurrent ratings cannot lower durable revision or accept reused revision with other hashes
+00:00 +1: late denial from an expired identity generation cannot invalidate the current session
+00:00 +1 -1: late denial from an expired identity generation cannot invalidate the current session [E]
+  Expected: true
+    Actual: <false>
+
+  package:matcher                                     expect
+  package:flutter_test/src/widget_tester.dart 473:18  expect
+  test/task27_ratings_high_water_test.dart 145:7      main.<fn>
+
+00:00 +1 -1: Some tests failed.
+
+Failing tests:
+  /dev/shm/task27/repo/test/task27_ratings_high_water_test.dart: late denial from an expired identity generation cannot invalidate the current session

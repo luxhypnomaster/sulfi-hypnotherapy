@@ -310,6 +310,8 @@ class LocalCatalogSource {
     bool Function()? cancelled,
     void Function(ContentInstallState)? onState,
     Future<void> Function()? beforeCommit,
+    Future<void> Function()? beforeRestore,
+    List<Map<String, dynamic>> catalogOrigins = const [],
   }) async {
     void check() {
       if (cancelled?.call() ?? false) {
@@ -352,6 +354,7 @@ class LocalCatalogSource {
         'schema': CapsuleService.schema,
         'databaseSchema': 9,
         'scope': 'catalog-selection',
+        if (catalogOrigins.isNotEmpty) 'catalogOrigins': catalogOrigins,
         'records': records,
         'files': files,
         'dependencies':
@@ -405,6 +408,7 @@ class LocalCatalogSource {
       check();
       // Default conflict cancellation is intentional. Exact existing revisions
       // stay playable; installing never overwrites a different logical version.
+      await beforeRestore?.call();
       await service.restore(
         staged,
         cancelled: cancelled,

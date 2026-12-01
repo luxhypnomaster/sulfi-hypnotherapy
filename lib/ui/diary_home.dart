@@ -7,6 +7,38 @@ import 'vitrine_settings_screen.dart';
 import 'admin22_screen.dart';
 import 'session_scope.dart';
 
+enum ManagementSignal {
+  healthy(Color(0xFF92E6AB), 'Актуальные данные'),
+  unknown(Color(0xFFFFD44D), 'Данные устарели или недоступны'),
+  problem(Color(0xFFFF6161), 'Есть подтверждённая проблема');
+
+  const ManagementSignal(this.color, this.label);
+  final Color color;
+  final String label;
+
+  static ManagementSignal fromOverview(Map? overview, DateTime now) {
+    final sections = overview?['sections'];
+    if (sections is! List) return unknown;
+    if (sections.any(
+      (section) => section is Map && section['state'] == 'problem',
+    )) {
+      return problem;
+    }
+    final updatedAt = overview?['updatedAt'];
+    final timestamp = updatedAt is String ? DateTime.tryParse(updatedAt) : null;
+    if (timestamp == null ||
+        timestamp.isAfter(now) ||
+        now.difference(timestamp) >= const Duration(minutes: 60) ||
+        sections.length != 7 ||
+        sections.any(
+          (section) => section is! Map || section['state'] != 'healthy',
+        )) {
+      return unknown;
+    }
+    return healthy;
+  }
+}
+
 /// The tab is attached to the board edge; it occupies no session content row.
 class DiaryHomeBoard extends StatelessWidget {
   const DiaryHomeBoard({
@@ -14,10 +46,12 @@ class DiaryHomeBoard extends StatelessWidget {
     required this.child,
     this.diary,
     this.management,
+    this.managementSignal = ManagementSignal.unknown,
   });
   final Widget child;
   final DiaryController? diary;
   final DiaryController? management;
+  final ManagementSignal managementSignal;
   @override
   Widget build(BuildContext context) => Stack(
     clipBehavior: Clip.none,
@@ -31,17 +65,17 @@ class DiaryHomeBoard extends StatelessWidget {
           height: 42,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: const Color(0xFF25051A),
-              border: Border.all(color: neonPink),
+              color: const Color(0xFF17152A),
+              border: Border.all(color: managementSignal.color),
               borderRadius: BorderRadius.circular(14),
             ),
-            child: const Padding(
-              padding: EdgeInsets.only(bottom: 16),
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 16),
               child: Center(
                 child: Text(
                   'Управление',
                   style: TextStyle(
-                    color: neonPink,
+                    color: managementSignal.color,
                     fontStyle: FontStyle.italic,
                   ),
                 ),
@@ -111,7 +145,8 @@ class DiaryHomeBoard extends StatelessWidget {
           child: ListenableBuilder(
             listenable: diary!,
             builder: (context, _) {
-              final current = diary!.currentEntry;
+              final workspace = diary!.authorWorkspace;
+              final current = workspace ? null : diary!.currentEntry;
               return Semantics(
                 label: 'Дневник',
                 button: true,
@@ -128,7 +163,7 @@ class DiaryHomeBoard extends StatelessWidget {
                             : DiaryReader(entry: current, diary: diary!),
                       ),
                     );
-                    diary!.rotateHome();
+                    if (!workspace) diary!.rotateHome();
                   },
                   child: const SizedBox.expand(),
                 ),
@@ -144,7 +179,7 @@ class DiaryHomeBoard extends StatelessWidget {
           height: 48,
           child: Semantics(
             button: true,
-            label: 'Управление',
+            label: 'Управление. ${managementSignal.label}',
             child: GestureDetector(
               key: const Key('home-management'),
               behavior: HitTestBehavior.translucent,

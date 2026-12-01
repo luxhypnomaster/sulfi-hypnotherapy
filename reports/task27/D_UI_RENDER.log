@@ -1,0 +1,5 @@
+00:00 +0: loading /dev/shm/task27/repo/test/mvp_structure_test.dart
+00:00 +0: (setUpAll)
+00:00 +0: working structure screenshots use the reference data, not a baked mockup
+00:05 +1: (tearDownAll)
+00:05 +1: All tests passed!

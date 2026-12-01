@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 import '../models/audio_asset.dart';
 import '../models/content_revision.dart';
 import 'library_service.dart';
+import 'p22_staging_client.dart';
 
 enum LocalMode { author, client }
 
@@ -34,8 +35,9 @@ class AccessPolicy extends ChangeNotifier {
     if (value['origin'] != 'official' ||
         !['track', 'module', 'template'].contains(key.content.type.name) ||
         endpoint is! String ||
-        !RegExp(r'^https://script\.google\.com/macros/s/[\w-]+/exec$')
-            .hasMatch(endpoint) ||
+        !(endpoint == 'https://${P22StagingClient.host}/_staging' ||
+            RegExp(r'^https://script\.google\.com/macros/s/[\w-]+/exec$')
+                .hasMatch(endpoint)) ||
         item is! String ||
         !RegExp(r'^[\w-]{1,120}$').hasMatch(item)) {
       throw const FormatException('Некорректное происхождение материала');

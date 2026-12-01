@@ -262,6 +262,9 @@ Future<void> runTransferWorker({DiaryRequest? controlledConnection}) async {
       diary: diary,
       capsules: capsules,
       backgroundWorker: true,
+      requireP22NetworkLease: () async {
+        await lease();
+      },
     );
     // reload, NOT initialize: never interrupt a user's active audio session.
     await controller.reload();

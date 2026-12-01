@@ -1,0 +1,4 @@
+00:00 +0: loading /dev/shm/task27/repo/test/v41_player_test.dart
+00:00 +0: P29 P30: finish confirmation stops without pretending completed
+00:05 +1: P29 P30: available Exit is distinct from cancel and interruption
+00:07 +2: All tests passed!

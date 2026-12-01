@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../models/session_plan.dart' show newId;
+import '../services/p22_staging_client.dart';
 import '../services/project22_runtime.dart';
 import '../services/session_controller.dart';
 import 'alchemist_store_screen.dart';
@@ -117,6 +118,8 @@ class _Admin22ScreenState extends State<Admin22Screen> {
       .firstOrNull;
   Future<void> open(String id) async {
     final c = widget.controller;
+    final p22 = id == 'server' ? c.p22Admin : null;
+    final p22Epoch = p22?.epoch();
     final page = switch (id) {
       'publications' =>
         c.diary == null
@@ -176,6 +179,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
         title: 'Состояние сервера и лимиты',
         section: section('server'),
         stale: r?.stale ?? true,
+        p22Overview: p22?.adminOverview(),
       ),
       'users' => AdminPair22(
         title: 'Пользователи и доступы',
@@ -215,6 +219,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
           listenable: Listenable.merge([?c.diary, ?r]),
           builder: (_, child) =>
               c.transferOwner == originalOwner &&
+                  p22?.epoch() == p22Epoch &&
                   (r == null ||
                       ['publications', 'catalog'].contains(id) ||
                       !r!.accessDenied)
@@ -333,10 +338,12 @@ class MetricDashboard22 extends StatelessWidget {
     required this.title,
     required this.section,
     required this.stale,
+    this.p22Overview,
   });
   final String title;
   final Map? section;
   final bool stale;
+  final Future<P22AdminOverview>? p22Overview;
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(title)),
@@ -346,6 +353,29 @@ class MetricDashboard22 extends StatelessWidget {
         if (section == null)
           const Text('Источник не предоставил подтверждённых измерений.'),
         if (stale) const Text('Актуальность данных не подтверждена'),
+        if (p22Overview != null)
+          FutureBuilder<P22AdminOverview>(
+            future: p22Overview,
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return const ListTile(title: Text('Сводка P22 недоступна'));
+              }
+              final data = snapshot.data;
+              if (data == null) {
+                return const ListTile(title: Text('Запрашиваю сводку P22…'));
+              }
+              return ListTile(
+                title: const Text('P22 STAGING · PostgreSQL'),
+                subtitle: Text(
+                  'Пользователи: ${data.accounts} · '
+                  'Заблокированные установки: ${data.blockedInstallations}\n'
+                  'События в очереди: ${data.pendingProjectionEvents} · '
+                  'Редакция каталога: ${data.catalogRevision ?? 'нет данных'}\n'
+                  '${data.observedAt.toLocal()}',
+                ),
+              );
+            },
+          ),
         for (final e in (section?['metrics'] as Map? ?? {}).entries)
           ListTile(
             title: Text(metricLabels22[e.key] ?? e.key),

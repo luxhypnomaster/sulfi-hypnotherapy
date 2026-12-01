@@ -1,0 +1,11 @@
+✔ private Drive gateway resumes committed ranges and reconciles a lost receipt without new objects (99.015759ms)
+✔ untrusted locations, changed ACL, foreign parent and mismatched checksum cannot fetch bytes (4.24165ms)
+✔ malformed ranges and private credential failures are rejected without leaking details (1.212045ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 476.583818

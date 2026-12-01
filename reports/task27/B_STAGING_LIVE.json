@@ -1,0 +1,412 @@
+[
+  {
+    "at": "2026-11-29T21:31:11.155884+00:00",
+    "op": "resume",
+    "result": {
+      "status": "RESUME_EXACT_STAGING",
+      "phase": "FINISHED",
+      "result": "SUCCEEDED",
+      "dbState": "stopped",
+      "at": "2026-11-29T21:31:09.197235+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:31:14.851570+00:00",
+    "op": "binding",
+    "result": {
+      "exitCode": 0,
+      "sanitized": {
+        "bindings": [
+          {
+            "serviceId": "matches_saved",
+            "productEnvironmentId": "matches_saved",
+            "workspaceEnvironmentId": "present",
+            "ownerProductId": "matches_saved",
+            "ownerProductEnvironmentId": "matches_saved",
+            "databaseEnvironmentId": "present",
+            "providerBranchId": "matches_saved",
+            "sharingGrantId": "present",
+            "isFunctionsDefault": true,
+            "id": "present",
+            "workspaceId": "matches_saved",
+            "managedDatabaseId": "matches_saved",
+            "projectId": "matches_saved",
+            "autoInjectDbUrl": true,
+            "autoCreatePreviewBranch": false
+          }
+        ]
+      },
+      "messageType": null
+    }
+  },
+  {
+    "at": "2026-11-29T21:31:29.825366+00:00",
+    "op": "open",
+    "result": {
+      "status": "CONFIG_SAVED",
+      "readback": {
+        "at": "2026-11-29T21:31:29.462807+00:00",
+        "httpStatus": 200,
+        "bytes": 572
+      },
+      "windowSeconds": 900
+    }
+  },
+  {
+    "at": "2026-11-29T21:32:23.356405+00:00",
+    "op": "probe",
+    "result": {
+      "step": "migration-deny",
+      "httpStatus": 503,
+      "code": "STAGING_SYNTHETIC_DISABLED",
+      "migrations": [],
+      "elapsedMs": 1402
+    }
+  },
+  {
+    "at": "2026-11-29T21:33:24.390149+00:00",
+    "op": "env-readback",
+    "result": {
+      "exitCode": 0,
+      "fields": [
+        "envVars",
+        "total",
+        "serviceId",
+        "environmentId"
+      ],
+      "runtimeFlags": {
+        "P22_ENVIRONMENT": "staging",
+        "P22_MIGRATION_MODE": "window",
+        "P22_MIGRATION_UNTIL": "present",
+        "P22_STAGING_GOOGLE": "disabled",
+        "P22_STAGING_SYNTHETIC": "enabled"
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T21:35:16.788555+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:35:15.507271+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:35:33.666932+00:00",
+    "op": "probe",
+    "result": {
+      "step": "migrate",
+      "httpStatus": 503,
+      "code": "STAGING_SYNTHETIC_DISABLED",
+      "migrations": [],
+      "elapsedMs": 1384
+    }
+  },
+  {
+    "at": "2026-11-29T21:36:39.928859+00:00",
+    "op": "status",
+    "result": {
+      "status": "AWAITING_CODE",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:36:38.157850+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:37:12.757133+00:00",
+    "op": "status",
+    "result": {
+      "status": "AWAITING_CODE",
+      "matchingBuilds": 1,
+      "phase": "QUEUED",
+      "desiredObservedMatch": false,
+      "activeEverywhere": false,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:37:11.354417+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:38:17.857832+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:38:15.954511+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:38:36.029158+00:00",
+    "op": "probe",
+    "result": {
+      "step": "migration-deny",
+      "httpStatus": 401,
+      "code": "MIGRATION_AUTH_REQUIRED",
+      "migrations": [],
+      "elapsedMs": 1451
+    }
+  },
+  {
+    "at": "2026-11-29T21:38:58.911454+00:00",
+    "op": "probe",
+    "result": {
+      "step": "migrate",
+      "httpStatus": 200,
+      "code": "SCHEMA_MIGRATED",
+      "migrations": [
+        "001",
+        "003"
+      ],
+      "elapsedMs": 3810
+    }
+  },
+  {
+    "at": "2026-11-29T21:39:26.468890+00:00",
+    "op": "probe",
+    "result": {
+      "step": "read-head",
+      "authRestored": true,
+      "httpStatus": 404,
+      "code": "HEAD_UNAVAILABLE",
+      "revision": null,
+      "elapsedMs": 3158
+    }
+  },
+  {
+    "at": "2026-11-29T21:39:41.022274+00:00",
+    "op": "probe",
+    "result": {
+      "step": "publish-read",
+      "publish": 200,
+      "retry": 200,
+      "head": 200,
+      "snapshot": 200,
+      "sameReceipt": true,
+      "sameHead": true,
+      "snapshotMatches": true,
+      "revision": 1,
+      "elapsedMs": 3753
+    }
+  },
+  {
+    "at": "2026-11-29T21:40:31.987636+00:00",
+    "op": "probe",
+    "result": {
+      "step": "verify-client",
+      "head": 200,
+      "revision": 1,
+      "scopeDenied": 403,
+      "scopeCode": "SCOPE_DENIED",
+      "publishDenied": 403,
+      "publishCode": "PUBLISH_DENIED"
+    }
+  },
+  {
+    "at": "2026-11-29T21:40:42.879054+00:00",
+    "op": "close-window",
+    "result": {
+      "status": "CONFIG_SAVED",
+      "readback": {
+        "at": "2026-11-29T21:40:42.215477+00:00",
+        "httpStatus": 200,
+        "bytes": 572
+      },
+      "windowSeconds": 0
+    }
+  },
+  {
+    "at": "2026-11-29T21:40:42.883840+00:00",
+    "op": "export",
+    "result": {
+      "exported": true
+    }
+  },
+  {
+    "at": "2026-11-29T21:42:47.950072+00:00",
+    "op": "env-readback",
+    "result": {
+      "exitCode": 0,
+      "fields": [
+        "envVars",
+        "total",
+        "serviceId",
+        "environmentId"
+      ],
+      "runtimeFlags": {
+        "P22_ENVIRONMENT": "staging",
+        "P22_MIGRATION_MODE": "off",
+        "P22_MIGRATION_UNTIL": "present",
+        "P22_STAGING_GOOGLE": "disabled",
+        "P22_STAGING_SYNTHETIC": "disabled"
+      }
+    }
+  },
+  {
+    "at": "2026-11-29T21:42:50.137176+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:42:49.113420+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:44:29.055281+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:44:27.072418+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:45:17.315195+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:45:16.158927+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:46:06.956578+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:46:05.854392+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:46:43.855004+00:00",
+    "op": "probe",
+    "result": {
+      "step": "verify-closed",
+      "httpStatus": 403,
+      "code": "STAGING_WINDOW_CLOSED",
+      "migrations": [],
+      "elapsedMs": 1398
+    }
+  },
+  {
+    "at": "2026-11-29T21:46:46.157412+00:00",
+    "op": "status",
+    "result": {
+      "status": "CODE_OBSERVED",
+      "matchingBuilds": 1,
+      "phase": "EXECUTING",
+      "desiredObservedMatch": true,
+      "activeEverywhere": true,
+      "result": null,
+      "dbState": "stopped",
+      "at": "2026-11-29T21:46:45.296795+00:00"
+    }
+  },
+  {
+    "at": "2026-11-29T21:46:57.386594+00:00",
+    "op": "export",
+    "result": {
+      "exported": true
+    }
+  },
+  {
+    "at": "2026-11-29T21:47:21.480939+00:00",
+    "op": "bind",
+    "result": {
+      "exitCode": 0,
+      "sanitized": {
+        "serviceId": "matches_saved",
+        "productEnvironmentId": "matches_saved",
+        "workspaceEnvironmentId": "present",
+        "ownerProductId": "matches_saved",
+        "ownerProductEnvironmentId": "matches_saved",
+        "databaseEnvironmentId": "present",
+        "providerBranchId": "matches_saved",
+        "sharingGrantId": "present",
+        "isFunctionsDefault": true,
+        "id": "present",
+        "workspaceId": "matches_saved",
+        "managedDatabaseId": "matches_saved",
+        "projectId": "matches_saved",
+        "autoInjectDbUrl": false,
+        "autoCreatePreviewBranch": false
+      },
+      "messageType": null
+    }
+  },
+  {
+    "at": "2026-11-29T21:47:24.262033+00:00",
+    "op": "binding",
+    "result": {
+      "exitCode": 0,
+      "sanitized": {
+        "bindings": [
+          {
+            "serviceId": "matches_saved",
+            "productEnvironmentId": "matches_saved",
+            "workspaceEnvironmentId": "present",
+            "ownerProductId": "matches_saved",
+            "ownerProductEnvironmentId": "matches_saved",
+            "databaseEnvironmentId": "present",
+            "providerBranchId": "matches_saved",
+            "sharingGrantId": "present",
+            "isFunctionsDefault": true,
+            "id": "present",
+            "workspaceId": "matches_saved",
+            "managedDatabaseId": "matches_saved",
+            "projectId": "matches_saved",
+            "autoInjectDbUrl": false,
+            "autoCreatePreviewBranch": false
+          }
+        ]
+      },
+      "messageType": null
+    }
+  },
+  {
+    "at": "2026-11-29T21:47:42.642236+00:00",
+    "op": "save-private",
+    "result": {
+      "savedPrivate": true,
+      "sameProjectServiceDb": true,
+      "phase": "EXECUTING",
+      "result": null,
+      "sqlObserved": "stopped"
+    }
+  }
+]

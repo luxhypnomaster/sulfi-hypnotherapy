@@ -1,4 +1,8 @@
 import 'course22_screen.dart';
+import '../services/p22_staging_client.dart';
+import '../services/p22_package_transfer.dart';
+import '../services/alchemist_errors.dart';
+import '../services/catalog_snapshot_sync.dart';
 import 'alchemist_sync_screen.dart';
 
 import 'dart:io';
@@ -7,6 +11,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../models/content_revision.dart';
 import '../services/alchemist_api.dart';
 import '../services/alchemist_install.dart';
 import '../services/session_controller.dart';
@@ -40,6 +45,110 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
         cards = filterCached(cached);
         cursor = null;
       });
+    }
+  }
+
+  Future<void> checkP22Catalogue(CatalogSnapshotSync staging) async {
+    try {
+      final owner = widget.controller.transferOwner;
+      if (owner == null || owner == 'public') {
+        throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
+      }
+      await staging.request(
+        P22StagingClient.scope,
+        widget.controller.cloudQueue,
+      );
+    } catch (failure) {
+      if (!mounted) return;
+      setState(() => error = AlchemistFailure.from(failure).message);
+    }
+  }
+
+  Future<void> chooseP22Package() async {
+    try {
+      final owner = widget.controller.transferOwner;
+      final generation = widget.controller.p22Media?.epoch();
+      bool sameIdentity() =>
+          mounted &&
+          owner == widget.controller.transferOwner &&
+          generation == widget.controller.p22Media?.epoch();
+      final view = await widget.controller.p22Catalog?.lastGood(
+        P22StagingClient.scope,
+      );
+      if (!mounted || !sameIdentity()) return;
+      if (view == null) {
+        setState(() => error = 'Сначала проверьте каталог P22');
+        return;
+      }
+      final items = (view['snapshot']['items'] as List).cast<Map>();
+      if (items.isEmpty) {
+        setState(() => error = 'В каталоге P22 пока нет материалов');
+        return;
+      }
+      final choice = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (dialog) => SimpleDialog(
+          title: const Text('Файлы каталога P22'),
+          children: [
+            for (final item in items)
+              SimpleDialogOption(
+                onPressed: () =>
+                    Navigator.pop(dialog, Map<String, dynamic>.from(item)),
+                child: Text(
+                  item['title'] as String? ?? item['contentId'] as String,
+                ),
+              ),
+          ],
+        ),
+      );
+      if (choice == null || !sameIdentity()) return;
+      final candidates = choice['capsuleRoots'] as List?;
+      RevisionKey? selected;
+      if (candidates != null) {
+        final keys = candidates
+            .map((raw) => RevisionKey.fromMap(Map<String, dynamic>.from(raw)))
+            .toList();
+        if (!mounted) return;
+        selected = await showDialog<RevisionKey>(
+          context: context,
+          builder: (dialog) => SimpleDialog(
+            title: const Text('Выбрать материал для установки'),
+            children: [
+              for (final (index, key) in keys.indexed)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(dialog, key),
+                  child: Text(
+                    '${switch (key.content.type) {
+                      ContentType.track => 'Трек',
+                      ContentType.module => 'Модуль',
+                      ContentType.template => 'Программа',
+                    }} ${index + 1}',
+                  ),
+                ),
+            ],
+          ),
+        );
+        if (selected == null || !sameIdentity()) return;
+      }
+      final task = await widget.controller.queueP22Package(
+        P22PackageTransfer.downloadCommand(view, choice),
+        title: choice['title'] as String? ?? choice['contentId'] as String,
+        capsuleSelection: selected == null ? null : [selected],
+      );
+      if (!mounted || !sameIdentity()) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => AlchemistSyncScreen(
+            controller: widget.controller,
+            focusName: task,
+          ),
+        ),
+      );
+      if (sameIdentity()) await widget.controller.reload();
+    } catch (failure) {
+      if (mounted) {
+        setState(() => error = AlchemistFailure.from(failure).message);
+      }
     }
   }
 
@@ -283,6 +392,21 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
             key: const Key('metadata-capability-status'),
             style: const TextStyle(fontSize: 11),
           ),
+          if (widget.controller.p22Catalog case final staging?)
+            TextButton.icon(
+              icon: const Icon(Icons.cloud_outlined),
+              label: const Text('Проверить каталог P22'),
+              onPressed: busyId != null
+                  ? null
+                  : () => checkP22Catalogue(staging),
+            ),
+          if (widget.controller.p22Media != null &&
+              widget.controller.p22Catalog != null)
+            TextButton.icon(
+              icon: const Icon(Icons.download_outlined),
+              label: const Text('Файлы каталога P22'),
+              onPressed: busyId != null ? null : chooseP22Package,
+            ),
           Wrap(
             spacing: 8,
             children: [

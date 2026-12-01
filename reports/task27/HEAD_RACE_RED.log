@@ -1,0 +1,18 @@
+00:00 +0: loading /dev/shm/task27/repo/test/task20_snapshot_test.dart
+00:00 +0: 27 concurrent equal revision with different bytes conflicts at commit
+00:00 +0 -1: 27 concurrent equal revision with different bytes conflicts at commit [E]
+  Expected: throws <Instance of 'FormatException'> with `code`: 'REVISION_CONFLICT'
+    Actual: <Instance of 'Future<void>'>
+     Which: emitted <null>
+
+  package:matcher                                    expectLater
+  package:flutter_test/src/widget_tester.dart 507:8  expectLater
+  test/task20_snapshot_test.dart 70:24               main.<fn>
+  ===== asynchronous gap ===========================
+  dart:async                                         _CustomZone.registerUnaryCallback
+  test/task20_snapshot_test.dart 56:15               main.<fn>
+
+00:00 +0 -1: Some tests failed.
+
+Failing tests:
+  /dev/shm/task27/repo/test/task20_snapshot_test.dart: 27 concurrent equal revision with different bytes conflicts at commit

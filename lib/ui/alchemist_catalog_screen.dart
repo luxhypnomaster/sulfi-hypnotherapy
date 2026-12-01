@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import '../models/content_revision.dart';
 import '../services/alchemist_catalog.dart';
 import '../services/local_content_catalog.dart';
+import '../services/p22_package_transfer.dart';
 import '../services/session_controller.dart';
 import 'design.dart';
 import 'alchemist_sync_screen.dart';
@@ -163,7 +164,11 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
     }
   }
 
-  Future<void> save({bool publish = false, bool background = false}) async {
+  Future<void> save({
+    bool publish = false,
+    bool background = false,
+    bool publishP22 = false,
+  }) async {
     if (busy) return;
     if (!background) {
       setState(() {
@@ -183,7 +188,7 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
             : f.value.text;
       }
       draft['card'] = card;
-      if (publish) {
+      if (publish || publishP22) {
         if ((card['title'] as String).trim().isEmpty ||
             (card['shortAnnotation'] as String).trim().isEmpty) {
           throw const AlchemistFailure(
@@ -192,11 +197,36 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
             'METADATA_REQUIRED',
           );
         }
-        await widget.service.controller.ensurePublicationIdentity();
-        await widget.service.save(draft, enqueue: true);
-        await widget.service.controller.cloudQueue.enqueue(
-          'alchemist_card:${draft['catalogItemId']}',
-        );
+        final controller = widget.service.controller;
+        final String focusName;
+        if (publishP22) {
+          if (draft['type'] != 'package' || card['visibility'] != 'public') {
+            throw const FormatException('Для P22 нужна общедоступная капсула');
+          }
+          final hash = draft['packageHash'] as String;
+          final item = <String, dynamic>{
+            'contentId': draft['logicalId'],
+            'revisionId': hash,
+            'sha256': hash,
+            'mime': 'application/zip',
+            'byteLength': draft['packageBytes'],
+            'title': (card['title'] as String).trim(),
+            'dependencies': <dynamic>[],
+            'capsuleRoots': draft['packageRoots'],
+          };
+          await widget.service.save(draft);
+          focusName = await controller.queueP22Package(
+            P22PackageTransfer.capsuleUpload(item),
+            title: item['title'] as String,
+            localFiles: {hash: draft['zipPath'] as String},
+            publishCapsule: item,
+          );
+        } else {
+          await controller.ensurePublicationIdentity();
+          await widget.service.save(draft, enqueue: true);
+          focusName = 'alchemist_card:${draft['catalogItemId']}';
+          await controller.cloudQueue.enqueue(focusName);
+        }
         progress = 'В очереди приложения.';
         if (mounted) {
           unawaited(
@@ -204,8 +234,8 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
               context,
               MaterialPageRoute(
                 builder: (_) => AlchemistSyncScreen(
-                  controller: widget.service.controller,
-                  focusName: 'alchemist_card:${draft['catalogItemId']}',
+                  controller: controller,
+                  focusName: focusName,
                 ),
               ),
             ),
@@ -591,6 +621,15 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
                       ),
                     ),
                   ],
+                  if (draft['type'] == 'package' &&
+                      widget.service.controller.p22Media != null)
+                    OutlinedButton(
+                      onPressed:
+                          busy || transferring || card['visibility'] != 'public'
+                          ? null
+                          : () => save(publishP22: true),
+                      child: const Text('В каталог P22'),
+                    ),
                   FilledButton(
                     onPressed: busy || transferring
                         ? null

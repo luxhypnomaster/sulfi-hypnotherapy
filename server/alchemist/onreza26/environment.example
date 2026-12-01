@@ -1,0 +1,43 @@
+# Names only. Supply values via protected STAGING runtime, never in Git or chat.
+P22_ENVIRONMENT=staging
+P22_STAGING_SYNTHETIC=disabled
+P22_STAGE26_DATABASE_URL=
+P22_SYNTHETIC_IDENTITY_KEY=
+P22_SYNTHETIC_SESSION_KEY=
+P22_SYNTHETIC_PROJECTION_KEY=
+P22_SYNTHETIC_NAMESPACE=
+P22_STAGING_GOOGLE=disabled
+P22_GOOGLE_WEB_AUDIENCE=
+P22_GOOGLE_OWNER_SUBJECTS=
+P22_GOOGLE_SESSION_KEY=
+# Only an isolated synthetic operator window may run the fixed DDL bundle.
+P22_MIGRATION_MODE=off
+P22_MIGRATION_UNTIL=0
+P22_MIGRATION_SHA256=
+PORT=3000
+# NRZ_TOKEN belongs ONLY to protected deploy/preflight runtime, never application.
+
+# Separate P22 service identity; never enables Android or GAS6 OAuth.
+P22_DRIVE_BOOTSTRAP=disabled
+P22_DRIVE_VAULT_MIGRATION=disabled
+P22_DRIVE_BOOTSTRAP_UNTIL_MS=0
+# Optional exact HTTPS origin. Omit to retain the existing STAGING domain.
+# P22_DRIVE_ORIGIN=https://drive-staging.example.test
+# Optional SHA-256 of the current encrypted refresh token. Omit for first enrollment.
+# P22_DRIVE_ROTATE_EXPECTED=
+P22_DRIVE_VAULT_KEY=
+P22_DRIVE_CLIENT_ID=
+P22_DRIVE_CLIENT_SECRET=
+P22_DRIVE_OWNER_EMAIL=
+P22_DRIVE_PROBE_FOLDER_ID=
+P22_DRIVE_PROBE_TECHNICAL_ID=
+P22_DRIVE_PICKER_APP_ID=
+P22_DRIVE_PICKER_KEY=
+
+# Package control plane independent of Drive OAuth and device rollout.
+P22_PACKAGE_ADMISSION=disabled
+P22_PACKAGE_MIGRATION=disabled
+P22_PACKAGE_MEDIA=disabled
+P22_PACKAGE_MEDIA_MIGRATION=disabled
+
+P22_STAGING_ADMIN=disabled

@@ -276,11 +276,26 @@ void main() {
       expect(find.text('Временный токен от сервера'), findsNothing);
       await tester.runAsync(() async {
         await tester.tap(find.byTooltip('Войти как автор через Google'));
-        await Future<void>.delayed(const Duration(milliseconds: 40));
       });
-      await tester.pumpAndSettle();
-      expect(find.text('Новая запись'), findsOneWidget);
-      await tester.tap(find.text('Новая запись'));
+      final newEntry = find.text('Новая запись');
+      for (
+        var i = 0;
+        i < 100 &&
+            (identity.signIns == 0 ||
+                controller.authorBusy ||
+                newEntry.evaluate().isEmpty);
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(identity.signIns, 1);
+      expect(controller.authorBusy, false);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(newEntry, findsOneWidget);
+      await tester.tap(newEntry);
       await tester.pumpAndSettle();
       expect(find.byType(DiaryEditor), findsOneWidget);
       expect(find.text('Временный токен от сервера'), findsNothing);

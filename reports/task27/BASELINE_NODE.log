@@ -1,0 +1,25 @@
+✔ 22 server jobs actual durable idempotency, cold readback, lease fencing, incident redaction/quarantine (14.932547ms)
+✔ 22 portable encrypted complete backup independent restore, tamper/keys/private destination gates (7.016241ms)
+✔ 22 verified identity mapping and owner/lead/ordinary admin hierarchy without email auto-link (3.089382ms)
+✔ 22 feedback consent, 10 retries, correction/retract after withdrawal, no private payload (8.673029ms)
+✔ 22 course/program direct cohorts remain separate; repeated/partial/unknown/unexposed occurrences never multiply votes or reset epochs (36.95629ms)
+✔ 22 three ratings sparse500/pro/author; two immutable policy strategies preview, ACL activation rollback/failure keep lastGood (18.779469ms)
+✔ 22 actual full SQLite/database roles/ratings/media encrypted restoration and cold readback (19.63976ms)
+✔ 22 Google bridge verifies before decode, stable legacy subject binding and no email/role auto-link (0.961456ms)
+✔ 22 policy stable immutable identity, exact public hash and changed parameters same version rejected (7.207771ms)
+✔ 22 only exposed course program gets context; five consumer direct votes keep professional null and weighted uncalibrated (5.179495ms)
+✔ 22 existing catalog/head plus durable course publish and batch jobs commit one exact receipt, no media copy (79.503129ms)
+✔ 22 seven real admin summaries/unknown quotas, role denied, scoped identities and normalized categories (5.679676ms)
+✔ 22 ratings-only revision never touches catalog HEAD/media and public summary contains no raw identity (7.837192ms)
+✔ 22 private metadata does not become public and listing never includes diary/private payloads (6.491611ms)
+✔ 22 exact target type/revision and legacy author ownership persist in server jobs (4.917023ms)
+✔ 22 uploaded backup and verified isolated restore are independent persisted history statuses (7.293552ms)
+✔ 22 unchanged admin overview uses persistent derived cache, counters invalidate only on relevant writes (5.045813ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 415.908391
