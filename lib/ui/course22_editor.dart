@@ -359,7 +359,6 @@ class _Course22EditorState extends State<Course22Editor> {
   late final int identityGeneration;
   late final id = widget.contentId ?? newId();
   late final String? owner;
-  late final int identityGeneration;
   int get currentGeneration => widget.controller.diary?.api?.identityGeneration ?? 0;
   bool get sameAccount => owner == widget.controller.transferOwner && identityGeneration == currentGeneration;
   String? expectedRevision, requestId, confirmedDigest, pendingDigest;
