@@ -5,6 +5,9 @@ on:
     paths:
       - 'lib/services/course22_store.dart'
       - 'lib/ui/course22_screen.dart'
+      - 'lib/ui/course22_editor.dart'
+      - 'lib/ui/templates_modules_screen.dart'
+      - 'test/mvp20_personal_course_test.dart'
       - 'test/mvp20_course_revision_test.dart'
       - '.github/workflows/mvp20-course-checks.yml'
   workflow_dispatch:
@@ -37,5 +40,5 @@ jobs:
           key: flutter-3.47.9-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
       - run: flutter config --no-analytics
       - run: flutter pub get --enforce-lockfile
-      - run: flutter analyze --fatal-infos lib/services/course22_store.dart lib/ui/course22_screen.dart test/mvp20_course_revision_test.dart
-      - run: flutter test test/mvp20_course_revision_test.dart
+      - run: flutter analyze --fatal-infos lib/services/course22_store.dart lib/ui/course22_screen.dart lib/ui/course22_editor.dart lib/ui/templates_modules_screen.dart test/mvp20_course_revision_test.dart test/mvp20_personal_course_test.dart
+      - run: flutter test test/mvp20_course_revision_test.dart test/mvp20_personal_course_test.dart
