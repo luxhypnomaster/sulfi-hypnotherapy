@@ -33,6 +33,6 @@ jobs:
           key: flutter-3.47.9-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
       - run: flutter config --no-analytics
       - run: flutter pub get --enforce-lockfile
-      - run: flutter analyze --fatal-infos lib/services/p22_backup_commands.dart lib/services/p22_staging_client.dart lib/ui/admin22_screen.dart test/mvp21_backup_commands_test.dart test/task27_p22_staging_client_test.dart
+      - run: flutter analyze --fatal-infos lib/services/p22_admin_signals.dart lib/services/session_controller.dart lib/models/admin22_presentation.dart lib/ui/diary_home.dart lib/ui/home_composition.dart test/mvp21_admin_signals_test.dart lib/services/p22_backup_commands.dart lib/services/p22_staging_client.dart lib/ui/admin22_screen.dart test/mvp21_backup_commands_test.dart test/task27_p22_staging_client_test.dart
       - run: flutter test test/mvp21_backup_commands_test.dart test/task27_p22_staging_client_test.dart
-      - run: flutter test test/mvp21_admin_scaffold_test.dart test/task27_management_test.dart test/task22_widgets_test.dart
+      - run: flutter test test/mvp21_admin_signals_test.dart test/mvp21_admin_scaffold_test.dart test/task27_management_test.dart test/task22_widgets_test.dart
