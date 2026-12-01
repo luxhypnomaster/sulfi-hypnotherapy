@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sulfi_hypnotherapy/models/content_revision.dart';
 import 'package:sulfi_hypnotherapy/models/session_plan.dart';
 import 'package:sulfi_hypnotherapy/services/local_content_catalog.dart';
+import 'package:sulfi_hypnotherapy/services/alchemist_errors.dart';
 import 'package:sulfi_hypnotherapy/services/p22_package_transfer.dart';
 import 'package:sulfi_hypnotherapy/services/p22_staging_client.dart';
 import 'package:sulfi_hypnotherapy/ui/alchemist_catalog_screen.dart';
@@ -50,7 +51,7 @@ void main() {
         expect(local.preview.records['session_runs'], isEmpty);
         expect(local.preview.records['diary_author'], isEmpty);
         expect(local.preview.records['diary_public'], isEmpty);
-        expect(local.preview.records['app_settings'], isEmpty);
+        expect(local.preview.records.containsKey('app_settings'), isFalse);
         expect(local.revisions.where((r) => r.key.content.type == ContentType.template)
             .map((r) => r.key.content.id), [a.id]);
         expect(local.revisions.where((r) => r.key.content.type == ContentType.track),
@@ -77,7 +78,7 @@ void main() {
       );
       reopened['card']['title'] = first.item['title'];
       reopened['ownerBinding'] = 'different-owner';
-      await expectLater(catalog.prepareP22Publication(reopened), throwsA(anything));
+      await expectLater(catalog.prepareP22Publication(reopened), throwsA(isA<AlchemistFailure>().having((e) => e.code, 'code', 'PACKAGE_PUBLISH_DENIED')));
       reopened['ownerBinding'] = app.c.transferOwner;
       await File(first.path).writeAsBytes([1, 2, 3]);
       await expectLater(
