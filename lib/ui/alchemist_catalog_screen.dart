@@ -105,9 +105,11 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
 
   String? get p22Status {
     final row = p22Work;
-    if (row == null) return draft['p22Publication'] != null
-        ? 'P22: публикация подготовлена; подтверждения нет.'
-        : null;
+    if (row == null) {
+      return draft['p22Publication'] != null
+          ? 'P22: публикация подготовлена; подтверждения нет.'
+          : null;
+    }
     final work = row['_work'];
     if (work is! Map) return null;
     final receipt = work['receipt'], head = work['p22PublishedHead'];
