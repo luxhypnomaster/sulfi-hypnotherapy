@@ -81,6 +81,10 @@ class TemplatesModulesScreen extends StatelessWidget {
                     library: controller.library,
                     controller: controller,
                     player: player,
+                    onReset: () async {
+                      await controller.library.reset();
+                      await controller.reload();
+                    },
                   ),
                 ));
                 await controller.reload();
