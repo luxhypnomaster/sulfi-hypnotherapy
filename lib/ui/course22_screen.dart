@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -7,6 +8,10 @@ import 'package:sqflite/sqflite.dart';
 import '../models/session_plan.dart';
 import '../models/ratings22.dart';
 import '../services/course22_store.dart';
+import '../services/course22_queue_view.dart';
+import '../data/content_revision_store.dart';
+import '../models/content_revision.dart';
+import '../services/local_content_catalog.dart';
 import '../services/alchemist_errors.dart';
 import '../services/session_controller.dart';
 import '../services/session_engine.dart';
@@ -45,6 +50,8 @@ class _Course22ScreenState extends State<Course22Screen> {
   Map<String, Map<String, dynamic>> access = {}, ready = {};
   String? error;
   bool busy = false;
+  bool _refreshPending = false;
+  String? _queueFingerprint;
   String get accessKey =>
       'course22_access:${digest22([owner, widget.contentId])}';
   @override
@@ -64,8 +71,44 @@ class _Course22ScreenState extends State<Course22Screen> {
     super.dispose();
   }
 
+  Course22QueueView get queueView => Course22QueueView(
+    programs: course?['definition']['programs'] as List? ?? const [],
+    rows: c.cloudQueue.rows,
+    owner: owner,
+  );
+
   void changed() {
-    if (mounted) setState(() {});
+    if (!mounted || !sameAccount || widget.personal || course == null) return;
+    final fingerprint = queueView.fingerprint;
+    if (_queueFingerprint == fingerprint) return;
+    _queueFingerprint = fingerprint;
+    _refreshPending = true;
+    if (!busy) unawaited(refreshFromQueue());
+  }
+
+  void finishBusy() {
+    if (!mounted) return;
+    setState(() => busy = false);
+    if (_refreshPending && sameAccount && !widget.personal) {
+      unawaited(refreshFromQueue());
+    }
+  }
+
+  Future<void> refreshFromQueue() async {
+    if (!mounted || busy || !sameAccount || !_refreshPending) return;
+    _refreshPending = false;
+    setState(() => busy = true);
+    try {
+      // Only local persisted data. No course RPC, queue scheduling or polling.
+      await refreshOfficialReadiness();
+    } catch (_) {
+      if (mounted) {
+        ready = {};
+        error = 'Локальная готовность не подтверждена. Обновите курс.';
+      }
+    } finally {
+      finishBusy();
+    }
   }
 
   bool get sameAccount =>
@@ -211,61 +254,7 @@ class _Course22ScreenState extends State<Course22Screen> {
         check();
         await loadCachedAccess();
       }
-      await c.reload();
-      check();
-      ready = {};
-      for (final ref in course?['definition']?['programs'] as List? ?? []) {
-        final id = ref['contentId'] as String,
-            t = c.templates.where((t) => t.id == id).firstOrNull,
-            card = access[id]?['card'];
-        final receipts = card == null
-            ? <Map<String, Object?>>[]
-            : await c.capsules!.database.query(
-                'app_settings',
-                where: 'name=?',
-                whereArgs: ['alchemist_installed:${card['catalogItemId']}'],
-              );
-        var verified =
-            t != null &&
-            receipts.isNotEmpty &&
-            jsonDecode(
-                  receipts.single['value'] as String,
-                )['immutableRevisionId'] ==
-                ref['revisionId'];
-        if (t != null) {
-          for (final s in t.plan.steps.where((s) => s.kind == StepKind.audio)) {
-            final asset = c.asset(s.audioAssetId);
-            if (asset == null) {
-              verified = false;
-              break;
-            }
-            final file = c.library.fileFor(asset);
-            if (asset.contentHash == null ||
-                !await file.exists() ||
-                (await sha256.bind(file.openRead()).first).toString() !=
-                    asset.contentHash) {
-              verified = false;
-              break;
-            }
-          }
-        }
-        check();
-        ready[id] = {
-          'entitled': access[id]?['entitled'] == true,
-          'verified': verified,
-          'revisionId': ref['revisionId'],
-          'downloading': c.cloudQueue.rows.any(
-            (r) =>
-                r['download']?['kind'] == 'install' &&
-                r['download']['card']['logicalContentId'] == id &&
-                [
-                  'queued',
-                  'running',
-                  'preparing',
-                ].contains(r['_work']['phase']),
-          ),
-        };
-      }
+      await refreshOfficialReadiness();
     } catch (failure) {
       course = null;
       ready = {};
@@ -274,7 +263,66 @@ class _Course22ScreenState extends State<Course22Screen> {
           ? 'Изменён уже пройденный состав. Восстановите порядок завершённых программ; история сохранена.'
           : 'Готовность курса не подтверждена. Исходные программы и история сохранены.';
     } finally {
-      if (mounted) setState(() => busy = false);
+      finishBusy();
+    }
+  }
+
+  Future<void> refreshOfficialReadiness() async {
+    check();
+    final view = queueView;
+    _queueFingerprint = view.fingerprint;
+    await c.reload();
+    check();
+    final next = <String, Map<String, dynamic>>{};
+    final database = c.capsules!.database;
+    for (final raw in course?['definition']['programs'] as List? ?? []) {
+      final ref = raw as Map;
+      final id = ref['contentId'] as String;
+      final revision = ref['revisionId'] as String;
+      final card = access[id]?['card'];
+      var verified = false;
+      if (access[id]?['entitled'] == true &&
+          card is Map &&
+          card['logicalContentId'] == id &&
+          card['immutableRevisionId'] == revision &&
+          card['catalogItemId'] is String) {
+        final receipts = await database.query(
+          'app_settings',
+          where: 'name=?',
+          whereArgs: ['alchemist_installed:${card['catalogItemId']}'],
+        );
+        check();
+        if (receipts.isNotEmpty) {
+          try {
+            final receipt = jsonDecode(receipts.single['value'] as String);
+            if (receipt['catalogItemId'] == card['catalogItemId'] &&
+                receipt['logicalContentId'] == id &&
+                receipt['immutableRevisionId'] == revision) {
+              final root = await ContentRevisionStore(database).get(
+                RevisionKey(ContentKey(ContentType.template, id), revision, revision),
+              );
+              if (root != null) {
+                verified = await LocalCatalogSource.installedRevision(c.capsules!, root);
+              }
+            }
+          } catch (_) {
+            // A missing, conflicting or damaged receipt/file never grants ready.
+          }
+        }
+      }
+      check();
+      next[id] = {
+        'entitled': access[id]?['entitled'] == true,
+        'verified': verified,
+        'revisionId': revision,
+        'downloading': view.downloading.contains(id),
+      };
+    }
+    check();
+    ready = next;
+    // Do not lose an installation event received while reading files.
+    if (queueView.fingerprint != view.fingerprint) {
+      _refreshPending = true;
     }
   }
 
@@ -316,13 +364,13 @@ class _Course22ScreenState extends State<Course22Screen> {
         await c.installInBackground(Map<String, dynamic>.from(card));
         break;
       }
-      await load();
+      await refreshOfficialReadiness();
     } catch (_) {
       if (mounted) {
         setState(() => error = 'Установка не подтверждена. Очередь сохранена.');
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      finishBusy();
     }
   }
 
@@ -355,7 +403,7 @@ class _Course22ScreenState extends State<Course22Screen> {
         ],
       ),
     );
-    if (yes != true || !mounted) return;
+    if (yes != true || !mounted || busy) return;
     setState(() => busy = true);
     SessionEngine? engine;
     try {
@@ -367,6 +415,14 @@ class _Course22ScreenState extends State<Course22Screen> {
         if (current == null ||
             digest22(current) != digest22(ref) ||
             c.runs.any((r) => r.active)) {
+          throw const FormatException('COURSE_READY_CHANGED');
+        }
+      }
+      if (!widget.personal) {
+        await loadCachedAccess();
+        await refreshOfficialReadiness();
+        final current = course == null ? null : store.current(course!, ready);
+        if (current == null || digest22(current) != digest22(ref)) {
           throw const FormatException('COURSE_READY_CHANGED');
         }
       }
@@ -427,7 +483,7 @@ class _Course22ScreenState extends State<Course22Screen> {
       if (engine != null && sessionAudioHandler?.engine != engine) {
         await engine.close();
       }
-      if (mounted) setState(() => busy = false);
+      finishBusy();
     }
   }
 

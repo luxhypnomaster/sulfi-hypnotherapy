@@ -1,9 +1,11 @@
 name: MVP20 course revision checks
 on:
   pull_request:
-    branches: [feat/task27-p22-integration, feat/mvp20-course-revision, feat/mvp20-personal-plan]
+    branches: [feat/task27-p22-integration, feat/mvp20-course-revision, feat/mvp20-personal-plan, feat/mvp20-personal-execution]
     paths:
       - 'lib/services/course22_store.dart'
+      - 'lib/services/course22_queue_view.dart'
+      - 'test/mvp20_course_readiness_test.dart'
       - 'lib/services/session_engine.dart'
       - 'lib/services/session_audio_handler.dart'
       - 'test/mvp20_personal_execution_test.dart'
@@ -45,6 +47,6 @@ jobs:
           key: flutter-3.47.9-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
       - run: flutter config --no-analytics
       - run: flutter pub get --enforce-lockfile
-      - run: flutter analyze --fatal-infos lib/services/session_engine.dart lib/services/session_audio_handler.dart test/mvp20_personal_execution_test.dart lib/services/course22_plan_store.dart test/mvp20_course_plan_test.dart lib/services/course22_store.dart lib/ui/course22_screen.dart lib/ui/course22_editor.dart lib/ui/templates_modules_screen.dart test/mvp20_course_revision_test.dart test/mvp20_personal_course_test.dart
-      - run: flutter test test/mvp20_course_revision_test.dart test/mvp20_personal_course_test.dart test/mvp20_course_plan_test.dart test/mvp20_personal_execution_test.dart test/session_engine_test.dart
+      - run: flutter analyze --fatal-infos lib/services/course22_queue_view.dart test/mvp20_course_readiness_test.dart lib/services/session_engine.dart lib/services/session_audio_handler.dart test/mvp20_personal_execution_test.dart lib/services/course22_plan_store.dart test/mvp20_course_plan_test.dart lib/services/course22_store.dart lib/ui/course22_screen.dart lib/ui/course22_editor.dart lib/ui/templates_modules_screen.dart test/mvp20_course_revision_test.dart test/mvp20_personal_course_test.dart
+      - run: flutter test test/mvp20_course_readiness_test.dart test/mvp20_course_revision_test.dart test/mvp20_personal_course_test.dart test/mvp20_course_plan_test.dart test/mvp20_personal_execution_test.dart test/session_engine_test.dart
       - run: flutter test test/task22_widgets_test.dart --plain-name '22 actual course editor local draft and one exact server receipt on repeated publish'
