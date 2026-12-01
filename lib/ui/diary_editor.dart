@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/diary_entry.dart';
+import '../models/content_link.dart';
 import '../models/diary_publication.dart';
 import 'diary_content_picker.dart';
 import '../models/session_plan.dart';
@@ -47,7 +48,7 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
   String saved = 'Изменения ещё не сохранены';
   int? pages;
   bool allowPop = false, busy = false;
-  bool previewingBanner = false;
+  bool previewingBanner = false, selectingContent = false;
   @override
   void initState() {
     super.initState();
@@ -591,28 +592,54 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
     );
   }
 
+  String linkLabel(ContentLink link) {
+    final raw = entry.extra['localContentLinkLabels'];
+    final label = raw is Map ? raw['${link.key.token}:${link.key.digest}'] : null;
+    return label is String && label.trim().isNotEmpty
+        ? label : link.key.content.id;
+  }
+
   Future<void> addContent() async {
-    final link = await pickDiaryContent(context);
-    if (link == null || !mounted) return;
-    setState(
-      () => entry = entry.copyWith(
-        extra: {
+    if (busy) return;
+    final api = widget.diary.api;
+    final owner = api?.readerScope;
+    final generation = api?.identityGeneration;
+    setState(() { busy = true; selectingContent = true; error = null; });
+    try {
+      String? label;
+      final link = await pickDiaryContent(context, onLabel: (_, value) => label = value);
+      if (link == null || !mounted) return;
+      if (owner != api?.readerScope || generation != api?.identityGeneration) {
+        throw const FormatException('ACCOUNT_CHANGED');
+      }
+      final previous = entry.extra['localContentLinkLabels'];
+      setState(() {
+        entry = entry.copyWith(extra: {
           ...entry.extra,
           'contentLinks': [
-            if (entry.extra['contentLinks'] is List)
-              ...entry.extra['contentLinks'],
-            if (!entry.contentLinks.any(
-              (v) =>
-                  v.key.token == link.key.token &&
-                  v.key.digest == link.key.digest,
-            ))
+            if (entry.extra['contentLinks'] is List) ...entry.extra['contentLinks'],
+            if (!entry.contentLinks.any((v) =>
+                v.key.token == link.key.token && v.key.digest == link.key.digest))
               link.toMap(),
           ],
-        },
-      ),
-    );
-    changed();
-    await save();
+          'localContentLinkLabels': {
+            if (previous is Map) ...Map<String, dynamic>.from(previous),
+            '${link.key.token}:${link.key.digest}': ?label,
+          },
+        });
+        saved = 'Есть несохранённые изменения';
+      });
+      if (await save() && mounted) {
+        setState(() => saved = 'Ссылка прикреплена и сохранена на телефоне');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => error = e is DiaryApiException ? e.message :
+          'Не удалось прикрепить материал. Проверьте доступность точной редакции и повторите выбор.');
+      }
+    } finally {
+      if (mounted) setState(() { busy = false; selectingContent = false; });
+    }
   }
 
   Widget addBlockActions() => Wrap(
@@ -792,7 +819,7 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
             ],
             child: Column(
               children: [
-                if (busy) const LinearProgressIndicator(minHeight: 2),
+                if (busy && !selectingContent) const LinearProgressIndicator(minHeight: 2),
                 Text(
                   entry.number == null
                       ? 'Черновик · без номера'
@@ -849,9 +876,10 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
                         publicationControls(),
                         for (final link in entry.contentLinks)
                           ListTile(
+                            key: ValueKey('diary-attached-${link.key.token}'),
                             dense: true,
                             title: Text(
-                              '${link.key.content.type.name} · ${link.key.content.id}',
+                              linkLabel(link),
                             ),
                             subtitle: Text(
                               'Точная ревизия ${link.key.digest.substring(0, 12)}',
