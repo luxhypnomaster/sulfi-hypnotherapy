@@ -32,18 +32,41 @@ class TemplatesModulesScreen extends StatelessWidget {
             ],
           ),
           if (controller.capsules != null)
-            TextButton.icon(
-              onPressed: () => Navigator.push<void>(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => Course22Drafts(
-                    controller: controller,
-                    personal: true,
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(
+                  child: TextButton.icon(
+                    onPressed: () => Navigator.push<void>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => Course22Drafts(
+                          controller: controller,
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.playlist_add),
+                    label: Text(controller.policy.clientEdition
+                        ? 'Личные курсы'
+                        : 'Конструктор курсов'),
                   ),
                 ),
-              ),
-              icon: const Icon(Icons.playlist_add),
-              label: const Text('Личные курсы'),
+                if (controller.policy.clientEdition)
+                  Flexible(
+                    child: TextButton(
+                      onPressed: () => Navigator.push<void>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => Course22Drafts(
+                            controller: controller,
+                            initialPlan: true,
+                          ),
+                        ),
+                      ),
+                      child: const Text('Мои курсы'),
+                    ),
+                  ),
+              ],
             ),
           const SizedBox(height: 8),
           Expanded(
