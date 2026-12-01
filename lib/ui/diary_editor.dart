@@ -624,7 +624,7 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
           ],
           'localContentLinkLabels': {
             if (previous is Map) ...Map<String, dynamic>.from(previous),
-            if (label != null) '${link.key.token}:${link.key.digest}': label,
+            '${link.key.token}:${link.key.digest}': ?label,
           },
         });
         saved = 'Есть несохранённые изменения';
@@ -633,8 +633,10 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
         setState(() => saved = 'Ссылка прикреплена и сохранена на телефоне');
       }
     } catch (e) {
-      if (mounted) setState(() => error = e is DiaryApiException ? e.message :
-        'Не удалось прикрепить материал. Проверьте доступность точной редакции и повторите выбор.');
+      if (mounted) {
+        setState(() => error = e is DiaryApiException ? e.message :
+          'Не удалось прикрепить материал. Проверьте доступность точной редакции и повторите выбор.');
+      }
     } finally {
       if (mounted) setState(() { busy = false; selectingContent = false; });
     }
