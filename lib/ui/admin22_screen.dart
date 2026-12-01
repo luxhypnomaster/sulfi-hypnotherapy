@@ -657,17 +657,19 @@ class AdminCatalogMaterialPanel22 extends StatelessWidget {
         child: const Text('Управление материалами'),
       ),
     ];
+    final catalogAvailable = c.capsules != null &&
+        (c.catalog.api != null || c.metadata != null || c.p22Catalog != null);
     return LayoutBuilder(builder: (context, constraints) {
-      if (MediaQuery.textScalerOf(context).scale(14) >= 24 || constraints.maxHeight < 400 || runtime == null) {
+      if (MediaQuery.textScalerOf(context).scale(14) >= 24 || constraints.maxHeight < 400 || !catalogAvailable) {
         return ListView(children: [
           ...actions,
           TextButton(
-            onPressed: runtime == null ? null : () => Navigator.push<void>(context, MaterialPageRoute(
+            onPressed: !catalogAvailable ? null : () => Navigator.push<void>(context, MaterialPageRoute(
               builder: (_) => AlchemistStoreScreen(controller: c),
             )),
             child: const Text('Открыть каталог'),
           ),
-          if (runtime == null) const Text('Серверный каталог не подключён'),
+          if (!catalogAvailable) const Text('Серверный каталог не подключён'),
         ]);
       }
       return Column(children: [
