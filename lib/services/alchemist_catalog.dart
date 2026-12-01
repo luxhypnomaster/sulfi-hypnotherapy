@@ -221,7 +221,12 @@ class AlchemistCatalog {
     return draft;
   }
 
-  Future<Map<String, dynamic>> preparePackage(File source) async {
+  Future<({
+    String hash,
+    String path,
+    int bytes,
+    List<ContentRevision> roots,
+  })> _stagePackage(File source, {RevisionKey? exactRoot}) async {
     final local = await LocalCatalogSource.open(controller.capsules!, source);
     try {
       for (final table in local.preview.records.entries) {
@@ -249,29 +254,189 @@ class AlchemistCatalog {
           'ZIP не содержит устанавливаемых материалов',
         );
       }
+      if (exactRoot != null) {
+        if (roots.length != 1 ||
+            canonicalContent(roots.single.key.toMap()) !=
+                canonicalContent(exactRoot.toMap()) ||
+            resolveContent(exactRoot, local.revisions).revisions.length !=
+                local.revisions.length) {
+          throw const FormatException(
+            'Выбранная редакция изменилась. Откройте актуальную карточку.',
+          );
+        }
+      }
       final hash = (await sha256.bind(source.openRead()).first).toString();
       final folder = Directory(
         p.join(controller.library.directory.parent.path, 'alchemist_packages'),
       );
       await folder.create(recursive: true);
       final target = File(p.join(folder.path, '$hash.zip'));
-      if (!await target.exists()) await source.copy(target.path);
+      if (!await target.exists()) {
+        final temporary = File(p.join(folder.path, '$hash.${newId()}.part'));
+        try {
+          await source.copy(temporary.path);
+          if ((await sha256.bind(temporary.openRead()).first).toString() != hash) {
+            throw const FormatException('ZIP изменился');
+          }
+          if (!await target.exists()) await temporary.rename(target.path);
+        } finally {
+          if (await temporary.exists()) await temporary.delete();
+        }
+      }
       if ((await sha256.bind(target.openRead()).first).toString() != hash) {
         throw const FormatException('ZIP изменился');
       }
-      final draft = await prepare(roots.first, reuse: false);
-      draft['type'] = 'package';
-      draft['logicalId'] = newId();
-      draft['zipPath'] = target.path;
-      draft['packageHash'] = hash;
-      draft['packageBytes'] = await target.length();
-      draft['packageRoots'] = roots.map((r) => r.key.toMap()).toList();
-      draft['card']['title'] = p.basenameWithoutExtension(source.path);
-      await _store(draft);
-      return draft;
+      return (
+        hash: hash,
+        path: target.path,
+        bytes: await target.length(),
+        roots: roots,
+      );
     } finally {
       await local.close();
     }
+  }
+
+  Future<Map<String, dynamic>> preparePackage(File source) async {
+    final package = await _stagePackage(source);
+    final draft = await prepare(package.roots.first, reuse: false);
+    draft['type'] = 'package';
+    draft['logicalId'] = newId();
+    draft['zipPath'] = package.path;
+    draft['packageHash'] = package.hash;
+    draft['packageBytes'] = package.bytes;
+    draft['packageRoots'] = package.roots.map((r) => r.key.toMap()).toList();
+    draft['card']['title'] = p.basenameWithoutExtension(source.path);
+    await _store(draft);
+    return draft;
+  }
+
+  /// Adapt an ordinary author card to the existing public P22 package wire.
+  /// The frozen publication intent lives in the same card, not in a second
+  /// catalog. Retrying never re-exports a timestamped ZIP or changes its ID.
+  Future<({Map<String, dynamic> item, String path})> prepareP22Publication(
+    Map<String, dynamic> draft,
+  ) async {
+    final account = controller.transferOwner;
+    final generation = controller.diary?.api?.identityGeneration ?? 0;
+    void check() {
+      if (!controller.policy.isAuthor ||
+          account == null ||
+          account == 'public' ||
+          account != controller.transferOwner ||
+          generation != (controller.diary?.api?.identityGeneration ?? 0) ||
+          (draft['ownerBinding'] != null && draft['ownerBinding'] != account)) {
+        throw AlchemistFailure.server(403, 'PACKAGE_PUBLISH_DENIED');
+      }
+    }
+
+    check();
+    final card = draft['card'];
+    final type = draft['type'];
+    if (card is! Map ||
+        card['visibility'] != 'public' ||
+        !const ['package', 'template', 'module', 'track'].contains(type)) {
+      throw const FormatException('Для P22 нужен общедоступный материал');
+    }
+    final title = (card['title'] as String? ?? '').trim();
+    if (title.isEmpty) throw const FormatException('METADATA_REQUIRED');
+    final contentId =
+        (type == 'package' ? draft['logicalId'] : draft['catalogItemId']) as String;
+    final expectedRoot = type == 'package'
+        ? null
+        : ContentRevision.fromMap(
+            Map<String, dynamic>.from(draft['root']),
+          ).key;
+    if (expectedRoot != null && expectedRoot.content.type.name != type) {
+      throw const FormatException('P22_ROOT_MISMATCH');
+    }
+    final frozen = draft['p22Publication'];
+    if (frozen is Map) {
+      final item = Map<String, dynamic>.from(frozen['item']);
+      final hash = item['sha256'];
+      final path = frozen['path'] as String;
+      final expectedPath = p.join(
+        controller.library.directory.parent.path,
+        'alchemist_packages',
+        '$hash.zip',
+      );
+      if (item['contentId'] != contentId ||
+          item['title'] != title ||
+          item['revisionId'] != hash ||
+          hash is! String ||
+          !RegExp(r'^[a-f0-9]{64}$').hasMatch(hash) ||
+          path != expectedPath ||
+          (expectedRoot != null &&
+              canonicalContent(item['capsuleRoots']) !=
+                  canonicalContent([expectedRoot.toMap()]))) {
+        throw const FormatException(
+          'Подготовленная публикация отличается. Изменение опубликованной редакции в P22 ещё не подключено.',
+        );
+      }
+      final file = File(path);
+      if (!await file.exists() ||
+          await file.length() != item['byteLength'] ||
+          (await sha256.bind(file.openRead()).first).toString() != hash) {
+        throw const FormatException(
+          'Подготовленный ZIP повреждён или отсутствует. Повтор не выполнен.',
+        );
+      }
+      check();
+      return (item: item, path: path);
+    }
+
+    String hash, path;
+    int bytes;
+    List<dynamic> roots;
+    if (type == 'package') {
+      hash = draft['packageHash'] as String;
+      path = draft['zipPath'] as String;
+      bytes = draft['packageBytes'] as int;
+      roots = List<dynamic>.from(draft['packageRoots']);
+      final staged = await _stagePackage(File(path));
+      if (staged.hash != hash ||
+          staged.bytes != bytes ||
+          staged.path != path ||
+          canonicalContent(staged.roots.map((r) => r.key.toMap()).toList()) !=
+              canonicalContent(roots)) {
+        throw const FormatException('P22_PACKAGE_CHANGED');
+      }
+    } else {
+      final id = expectedRoot!.content.id;
+      final zip = await controller.capsules!.export(
+        templateId: type == 'template' ? id : null,
+        moduleId: type == 'module' ? id : null,
+        trackId: type == 'track' ? id : null,
+      );
+      try {
+        check();
+        final staged = await _stagePackage(zip, exactRoot: expectedRoot);
+        hash = staged.hash;
+        path = staged.path;
+        bytes = staged.bytes;
+        roots = staged.roots.map((r) => r.key.toMap()).toList();
+      } finally {
+        if (await zip.exists()) await zip.delete();
+        if (await zip.parent.exists() && await zip.parent.list().isEmpty) {
+          await zip.parent.delete();
+        }
+      }
+    }
+    check();
+    final item = <String, dynamic>{
+      'contentId': contentId,
+      'revisionId': hash,
+      'sha256': hash,
+      'mime': 'application/zip',
+      'byteLength': bytes,
+      'title': title,
+      'dependencies': <dynamic>[],
+      'capsuleRoots': roots,
+    };
+    draft['p22Publication'] = {'item': item, 'path': path};
+    await save(draft);
+    check();
+    return (item: item, path: path);
   }
 
   Future<Map<String, dynamic>> prepareCurrentSession() async {
