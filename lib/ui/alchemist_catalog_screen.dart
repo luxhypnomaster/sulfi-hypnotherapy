@@ -128,16 +128,20 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
         : 'P22: ${alchemistWorkLabel(work)}';
   }
 
-  bool get transferring => widget.service.controller.cloudQueue.rows.any(
-    (r) =>
-        (r['catalogItemId'] == draft['catalogItemId'] || identical(r, p22Work)) &&
-        !const [
-          'complete',
-          'failed',
-          'paused',
-          'cancelled',
-        ].contains(r['_work']?['phase']),
-  );
+  bool get transferring {
+    final p22 = p22Work;
+    return widget.service.controller.cloudQueue.rows.any(
+      (r) =>
+          (r['catalogItemId'] == draft['catalogItemId'] || identical(r, p22)) &&
+          !const [
+            'complete',
+            'failed',
+            'failed_permanent',
+            'paused',
+            'cancelled',
+          ].contains(r['_work']?['phase']),
+    );
+  }
   void queueChanged() {
     final row = widget.service.controller.cloudQueue.rows
         .where((r) => r['catalogItemId'] == draft['catalogItemId'])
@@ -246,7 +250,13 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
         final controller = widget.service.controller;
         final String focusName;
         if (publishP22) {
+          final owner = controller.transferOwner;
+          final generation = controller.diary?.api?.identityGeneration ?? 0;
           final prepared = await widget.service.prepareP22Publication(draft);
+          if (owner != controller.transferOwner ||
+              generation != (controller.diary?.api?.identityGeneration ?? 0)) {
+            throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+          }
           final item = prepared.item;
           focusName = await controller.queueP22Package(
             P22PackageTransfer.capsuleUpload(item),
