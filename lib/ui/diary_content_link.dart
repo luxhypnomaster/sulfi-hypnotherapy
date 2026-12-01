@@ -157,6 +157,7 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
         return;
       }
       if (r != null) {
+        if (!mounted) return;
         await Navigator.push<void>(
           context,
           MaterialPageRoute(
@@ -186,6 +187,7 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
         if (!matchesDiaryCatalogReference(link, card)) {
           throw const FormatException('CATALOG_REFERENCE_MISMATCH');
         }
+        if (!mounted) return;
         final accepted = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -216,6 +218,7 @@ class _DiaryContentLinkState extends State<DiaryContentLink> {
       }
       // Opening the local selector is not installing anything. It will require
       // the exact requested key and report a missing source explicitly.
+      if (!mounted) return;
       await Navigator.push<void>(
         context,
         MaterialPageRoute(
