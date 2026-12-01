@@ -213,19 +213,19 @@ void main() {
       await t.pumpAndSettle();
       final create = find.widgetWithText(OutlinedButton, 'Создать резервную копию');
       expect(create, findsOneWidget);
-      await t.tap(create);
+      await t.runAsync(() async { await t.tap(create); });
       await t.pumpAndSettle();
       expect(fixture.calls, isEmpty);
       await t.tap(find.text('Отмена'));
       await t.pumpAndSettle();
       expect(fixture.calls, isEmpty);
-      await t.tap(create);
+      await t.runAsync(() async { await t.tap(create); });
       await t.pumpAndSettle();
       await t.runAsync(() async {
         await t.tap(find.text('Подтвердить'));
         await Future<void>.delayed(const Duration(milliseconds: 300));
       });
-      await t.pumpAndSettle();
+      await t.pumpAndSettle(const Duration(milliseconds: 100), EnginePhase.sendSemanticsUpdate, const Duration(seconds: 10));
       expect(fixture.creations, 1);
       expect(find.text('Операция подтверждена сервером и повторным чтением.'), findsOneWidget);
     } finally {
