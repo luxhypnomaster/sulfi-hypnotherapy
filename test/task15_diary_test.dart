@@ -10,6 +10,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sulfi_hypnotherapy/data/diary_repository.dart';
 import 'package:sulfi_hypnotherapy/models/diary_entry.dart';
+import 'package:sulfi_hypnotherapy/models/content_link.dart';
+import 'package:sulfi_hypnotherapy/models/content_revision.dart';
+import 'package:sulfi_hypnotherapy/ui/diary_content_picker.dart';
 import 'package:sulfi_hypnotherapy/models/diary_publication.dart';
 import 'package:sulfi_hypnotherapy/services/diary_controller.dart';
 import 'package:sulfi_hypnotherapy/services/diary_read_state.dart';
@@ -49,6 +52,24 @@ DiaryEntry entry15(
 }
 
 void main() {
+  test('MVP20 diary catalog resolver rejects changed identity, type and revision', () {
+    final hash = 'a' * 64;
+    final link = ContentLink(
+      RevisionKey(const ContentKey(ContentType.template, 'program'), hash, hash),
+      ContentLinkAction.install,
+    );
+    final card = {
+      'logicalContentId': 'program',
+      'immutableRevisionId': hash,
+      'type': 'template',
+    };
+    expect(matchesDiaryCatalogReference(link, card), true);
+    expect(matchesDiaryCatalogReference(link, {...card, 'type': 'module'}), false);
+    expect(matchesDiaryCatalogReference(link, {...card, 'logicalContentId': 'other'}), false);
+    expect(matchesDiaryCatalogReference(link, {...card, 'immutableRevisionId': 'b' * 64}), false);
+    expect(matchesDiaryCatalogReference(link, {}), false);
+  });
+
   test('DAY categories, unknown fields, quiet edit, reannounce, manual/time/combined UTC expiry archive', () async {
     final f = await Fixture15.open();
     final d = DiaryController(
@@ -450,7 +471,36 @@ void main() {
         final draft = d.drafts.single;
         expect(draft.contentLinks.single.key.digest, hasLength(64));
         expect(draft.extra['futureRoot'], {'keep': true});
+        final link = draft.contentLinks.single;
+        final label = (draft.extra['localContentLinkLabels'] as Map).values.single;
+        expect(label, isA<String>());
+        expect((label as String).isNotEmpty, true);
+        final attached = find.byKey(ValueKey('diary-attached-${link.key.token}'));
+        expect(attached, findsOneWidget);
+        expect(find.descendant(of: attached, matching: find.text(label)), findsOneWidget);
         await capture15(t, 'g4-draft-with-content-link');
+
+        // Selecting the same revision again is idempotent.
+        await t.ensureVisible(find.byKey(const Key('diary-add-content')));
+        await t.tap(find.byKey(const Key('diary-add-content')));
+        await io15(t);
+        await t.tap(find.byType(SimpleDialogOption));
+        await io15(t);
+        expect(d.drafts.single.contentLinks.length, 1);
+
+        // A fresh editor uses the durable draft, not the picker state.
+        await t.pumpWidget(const SizedBox());
+        await t.runAsync(d.load);
+        await show15(t, f, DiaryEditor(diary: d, entry: d.drafts.single));
+        expect(find.descendant(of: attached, matching: find.text(label)), findsOneWidget);
+        expect(d.drafts.single.contentLinks.single.key.digest, link.key.digest);
+        final remove = find.byTooltip('Удалить ссылку на материал');
+        await t.ensureVisible(remove);
+        await t.tap(remove);
+        await t.pump(const Duration(milliseconds: 400));
+        await io15(t);
+        expect(d.drafts.single.contentLinks, isEmpty);
+        expect(await t.runAsync(f.c.library.repository.list), hasLength(1));
       } finally {
         await t.pumpWidget(const SizedBox());
         d.dispose();
