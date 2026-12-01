@@ -26,7 +26,31 @@ class Course22Store {
     return Map<String, dynamic>.from(jsonDecode(r.single['value'] as String));
   }
 
-  Future<void> installDefinition(Map<String, dynamic> definition) async {
+  String _historyKey(String id, String? account, String revision) =>
+      'course22_history:${digest22([account, id, revision])}';
+
+  /// Read a previous course revision without changing the current cursor.
+  Future<Map<String, dynamic>?> loadArchivedRevision(
+    String id,
+    String revision,
+  ) async {
+    final a = owner();
+    final rows = await db.query(
+      'app_settings',
+      where: 'name=?',
+      whereArgs: [_historyKey(id, a, revision)],
+    );
+    if (a != owner() || rows.isEmpty) return null;
+    return Map<String, dynamic>.from(jsonDecode(rows.single['value'] as String));
+  }
+
+  /// allowCompletedAppend is reserved for a verified current server definition.
+  /// Only an unchanged, fully completed prefix may be carried forward here;
+  /// reordered or replaced occurrences require explicit revision reconciliation.
+  Future<void> installDefinition(
+    Map<String, dynamic> definition, {
+    bool allowCompletedAppend = false,
+  }) async {
     final refs = definition['programs'];
     if (definition['contentId'] is! String ||
         definition['revisionId'] is! String ||
@@ -53,14 +77,56 @@ class Course22Store {
       );
       if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
       if (existing.isNotEmpty) {
-        final old = jsonDecode(existing.single['value'] as String);
-        if (old['definition']['revisionId'] != definition['revisionId']) {
+        final old = Map<String, dynamic>.from(
+          jsonDecode(existing.single['value'] as String),
+        );
+        final oldDefinition = old['definition'] as Map;
+        final oldRevision = oldDefinition['revisionId'] as String;
+        final newRevision = definition['revisionId'] as String;
+        if (oldRevision == newRevision) {
+          if (old['hash'] != hash) {
+            throw const FormatException('IMMUTABLE_COURSE_CONFLICT');
+          }
+          return; // Idempotent fetch never rewrites progress or bindings.
+        }
+
+        final oldRefs = oldDefinition['programs'] as List;
+        if (!allowCompletedAppend ||
+            old['cursor'] != oldRefs.length ||
+            refs.length <= oldRefs.length ||
+            digest22(refs.take(oldRefs.length).toList()) != digest22(oldRefs)) {
           throw const FormatException('COURSE_REVISION_REQUIRES_NEW_RUN');
         }
-        if (old['hash'] != hash) {
+
+        // A known historical revision must never become current again, even
+        // if its identifier is reused with a different payload.
+        final historical = await tx.query(
+          'app_settings',
+          where: 'name=?',
+          whereArgs: [_historyKey(definition['contentId'], a, newRevision)],
+        );
+        if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+        if (historical.isNotEmpty) {
           throw const FormatException('IMMUTABLE_COURSE_CONFLICT');
         }
-        return; // Idempotent fetch never rewrites progress or execution bindings.
+
+        // Preserve the exact completed revision and all execution bindings.
+        // Archive and activation share one transaction: no partial upgrade.
+        await tx.insert('app_settings', {
+          'name': _historyKey(definition['contentId'], a, oldRevision),
+          'value': jsonEncode(old),
+        });
+        if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+        await tx.insert('app_settings', {
+          'name': key,
+          'value': jsonEncode({
+            ...old,
+            'definition': definition,
+            'hash': hash,
+          }),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+        return;
       }
       await tx.insert('app_settings', {
         'name': key,
