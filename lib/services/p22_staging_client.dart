@@ -8,7 +8,11 @@ import 'alchemist_errors.dart';
 import 'alchemist_http.dart';
 import 'catalog_snapshot_sync.dart';
 import 'p22_backup_commands.dart';
+import 'p22_catalog_metadata.dart';
 import 'diary_api.dart';
+
+typedef P22MetadataCatalog = ({Map<String, dynamic> head, List<Map<String, dynamic>> items});
+typedef P22MetadataCompletion = ({P22MetadataCatalog catalog, bool matchesReadback});
 
 typedef P22AdminOverview = ({
   DateTime observedAt,
@@ -258,6 +262,102 @@ class P22StagingClient implements CatalogSnapshotTransport {
     'requestId': requestId,
     'expectedRevision': expectedRevision,
   });
+
+  // Author-initiated read of the current immutable public snapshot. The
+  // same verifier is used by the existing queue; no shadow catalog is stored.
+  Future<P22MetadataCatalog> metadataCatalog() async {
+    final binding = _backupBinding();
+    final h = await head(scope);
+    _check(binding);
+    final raw = await snapshot(scope, h['snapshotId'] as String);
+    _check(binding);
+    CatalogSnapshotSync.verify(h, raw, scope);
+    if (h['catalogRevision'] is! int || (h['catalogRevision'] as int) < 1) {
+      throw const FormatException('P22_METADATA_HEAD');
+    }
+    return (head: h, items: List<Map<String, dynamic>>.from(raw['items'] as List));
+  }
+
+  Future<String> metadataPreview(P22MetadataEdit edit) async {
+    final result = await _authorized('catalog/metadata-preview', edit.body);
+    return edit.validatePreview(result);
+  }
+
+  bool _metadataBusy = false;
+  String _metadataPendingKey((String, int) binding) =>
+      'p22-metadata-command:${contentDigest([host, binding.$1])}';
+
+  Future<P22MetadataIntent?> pendingMetadataEdit() async {
+    final binding = _backupBinding();
+    final rows = await db.query('app_settings',
+      where: 'name=?', whereArgs: [_metadataPendingKey(binding)]);
+    _check(binding);
+    return rows.isEmpty ? null : P22MetadataIntent.decode(rows.single['value'] as String);
+  }
+
+  Future<void> _removeMetadataIntent((String, int) binding, String encoded) async {
+    _check(binding);
+    await db.transaction((tx) async {
+      _check(binding);
+      final removed = await tx.delete('app_settings',
+        where: 'name=? AND value=?', whereArgs: [_metadataPendingKey(binding), encoded]);
+      if (removed != 1) throw const FormatException('P22_METADATA_PENDING');
+      _check(binding);
+    });
+    _check(binding);
+  }
+
+  Future<P22MetadataCompletion> applyMetadataEdit(P22MetadataIntent intent) async {
+    if (_metadataBusy) throw const FormatException('P22_METADATA_BUSY');
+    final binding = _backupBinding();
+    final key = _metadataPendingKey(binding), encoded = intent.encode();
+    _metadataBusy = true;
+    try {
+      await db.transaction((tx) async {
+        _check(binding);
+        final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [key]);
+        if (rows.isEmpty) {
+          await tx.insert('app_settings', {'name': key, 'value': encoded});
+        } else if (rows.single['value'] != encoded) {
+          throw const FormatException('P22_METADATA_PENDING');
+        }
+        _check(binding);
+      });
+      _check(binding);
+      final Map<String, dynamic> raw;
+      try {
+        raw = await _authorized('catalog/metadata-apply', intent.body);
+      } on AlchemistFailure catch (failure) {
+        // The server checks its durable receipt before CAS/preview validation.
+        // Only these explicit non-commit outcomes permit a new preview/ID.
+        if (failure.status == 409 && const {
+          'REVISION_CONFLICT', 'CATALOG_REVISION_NOT_CURRENT',
+          'METADATA_REVISION_CONFLICT', 'METADATA_PREVIEW_CHANGED',
+        }.contains(failure.code)) {
+          await _removeMetadataIntent(binding, encoded);
+        }
+        rethrow;
+      }
+      _check(binding);
+      final committed = intent.validateReceipt(raw);
+      final current = await metadataCatalog();
+      _check(binding);
+      final at = current.head['catalogRevision'] as int;
+      final committedAt = committed['catalogRevision'] as int;
+      if (at < committedAt || (at == committedAt &&
+          current.head['snapshotHash'] != committed['snapshotHash'])) {
+        throw const FormatException('P22_METADATA_READBACK');
+      }
+      final matches = current.items.any(intent.matchesItem);
+      if (at == committedAt && !matches) {
+        throw const FormatException('P22_METADATA_READBACK');
+      }
+      await _removeMetadataIntent(binding, encoded);
+      return (catalog: current, matchesReadback: matches);
+    } finally {
+      _metadataBusy = false;
+    }
+  }
 
   Future<P22AdminOverview> adminOverview() async {
     final result = await _authorized('admin/overview', {});
