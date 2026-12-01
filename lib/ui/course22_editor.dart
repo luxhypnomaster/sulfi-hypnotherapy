@@ -8,20 +8,40 @@ import '../models/ratings22.dart';
 import '../services/session_controller.dart';
 
 class Course22Drafts extends StatefulWidget {
-  const Course22Drafts({super.key, required this.controller});
+  const Course22Drafts({
+    super.key,
+    required this.controller,
+    this.personal = false,
+  });
   final SessionController controller;
+  final bool personal;
   @override
   State<Course22Drafts> createState() => _Course22DraftsState();
 }
 
 class _Course22DraftsState extends State<Course22Drafts> {
   List<Map<String, dynamic>> drafts = [];
+  late final owner = widget.controller.transferOwner;
+  bool get personal => widget.personal || widget.controller.policy.clientEdition;
   String get prefix =>
-      'course22_draft:${digest22(widget.controller.transferOwner)}:';
+      '${personal ? 'course22_personal_draft' : 'course22_draft'}:${digest22(owner)}:';
   @override
   void initState() {
     super.initState();
+    widget.controller.addListener(accountChanged);
     load();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(accountChanged);
+    super.dispose();
+  }
+
+  void accountChanged() {
+    if (mounted && owner != widget.controller.transferOwner) {
+      setState(() => drafts = []);
+    }
   }
 
   Future<void> load() async {
@@ -31,7 +51,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
           where: 'name LIKE ?',
           whereArgs: ['$p%'],
         );
-    if (mounted && p == prefix) {
+    if (mounted && owner == widget.controller.transferOwner && p == prefix) {
       setState(
         () => drafts = rows
             .map(
@@ -47,21 +67,26 @@ class _Course22DraftsState extends State<Course22Drafts> {
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) =>
-            Course22Editor(controller: widget.controller, contentId: id),
+        builder: (_) => Course22Editor(
+          controller: widget.controller,
+          contentId: id,
+          personal: personal,
+        ),
       ),
     );
     await load();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Курсы')),
+  Widget build(BuildContext context) => owner != widget.controller.transferOwner
+      ? const Scaffold(body: Center(child: Text('Аккаунт изменён')))
+      : Scaffold(
+    appBar: AppBar(title: Text(personal ? 'Личные курсы' : 'Курсы')),
     body: ListView(
       children: [
         FilledButton(
           onPressed: () => open(),
-          child: const Text('Создать курс'),
+          child: Text(personal ? 'Создать свой курс' : 'Создать курс'),
         ),
         for (final d in drafts)
           ListTile(
@@ -75,38 +100,79 @@ class _Course22DraftsState extends State<Course22Drafts> {
 }
 
 class Course22Editor extends StatefulWidget {
-  const Course22Editor({super.key, required this.controller, this.contentId});
+  const Course22Editor({
+    super.key,
+    required this.controller,
+    this.contentId,
+    this.personal = false,
+  });
   final SessionController controller;
   final String? contentId;
+  final bool personal;
   @override
   State<Course22Editor> createState() => _Course22EditorState();
 }
 
 class _Course22EditorState extends State<Course22Editor> {
   final title = TextEditingController(), description = TextEditingController();
+  final annotation = TextEditingController(),
+      categories = TextEditingController(),
+      lifeSpheres = TextEditingController(),
+      goals = TextEditingController(),
+      questions = TextEditingController();
   late final id = widget.contentId ?? newId();
   late final owner = widget.controller.transferOwner;
   String? expectedRevision, requestId, confirmedDigest, pendingDigest;
   List<Map<String, dynamic>> refs = [], programs = [];
   String status = 'Черновик хранится отдельно от опубликованного курса.';
   bool busy = false;
-  String get key => 'course22_draft:${digest22(owner)}:$id';
+  bool get personal => widget.personal || widget.controller.policy.clientEdition;
+  String get key =>
+      '${personal ? 'course22_personal_draft' : 'course22_draft'}:${digest22(owner)}:$id';
+  List<String> entries(TextEditingController field) => field.text
+      .split('\n')
+      .map((v) => v.trim())
+      .where((v) => v.isNotEmpty)
+      .toSet()
+      .toList();
   Map<String, dynamic> value() => {
     'contentId': id,
     'title': title.text.trim(),
     'description': description.text.trim(),
     'programRefs': refs,
+    if (personal) ...{
+      'origin': 'personal',
+      'annotation': annotation.text.trim(),
+      'categories': entries(categories),
+      'lifeSpheres': entries(lifeSpheres),
+      'goals': entries(goals),
+      'questions': entries(questions),
+    },
   };
   @override
   void initState() {
     super.initState();
+    widget.controller.addListener(accountChanged);
+    if (personal) {
+      status = 'Личный курс хранится на этом устройстве.';
+    }
     load();
+  }
+
+  void accountChanged() {
+    if (mounted && owner != widget.controller.transferOwner) setState(() {});
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(accountChanged);
     title.dispose();
     description.dispose();
+    annotation.dispose();
+    categories.dispose();
+    lifeSpheres.dispose();
+    goals.dispose();
+    questions.dispose();
     super.dispose();
   }
 
@@ -117,6 +183,7 @@ class _Course22EditorState extends State<Course22Editor> {
         where: 'name=?',
         whereArgs: [key],
       );
+      if (!mounted || owner != widget.controller.transferOwner) return;
       if (rows.isNotEmpty) {
         final d = jsonDecode(rows.single['value'] as String);
         title.text = d['title'];
@@ -126,6 +193,28 @@ class _Course22EditorState extends State<Course22Editor> {
         requestId = d['requestId'];
         pendingDigest = d['pendingDigest'];
         confirmedDigest = d['confirmedDigest'];
+        if (personal) {
+          annotation.text = d['annotation'] as String? ?? '';
+          categories.text = (d['categories'] as List? ?? []).join('\n');
+          lifeSpheres.text = (d['lifeSpheres'] as List? ?? []).join('\n');
+          goals.text = (d['goals'] as List? ?? []).join('\n');
+          questions.text = (d['questions'] as List? ?? []).join('\n');
+        }
+      }
+      if (personal) {
+        // Use the existing local program library. No catalog RPC, file copies,
+        // new program records or publication privileges are created here.
+        programs = [
+          for (final t in widget.controller.templates)
+            {
+              'contentId': t.id,
+              'title': t.name,
+              'revisionId': 'local:${t.version}',
+              'sha256': digest22(t.plan.toMap()),
+            },
+        ];
+        setState(() {});
+        return;
       }
       final r = await widget.controller.project22!.call(
         'project.catalogList',
@@ -165,11 +254,13 @@ class _Course22EditorState extends State<Course22Editor> {
         'confirmedDigest': confirmedDigest,
       }),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    if (mounted) setState(() => status = 'Черновик сохранён');
+    if (mounted) {
+      setState(() => status = personal ? 'Личный курс сохранён' : 'Черновик сохранён');
+    }
   }
 
   Future<void> publish() async {
-    if (busy) return;
+    if (busy || personal || owner != widget.controller.transferOwner) return;
     setState(() => busy = true);
     try {
       if (title.text.trim().isEmpty || refs.isEmpty) {
@@ -257,6 +348,26 @@ class _Course22EditorState extends State<Course22Editor> {
             controller: description,
             decoration: const InputDecoration(labelText: 'Описание'),
           ),
+          if (personal) ...[
+            TextField(
+              controller: annotation,
+              decoration: const InputDecoration(labelText: 'Аннотация'),
+            ),
+            for (final field in [
+              (categories, 'Категории'),
+              (lifeSpheres, 'Сферы жизни'),
+              (goals, 'Цели'),
+              (questions, 'Вопросы'),
+            ])
+              TextField(
+                controller: field.$1,
+                maxLines: 2,
+                decoration: InputDecoration(
+                  labelText: field.$2,
+                  helperText: 'Каждое значение с новой строки',
+                ),
+              ),
+          ],
           DropdownButton<String>(
             hint: const Text('Добавить программу'),
             isExpanded: true,
@@ -307,12 +418,13 @@ class _Course22EditorState extends State<Course22Editor> {
           Text(status, key: const Key('course22-status')),
           OutlinedButton(
             onPressed: busy ? null : save,
-            child: const Text('Сохранить черновик'),
+            child: Text(personal ? 'Сохранить личный курс' : 'Сохранить черновик'),
           ),
-          FilledButton(
-            onPressed: busy ? null : publish,
-            child: const Text('Опубликовать курс'),
-          ),
+          if (!personal)
+            FilledButton(
+              onPressed: busy ? null : publish,
+              child: const Text('Опубликовать курс'),
+            ),
         ],
       ),
     );
