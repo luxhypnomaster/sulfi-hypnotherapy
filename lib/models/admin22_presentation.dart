@@ -104,16 +104,53 @@ bool adminKnownProblem22(Map? section) {
 
 /// Missing approved measurements prevent a green section. Known legacy
 /// problems still remain red even if the cached observation is stale.
-String adminApprovedState22(String id, Map? section, {required bool stale}) {
-  if (adminKnownProblem22(section)) return 'problem';
+String adminApprovedState22(String id, Map? section, {required bool stale}) =>
+    adminObservationState22(
+      id,
+      {for (final slot in adminSlots22[id] ?? const <AdminSlot22>[])
+        if (adminSlotMetric22(id, slot.id, section) case final value?)
+          slot.id: value},
+      stale: stale,
+      knownProblem: adminKnownProblem22(section),
+    );
+
+/// The argument is the local presentation model, never a raw RPC response.
+/// Only an integration adapter may supply verified observations for new slots.
+String adminObservationState22(
+  String id,
+  Map<String, Map> observations, {
+  required bool stale,
+  bool knownProblem = false,
+}) {
+  if (knownProblem || observations.values.any((m) => m['state'] == 'problem')) {
+    return 'problem';
+  }
+  const alertSlots = {
+    'publicationErrors', 'showcaseErrors', 'catalogErrors',
+    'unseenContactTransitions', 'activeIncidents', 'iamErrors',
+  };
+  for (final entry in observations.entries) {
+    final m = entry.value;
+    if (m['state'] != 'verified') continue;
+    final value = m['value'];
+    if (alertSlots.contains(entry.key) && value is num && value > 0) {
+      return 'problem';
+    }
+    if (id == 'server' && value is Map &&
+        value['used'] is num && value['limit'] is num &&
+        adminResourceAlert22(value['used'] as num, value['limit'] as num)) {
+      return 'problem';
+    }
+  }
   final slots = adminSlots22[id] ?? const <AdminSlot22>[];
   if (stale || slots.isEmpty ||
-      slots.where((s) => s.id != 'vip' && s.id != 'vipNew').any(
-        (s) => adminSlotMetric22(id, s.id, section) == null,
+      slots.where((s) => s.id != 'vip' && s.id != 'vipNew').any((s) =>
+        observations[s.id]?['state'] != 'verified' ||
+        observations[s.id]?['value'] == null,
       )) {
     return 'unknown';
   }
-  return section?['state'] == 'healthy' ? 'healthy' : 'unknown';
+  return 'healthy';
 }
 
 /// Shared quota presentation rule, ready for the verified provider adapter.
