@@ -68,10 +68,15 @@ void main() {
         await capture15(t, 'task22-admin-seven-sections');
         await t.scrollUntilVisible(find.byKey(const Key('admin22-statistics')), -180,
           scrollable: find.byType(Scrollable).first);
-        await t.ensureVisible(find.byKey(const Key('admin22-statistics')));
-        await t.tap(find.byKey(const Key('admin22-statistics')));
+        final statistics = find.byKey(const Key('admin22-statistics'));
+        await Scrollable.ensureVisible(t.element(statistics), alignment: .5);
+        await t.pumpAndSettle();
+        expect(statistics.hitTestable(), findsOneWidget);
+        await t.tap(statistics.hitTestable());
         await t.pumpAndSettle();
         expect(find.byType(TabBar), findsNothing);
+        await t.scrollUntilVisible(find.text('Модель рейтинга'), 180,
+          scrollable: find.byType(Scrollable).first);
         expect(find.text('Модель рейтинга'), findsOneWidget);
       } finally {
         await t.pumpWidget(const SizedBox());
@@ -265,6 +270,7 @@ void main() {
         await t.pump();
         await t.pump(const Duration(milliseconds: 350));
         expect(find.text('Синтетический материал · version-1'), findsOneWidget);
+        expect(find.text('Автор: Тестовый автор'), findsOneWidget);
         await t.tap(find.text('Отмена'));
         await t.pumpAndSettle();
         final before = (await t.runAsync(() => s.call('control.state', {})))!;
@@ -288,6 +294,7 @@ void main() {
         ))!;
         expect((list['records'] as List).single['revisionId'], 'version-1');
         expect((list['records'] as List).single['authorDisplayName'], 'Тестовый автор');
+        expect((list['records'] as List).single['metadataRevisionId'], startsWith('meta-'));
         expect(t.takeException(), null);
       } finally {
         await t.pumpWidget(const SizedBox());
