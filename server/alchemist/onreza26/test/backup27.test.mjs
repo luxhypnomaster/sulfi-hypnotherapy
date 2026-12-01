@@ -132,9 +132,17 @@ test('closed storage and isolated PostgreSQL, exact bigint, media reused, grants
  } finally { await isolated.close(); }
  const recovery=await operator('record',next.backupId,'synthetic-event','PASS','synthetic-receipt',
   'restore-isolated',restored.eventId);
- assert.equal((await backup.handle(a,'list',{})).recoveryAlert,true);
- await backup.handle(a,'ack',{requestId:'ack-1',eventId:recovery.eventId});
- assert.equal((await service().handle(a,'list',{})).recoveryAlert,false);
+ const pending=await (await send('list',{})).json();
+ assert.equal(pending.recoveryAlert,true);
+ assert.deepEqual(pending.unacknowledgedRecovery,[
+  {eventId:recovery.eventId,at:pending.lastRecovery.at,status:'PASS'},
+ ]);
+ const ack={requestId:'ack-1',eventId:recovery.eventId};
+ assert.deepEqual(await (await send('ack',ack)).json(),{status:'PASS',eventId:recovery.eventId});
+ assert.deepEqual(await backup.handle(a,'ack',ack),{status:'PASS',eventId:recovery.eventId});
+ const seen=await service().handle(a,'list',{});
+ assert.equal(seen.recoveryAlert,false);
+ assert.deepEqual(seen.unacknowledgedRecovery,[]);
  const last=(await service().handle(a,'list',{})).lastRecovery;
  assert.equal(last.eventId,recovery.eventId);
 

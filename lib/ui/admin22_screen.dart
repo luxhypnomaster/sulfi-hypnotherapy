@@ -10,6 +10,7 @@ import '../models/admin22_presentation.dart';
 import 'alchemist_catalog_screen.dart';
 import 'design.dart';
 import 'alchemist_sync_screen.dart';
+import '../services/alchemist_errors.dart';
 import '../services/p22_staging_client.dart';
 import '../services/project22_runtime.dart';
 import '../services/session_controller.dart';
@@ -125,7 +126,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
     if (!allowed) return;
     final c = widget.controller;
     final originalGeneration = c.diary?.api?.identityGeneration ?? 0;
-    final p22 = id == 'server' ? c.p22Admin : null;
+    final p22 = id == 'server' || id == 'backups' ? c.p22Admin : null;
     final p22Epoch = p22?.epoch();
     final page = switch (id) {
       'publications' =>
@@ -189,11 +190,14 @@ class _Admin22ScreenState extends State<Admin22Screen> {
         title: 'Резервные копии',
         tabs: const ['Резервные копии', 'Настройки и восстановление'],
         children: [
-          RemotePanel22(
-            runtime: r,
-            operation: 'project.backups',
-            listKey: 'backups',
-          ),
+          if (p22 != null)
+            P22BackupReadPanel(client: p22)
+          else
+            RemotePanel22(
+              runtime: r,
+              operation: 'project.backups',
+              listKey: 'backups',
+            ),
           const AdminRecoveryScaffold22(),
         ],
       ),
@@ -208,7 +212,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
               allowed && c.transferOwner == originalOwner &&
                   originalGeneration == (c.diary?.api?.identityGeneration ?? 0) &&
                   p22?.epoch() == p22Epoch &&
-                  (r == null ||
+                  (p22 != null || r == null ||
                       ['publications', 'catalog'].contains(id) ||
                       !r!.accessDenied)
               ? page
@@ -301,7 +305,7 @@ class MetricDashboard22 extends StatelessWidget {
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const Text('Подтверждённые лимиты P22 ещё не подключены к этой панели.'),
+        const Text('Ресурсные показатели обновляются при открытии раздела.'),
         const AdminMetricGrid22(id: 'server'),
         const Text('KV: занятый объём / применимый лимит. Порог внимания 80%, критический порог прибора 95%. Без двух измерений процент не рассчитывается.'),
         if (section == null)
@@ -318,18 +322,24 @@ class MetricDashboard22 extends StatelessWidget {
               if (data == null) {
                 return const ListTile(title: Text('Запрашиваю сводку P22…'));
               }
-              return ListTile(
-                title: const Text('P22 STAGING · PostgreSQL'),
-                subtitle: Text(
-                  'Пользователи: ${data.accounts} · '
-                  'Заблокированные установки: ${data.blockedInstallations}\n'
-                  'События в очереди: ${data.pendingProjectionEvents} · '
-                  'Редакция каталога: ${data.catalogRevision ?? 'нет данных'}\n'
-                  '${data.observedAt.toLocal()}',
-                ),
+              return Column(
+                children: [
+                  ListTile(
+                    title: const Text('P22 STAGING · PostgreSQL'),
+                    subtitle: Text(
+                      'Пользователи: ${data.accounts} · '
+                      'Заблокированные установки: ${data.blockedInstallations}\n'
+                      'События в очереди: ${data.pendingProjectionEvents} · '
+                      'Редакция каталога: ${data.catalogRevision ?? 'нет данных'}\n'
+                      '${data.observedAt.toLocal()}',
+                    ),
+                  ),
+                  _DriveQuota22(quota: data.driveQuota),
+                ],
               );
             },
           ),
+        if (p22Overview == null) const _DriveQuota22(quota: null),
         if (section?['metrics'] is Map)
           const Text('Данные прежнего контракта (не сводка P22)'),
         for (final e in (section?['metrics'] as Map? ?? {}).entries.where((e) => e.value is Map))
@@ -343,6 +353,36 @@ class MetricDashboard22 extends StatelessWidget {
       ],
     ),
   );
+}
+
+class _DriveQuota22 extends StatelessWidget {
+  const _DriveQuota22({required this.quota});
+  final P22DriveQuota? quota;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = quota;
+    if (value == null) {
+      return const ListTile(title: Text('Google Drive'), subtitle: Text('Нет данных об объёме'));
+    }
+    final used = value.usedBytes, limit = value.limitBytes;
+    final percent = limit != null && limit > BigInt.zero
+        ? (used * BigInt.from(100)) ~/ limit
+        : null;
+    final critical = percent != null && percent >= BigInt.from(95);
+    final alert = percent != null && percent >= BigInt.from(80);
+    return ListTile(
+      leading: Icon(Icons.storage_outlined, color: adminColor22(
+        percent == null ? 'unknown' : critical ? 'problem' : alert ? 'warning' : 'healthy',
+      )),
+      title: Text('Google Drive', style: TextStyle(color: alert ? adminColor22('problem') : null)),
+      subtitle: Text(
+        'Занято: $used байт · Лимит: ${limit == null ? 'нет данных' : '$limit байт'}\n'
+        '${value.observedAt.toLocal()}',
+      ),
+      trailing: percent == null ? null : Text('$percent%'),
+    );
+  }
 }
 
 class Statistics22Screen extends StatelessWidget {
@@ -710,6 +750,107 @@ class AdminRolesScaffold22 extends StatelessWidget {
       Text('Назначение и отзыв прав выполняются только по серверной матрице IAM после выбора подтверждённого аккаунта.'),
       OutlinedButton(onPressed: null, child: Text('Назначить роль')),
       OutlinedButton(onPressed: null, child: Text('Отозвать роль')),
+    ],
+  );
+}
+
+class P22BackupReadPanel extends StatefulWidget {
+  const P22BackupReadPanel({super.key, required this.client});
+  final P22StagingClient client;
+
+  @override
+  State<P22BackupReadPanel> createState() => _P22BackupReadPanelState();
+}
+
+class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
+  P22BackupOverview? data;
+  bool busy = true;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    refresh();
+  }
+
+  String status(String? value) => switch (value) {
+    'PASS' => 'Подтверждено',
+    'FAIL' => 'Ошибка',
+    'RUNNING' => 'Идёт проверка',
+    'NOT_PERFORMED' => 'Не выполнялось',
+    _ => 'Нет данных',
+  };
+
+  Future<void> refresh({String? acknowledge}) async {
+    final client = widget.client;
+    final identity = (client.owner(), client.epoch());
+    bool active() => mounted && identity == (client.owner(), client.epoch());
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      if (acknowledge != null) {
+        await client.acknowledgeRecovery(acknowledge);
+        if (!active()) return;
+      }
+      final latest = await client.backupOverview();
+      if (active()) setState(() => data = latest);
+    } catch (failure) {
+      if (!mounted) return;
+      final problem = AlchemistFailure.from(failure);
+      setState(() {
+        if (problem.status == 401 || problem.status == 403) data = null;
+        error = problem.message;
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          if (!active()) data = null;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      if (busy) const LinearProgressIndicator(),
+      if (error != null) ListTile(title: Text(error!)),
+      if (data case final overview?) ...[
+        if (overview.recoveryAlert)
+          ListTile(
+            leading: Icon(Icons.warning_amber, color: adminColor22('problem')),
+            title: const Text('Есть непросмотренное аварийное восстановление'),
+          ),
+        for (final event in overview.unacknowledged)
+          ListTile(
+            title: Text('Восстановление от ${event.at.toLocal()}'),
+            subtitle: Text(event.status == 'PASS' ? 'Подтверждено оператором' : status(event.status)),
+            trailing: TextButton(
+              onPressed: busy || error != null ? null : () => refresh(acknowledge: event.id),
+              child: const Text('Я ознакомился'),
+            ),
+          ),
+        ListTile(
+          title: const Text('Последнее аварийное восстановление'),
+          subtitle: Text(overview.lastRecovery == 'PASS'
+              ? 'Подтверждено оператором' : status(overview.lastRecovery)),
+        ),
+        if (overview.items.isEmpty) const ListTile(title: Text('В журнале копий пока нет')),
+        for (final backup in overview.items)
+          ListTile(
+            leading: Icon(backup.pinned ? Icons.push_pin_outlined : Icons.backup_outlined),
+            title: Text('${backup.createdAt.toLocal()}'),
+            subtitle: Text(
+              'Целостность: ${status(backup.integrity)} · Восстановление: ${status(backup.restore)}\n'
+              '${backup.bytes} байт · SHA-256 манифеста ${backup.manifestHash}',
+            ),
+          ),
+      ],
+      TextButton(onPressed: busy ? null : () => refresh(), child: const Text('Обновить журнал')),
     ],
   );
 }

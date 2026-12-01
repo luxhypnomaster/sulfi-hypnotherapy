@@ -329,6 +329,7 @@ export class BackupService {
   return {items,lastBackup:order[0]??null,lastIntegrity:order.filter(v=>v.integrity).sort((a,b)=>b.integrity.at-a.integrity.at)[0]?.integrity??null,
    lastRestoreTest:order.filter(v=>v.restore).sort((a,b)=>b.restore.at-a.restore.at)[0]?.restore??null,
    history:state.events.slice(-100),unseenRecoveryIds:pending.map(event=>event.eventId),recoveryAlert:pending.length>0,
+   unacknowledgedRecovery:pending.slice(-100).map(({eventId,at,status})=>({eventId,at,status})),
    lastRecovery:lastRecovery??{status:state.historyKnown?'NOT_PERFORMED':'UNKNOWN'},
    dirty:state.dirty,policy:state.policy??{...defaults,criticalIntervalMs:this.criticalIntervalMs}};
  }

@@ -15,6 +15,31 @@ typedef P22AdminOverview = ({
   int blockedInstallations,
   int pendingProjectionEvents,
   int? catalogRevision,
+  P22DriveQuota? driveQuota,
+});
+
+typedef P22DriveQuota = ({
+  DateTime observedAt,
+  BigInt usedBytes,
+  BigInt? limitBytes,
+});
+
+typedef P22BackupRecord = ({
+  String manifestHash,
+  int bytes,
+  DateTime createdAt,
+  bool pinned,
+  String? integrity,
+  String? restore,
+});
+
+typedef P22RecoveryEvent = ({String id, DateTime at, String status});
+
+typedef P22BackupOverview = ({
+  List<P22BackupRecord> items,
+  bool recoveryAlert,
+  String lastRecovery,
+  List<P22RecoveryEvent> unacknowledged,
 });
 
 enum P22TransferAction {
@@ -253,10 +278,143 @@ class P22StagingClient implements CatalogSnapshotTransport {
       accounts: counter('accounts'),
       blockedInstallations: counter('blockedInstallations'),
       pendingProjectionEvents: counter('pendingProjectionEvents'),
+      driveQuota: _driveQuota(result['driveQuota']),
       catalogRevision: result['catalogRevision'] == null
           ? null
           : counter('catalogRevision'),
     );
+  }
+
+  Future<P22BackupOverview> backupOverview() async {
+    final result = await _authorized('admin/backup/list', {});
+    final items = result['items'];
+    final recoveryAlert = result['recoveryAlert'];
+    final recovery = result['lastRecovery'];
+    final lastRecovery = recovery is Map ? recovery['status'] : null;
+    if (items is! List ||
+        recoveryAlert is! bool ||
+        lastRecovery is! String ||
+        !const {
+          'PASS',
+          'FAIL',
+          'UNKNOWN',
+          'NOT_PERFORMED',
+        }.contains(lastRecovery)) {
+      throw const FormatException('P22_BACKUP_OVERVIEW');
+    }
+    final unseen = result['unseenRecoveryIds'];
+    final history = result['unacknowledgedRecovery'];
+    if (unseen is! List ||
+        history is! List ||
+        unseen.any((id) => id is! String || !_recoveryId.hasMatch(id)) ||
+        history.any(
+          (event) => event is! Map || !unseen.contains(event['eventId']),
+        ) ||
+        (unseen.isNotEmpty != recoveryAlert) ||
+        (unseen.isNotEmpty && history.isEmpty)) {
+      throw const FormatException('P22_BACKUP_HISTORY');
+    }
+    final events = <P22RecoveryEvent>[
+      for (final event in history) _recoveryEvent(event as Map),
+    ];
+    return (
+      items: [for (final item in items) _backupRecord(item)],
+      recoveryAlert: recoveryAlert,
+      lastRecovery: lastRecovery,
+      unacknowledged: events.reversed.toList(),
+    );
+  }
+
+  static final _recoveryId = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$');
+
+  P22RecoveryEvent _recoveryEvent(Map event) {
+    final id = event['eventId'], at = event['at'], status = event['status'];
+    if (id is! String ||
+        !_recoveryId.hasMatch(id) ||
+        at is! int ||
+        at < 0 ||
+        at > _clock().add(const Duration(minutes: 1)).millisecondsSinceEpoch ||
+        !const {'PASS', 'FAIL', 'UNKNOWN'}.contains(status)) {
+      throw const FormatException('P22_BACKUP_EVENT');
+    }
+    return (
+      id: id,
+      at: DateTime.fromMillisecondsSinceEpoch(at, isUtc: true),
+      status: status,
+    );
+  }
+
+  Future<void> acknowledgeRecovery(String eventId) async {
+    if (!_recoveryId.hasMatch(eventId)) {
+      throw const FormatException('P22_BACKUP_EVENT');
+    }
+    final result = await _authorized('admin/backup/ack', {
+      'eventId': eventId,
+      'requestId': 'recovery-ack-${contentDigest(eventId)}',
+    });
+    if (result['status'] != 'PASS' || result['eventId'] != eventId) {
+      throw const FormatException('P22_BACKUP_ACK');
+    }
+  }
+
+  P22BackupRecord _backupRecord(Object? value) {
+    if (value is! Map ||
+        value['manifestHash'] is! String ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(value['manifestHash']) ||
+        value['bytes'] is! int ||
+        value['bytes'] <= 0 ||
+        value['createdAt'] is! int ||
+        value['createdAt'] < 0 ||
+        value['createdAt'] >
+            _clock().add(const Duration(minutes: 1)).millisecondsSinceEpoch ||
+        value['pinned'] is! bool) {
+      throw const FormatException('P22_BACKUP_RECORD');
+    }
+    String? status(Object? raw) {
+      if (raw == null) return null;
+      final state = raw is Map ? raw['status'] : null;
+      if (state is! String ||
+          !const {'PASS', 'FAIL', 'RUNNING'}.contains(state)) {
+        throw const FormatException('P22_BACKUP_STATUS');
+      }
+      return state;
+    }
+
+    return (
+      manifestHash: value['manifestHash'],
+      bytes: value['bytes'],
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        value['createdAt'],
+        isUtc: true,
+      ),
+      pinned: value['pinned'],
+      integrity: status(value['integrity']),
+      restore: status(value['restore']),
+    );
+  }
+
+  P22DriveQuota? _driveQuota(Object? raw) {
+    if (raw is! Map || raw['source'] != 'google-drive') return null;
+    final time = raw['observedAt'];
+    final observed = time is String ? DateTime.tryParse(time) : null;
+    final now = _clock().toUtc();
+    if (observed == null ||
+        !observed.isUtc ||
+        observed.isAfter(now.add(const Duration(minutes: 1))) ||
+        now.difference(observed) >= const Duration(hours: 1)) {
+      return null;
+    }
+    BigInt? bytes(Object? value) =>
+        value is String && RegExp(r'^(?:0|[1-9][0-9]{0,19})$').hasMatch(value)
+        ? BigInt.parse(value)
+        : null;
+    final used = bytes(raw['usedBytes']), limit = bytes(raw['limitBytes']);
+    if (used == null ||
+        !raw.containsKey('limitBytes') ||
+        (raw['limitBytes'] != null && limit == null)) {
+      return null;
+    }
+    return (observedAt: observed, usedBytes: used, limitBytes: limit);
   }
 
   void _requireScope(String requestedScope) {

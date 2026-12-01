@@ -184,7 +184,7 @@ export async function start(env=process.env) {
    }});
  }
  const packageGate=enabled && env.P22_PACKAGE_ADMISSION==='enabled' ? new PackageAdmission(repository,{requireCommittedMedia:env.P22_PACKAGE_MEDIA==='enabled'}) : null;
- let packageMedia;
+ let packageMedia,driveQuota;
  if (packageGate && env.P22_PACKAGE_MEDIA==='enabled') {
   const key=secret(env.P22_DRIVE_VAULT_KEY),clientId=env.P22_DRIVE_CLIENT_ID,folderId=env.P22_DRIVE_PROBE_FOLDER_ID;
   if (clientId===env.P22_GOOGLE_WEB_AUDIENCE || !/^48133443133-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId ?? '') ||
@@ -197,6 +197,7 @@ export async function start(env=process.env) {
     .catch(error=>{store=undefined;throw error;});
   }
   packageMedia=new PackageMedia(packageGate,getStore,key);
+  driveQuota=async()=> (await getStore()).storageQuota();
  }
  let backup;
  if (enabled && env.P22_BACKUP==='enabled') {
@@ -205,7 +206,7 @@ export async function start(env=process.env) {
  }
  const server=createServer(handler({
   repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,rotationPin,driveProbe:driveProbeControl(env),enabled,
-  admin:enabled && env.P22_STAGING_ADMIN==='enabled' ? new StagingAdmin(repository) : null,
+  admin:enabled && env.P22_STAGING_ADMIN==='enabled' ? new StagingAdmin(repository,{driveQuota}) : null,
   packageGate,packageMedia,backup,
   syntheticUntil:synthetic ? Number(env.P22_MIGRATION_UNTIL) : null,
  }));

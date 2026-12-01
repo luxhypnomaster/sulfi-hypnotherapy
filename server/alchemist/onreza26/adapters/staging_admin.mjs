@@ -3,8 +3,9 @@ import {digest} from '../core/contracts.mjs';
 import {identifier,packageScope} from '../core/package_manifest.mjs';
 
 export class StagingAdmin {
- constructor(repository) {
+ constructor(repository,{driveQuota=null}={}) {
   this.repository=repository;
+  this.driveQuota=driveQuota;
  }
  async #authority(claims, db, ownerOnly=false) {
   const actor=await this.repository.session(claims.sid,db);
@@ -14,7 +15,7 @@ export class StagingAdmin {
  }
  async overview(claims, body) {
   if (!body || Object.keys(body).length!==0) fail('ADMIN_REQUEST_INVALID',422);
-  return this.repository.transaction(async db=>{
+  const metrics=await this.repository.transaction(async db=>{
    await this.#authority(claims,db);
    const users=(await db.query(
     'SELECT count(*)::int AS total FROM p22_stage26.identities',
@@ -34,6 +35,16 @@ export class StagingAdmin {
     catalogRevision:head ? Number(head.version) : null,
    };
   });
+  if (!this.driveQuota) return metrics;
+  let driveQuota=null;
+  try {
+   const bytes=await this.driveQuota();
+   driveQuota={source:'google-drive',observedAt:new Date(this.repository.clock()*1000).toISOString(),...bytes};
+  } catch {
+   // A storage provider error leaves the Drive observation unknown.
+  }
+  await this.#authority(claims,this.repository.pool);
+  return {...metrics,driveQuota};
  }
  async setInstallation(claims, body) {
   const fields=new Set(['operationId','targetInstallationId','blocked','expectedGeneration']);

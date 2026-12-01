@@ -14,7 +14,7 @@ function fixture(mime='audio/mpeg') {
  const folder = {id:'fixture-folder',mimeType:'application/vnd.google-apps.folder',...privateMeta};
  const file = {id:'fixture-file',parents:[folder.id],mimeType:descriptor.mime,size:String(blob.length),
   sha256Checksum:descriptor.sha256,...privateMeta};
- const control = {offset:0,exists:false,reads:0,requests:0,loseCommit:false,corruptRange:false};
+ const control = {offset:0,exists:false,reads:0,requests:0,loseCommit:false,corruptRange:false,quota:{limit:'2000000',usage:'70000'}};
  const adapter = new DriveBinaryStore({
   folderId:folder.id,ownerPermissionId:'fixture-owner',accessToken:async()=> 'test-provider-token-not-live',
   request:async (endpoint,opts) => {
@@ -23,7 +23,7 @@ function fixture(mime='audio/mpeg') {
    assert.equal(url.origin,'https://www.googleapis.com');
    assert.equal(opts.redirect,'manual');
    assert.equal(opts.headers.Authorization,'Bearer test-provider-token-not-live');
-   if (url.pathname.endsWith('/about')) return Response.json({storageQuota:{limit:'2000000',usage:'70000'}});
+   if (url.pathname.endsWith('/about')) return Response.json({storageQuota:control.quota});
    if (url.pathname.endsWith('/generateIds')) return Response.json({ids:[file.id]});
    if (url.pathname.endsWith('/'+folder.id)) return Response.json(folder);
    if (url.pathname.endsWith('/'+file.id)) {
@@ -193,4 +193,18 @@ test('backup uses private opaque Drive files and reconciles an interrupted commi
  assert.equal(control.requests-requestCount,2);
  folder.shared=true;
  await assert.rejects(destination.capacity(),{code:'DRIVE_PRIVATE_SCOPE'});
+});
+
+test('Drive quota independently verifies the private folder and preserves exact byte counts', async () => {
+ const {adapter,control,folder}=fixture();
+ control.quota={usage:'9007199254740993000',limit:'9100000000000000000'};
+ assert.deepEqual(await adapter.storageQuota(),{usedBytes:control.quota.usage,limitBytes:control.quota.limit});
+ assert.equal(control.requests,2);
+ control.quota={usage:'9007199254740993000'};
+ assert.deepEqual(await adapter.storageQuota(),{usedBytes:control.quota.usage,limitBytes:null});
+ assert.equal(await adapter.backupFreeBytes(),null);
+ control.quota={usage:160,limit:'200'};
+ await assert.rejects(adapter.storageQuota(),{code:'DRIVE_QUOTA_UNAVAILABLE'});
+ folder.shared=true;
+ await assert.rejects(adapter.storageQuota(),{code:'DRIVE_PRIVATE_SCOPE'});
 });

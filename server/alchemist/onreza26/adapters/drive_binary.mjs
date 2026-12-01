@@ -115,15 +115,22 @@ export class DriveBinaryStore {
   return row;
  }
 
- async backupFreeBytes() {
+ async storageQuota() {
   await this.checkFolder();
   const response=await this.#send(origin+'/drive/v3/about?fields=storageQuota(limit,usage)');
   if(response.status!==200) fail('DRIVE_QUOTA_UNAVAILABLE');
   const {storageQuota}=await jsonBody(response);
-  const {limit,usage}=storageQuota??{};
-  if(!/^\d+$/.test(limit??'') || !/^\d+$/.test(usage??'')) return null;
-  const remaining=BigInt(limit)-BigInt(usage);
-  return remaining>0n?remaining:0n;
+  const {limit=null,usage}=storageQuota??{};
+  const byteCount=value=>typeof value==='string' && /^(?:0|[1-9][0-9]{0,19})$/.test(value);
+  if (!byteCount(usage) || (limit!==null && !byteCount(limit))) fail('DRIVE_QUOTA_UNAVAILABLE');
+  return {usedBytes:usage,limitBytes:limit};
+ }
+
+ async backupFreeBytes() {
+  const {usedBytes,limitBytes}=await this.storageQuota();
+  if (limitBytes===null) return null;
+  const remaining=BigInt(limitBytes)-BigInt(usedBytes);
+  return remaining>0n ? remaining : 0n;
  }
 
  async checkFolder() {
