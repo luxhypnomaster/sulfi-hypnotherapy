@@ -153,6 +153,40 @@ test('course META X/Y keeps ordered exact references and reuses a committed prog
  assert.equal((await ok('course/admit',request(publishedY,'D'))).state,'transfer');
  await reject('COURSE_PREVIOUS_INSTALL_REQUIRED',409,'course/admit',request(publishedX,'C'));
  assert.deepEqual(reads,['opaque-A']);
+ // The old download lease, install receipt and local work name all survived
+ // the loss. Force a fresh operation with the same wire and exact manifest.
+ const restoreA={...request(publishedX,'A'),reuseInstalled:false};
+ const retry=await ok('course/admit',restoreA);
+ assert.equal(retry.state,'transfer');
+ assert.equal(retry.admission.state,'admitted');
+ assert.notEqual(retry.command.operationId,operationId);
+ assert.deepEqual(retry.command.manifest,a.command.manifest);
+ assert.deepEqual(await ok('course/admit',restoreA),retry);
+ assert.deepEqual(await ok('course/admit',{...request(publishedY,'A'),reuseInstalled:false}),retry);
+ await reject('COURSE_STEP_ADMISSION_REQUIRED',409,'transfer/admit',retry.command,
+  await login('reader-three','login-three'));
+ await reject('PACKAGE_TRANSFER_INCOMPLETE',409,'transfer/finish-package',{
+  operationId:retry.command.operationId,manifestHash,
+ });
+ const retryRange=await ok('transfer/read-chunk',{operationId:retry.command.operationId,manifestHash,
+  contentId:'card-A',revisionId:hash(aBytes),length:aBytes.length,offset:0});
+ assert.deepEqual(Buffer.from(retryRange.bytes,'base64'),aBytes);
+ const closedAgain=await ok('transfer/finish-package',{operationId:retry.command.operationId,manifestHash});
+ assert.notEqual(closedAgain.receiptId,closed.receiptId);
+ const confirmedAgain={...confirm,requestId:'restore-A',operationId:retry.command.operationId,
+  transferReceiptId:closedAgain.receiptId};
+ failPhase='afterCommit';
+ await reject('STAGING_UNAVAILABLE',503,'course/install',confirmedAgain);
+ assert.deepEqual(await ok('course/install',confirmedAgain),installed);
+ assert.deepEqual(await ok('course/install',confirmedAgain),installed);
+ assert.deepEqual(await ok('course/install',confirm),installed);
+ await reject('COURSE_DOWNLOAD_RECEIPT_REQUIRED',409,'course/install',{...confirm,requestId:'stale-repair'});
+ const another=await ok('course/admit',restoreA);
+ assert.notEqual(another.command.operationId,retry.command.operationId);
+ assert.deepEqual(await ok('course/admit',restoreA),another);
+ assert.deepEqual(await ok('course/admit',request(publishedY,'A')),{state:'installed',receipt:installed});
+ assert.deepEqual(reads,['opaque-A','opaque-A']);
+ assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM p22_stage26.receipts WHERE key LIKE 'course-installed:%'")).rows[0].n,1);
  assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM p22_stage26.published_media')).rows[0].n,4);
 
  const freshOwner=f.claims(await f.repo.restore(f.proof(),f.session.iid,'new-owner',{allowNew:true}));

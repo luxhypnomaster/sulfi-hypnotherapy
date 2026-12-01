@@ -10,7 +10,9 @@ const programKey=step=>({
  catalogItemId:step.catalogItemId,zipSha256:step.zipSha256,
 });
 const installationKey=(actor,step)=>'course-installed:'+digest([authorityKey(actor),programKey(step)]);
-const operationId=(snapshotId,manifestHash)=>'p22-course-'+digest([snapshotId,manifestHash]);
+const operationId=(snapshotId,manifestHash,previousTransfer)=>
+ 'p22-course-'+digest(previousTransfer ? [snapshotId,manifestHash,previousTransfer] : [snapshotId,manifestHash]);
+const lastTransfer=installed=>installed?.lastTransferReceiptId??installed?.receipt.transferReceiptId;
 async function readReceipt(db,key) {
  return (await db.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[key])).rows[0];
 }
@@ -51,7 +53,7 @@ export class CourseApi {
  async #installed(db,actor,entry) {
   const keys=entry.course.programs.map(step=>installationKey(actor,step));
   const rows=(await db.query('SELECT key,payload FROM p22_stage26.receipts WHERE key=ANY($1::text[])',[keys])).rows;
-  const found=new Map(rows.map(({key,payload})=>[key,payload.receipt]));
+  const found=new Map(rows.map(({key,payload})=>[key,payload]));
   return keys.map(key=>found.get(key)??null);
  }
 
@@ -75,7 +77,7 @@ export class CourseApi {
     if (action==='install') return this.#confirm(db,actor,q,entry,installations);
     return {
      source:'authoritative-sql',head,entry,
-     installations:entry.course.programs.map(({stepId},index)=>({stepId,receipt:installations[index]})),
+     installations:entry.course.programs.map(({stepId},index)=>({stepId,receipt:installations[index]?.receipt??null})),
      nextInstallationStepId:entry.course.programs[installations.indexOf(null)]?.stepId??null,
     };
    });
@@ -128,11 +130,11 @@ export class CourseApi {
    const installed=await this.#installed(db,actor,entry);
    const index=this.#step(entry,installed,q.stepId);
    const step=entry.course.programs[index];
-   if (q.reuseInstalled && installed[index]) return {state:'installed',receipt:installed[index]};
+   if (q.reuseInstalled && installed[index]) return {state:'installed',receipt:installed[index].receipt};
    const item=snapshot.items.find(item=>item.contentId===step.catalogItemId);
    const manifest=courseProgramManifest(step,item),manifestHash=digest(manifest);
    return {
-    state:'transfer',command:{operationId:operationId(head.snapshotId,manifestHash),
+    state:'transfer',command:{operationId:operationId(head.snapshotId,manifestHash,lastTransfer(installed[index])),
      direction:'download',snapshotId:head.snapshotId,manifestHash,manifest},
    };
   });
@@ -156,19 +158,21 @@ export class CourseApi {
   const closed=await readReceipt(db,packageMediaReceiptKey(actor,q.operationId));
   const packet=saved?.manifest;
   const {root,files} = packet?.manifest??{};
+  const previousTransfer=lastTransfer(installed[index]);
   if (!saved || saved.cancelled || saved.direction!=='download' ||
       Number(saved.role_version)!==actor.roleVersion ||
       Number(saved.installation_generation)!==actor.installationGeneration ||
       saved.manifest_hash!==q.manifestHash || !packet?.manifest ||
       digest(packet.manifest)!==q.manifestHash ||
-      q.operationId!==operationId(packet.snapshotId,q.manifestHash) ||
+      (q.transferReceiptId!==previousTransfer &&
+       q.operationId!==operationId(packet.snapshotId,q.manifestHash,previousTransfer)) ||
       root?.contentId!==step.catalogItemId || root.revisionId!==step.zipSha256 || root.sha256!==step.zipSha256 ||
       files?.length!==1 || closed?.fingerprint!==q.manifestHash || closed.payload?.receiptId!==q.transferReceiptId ||
       closed.payload?.direction!=='download' || closed.payload?.verified!==true ||
       closed.payload?.operationId!==q.operationId || closed.payload?.manifestHash!==q.manifestHash ||
       closed.payload?.files!==files.length) fail('COURSE_DOWNLOAD_RECEIPT_REQUIRED',409);
   const program=programKey(step), installedId=installationKey(actor,step);
-  const receipt=installed[index]??{
+  const receipt=installed[index]?.receipt??{
    source:'authoritative-sql',status:'CONFIRMED',receiptId:installedId,
    installedAt:new Date(this.repository.clock()*1000).toISOString(),program,
    transferReceiptId:q.transferReceiptId,localEvidence:'client-reported-commit',
@@ -176,6 +180,11 @@ export class CourseApi {
   if (!installed[index]) {
    // Keep the canonical account for future distinct program counts without exposing it.
    await insertReceipt(db,installedId,digest(program),{accountUid:actor.uid,receipt});
+  } else if (q.transferReceiptId!==previousTransfer) {
+   // Preserve the installation event and advance only the deterministic transfer
+   // slot, so a later report of local loss starts a fresh job.
+   await db.query('UPDATE p22_stage26.receipts SET payload=$2 WHERE key=$1',
+    [installedId,{...installed[index],lastTransferReceiptId:q.transferReceiptId}]);
   }
   await insertReceipt(db,key,fingerprint,receipt);
   return receipt;
