@@ -44,9 +44,9 @@ class P22AdminSignals extends ChangeNotifier {
 
   /// A changed identity invalidates memory synchronously. An old async response
   /// cannot publish data into the new account even after A -> B -> A.
-  void identityChanged() {
-    if (_binding == _current && available) return;
-    if (_binding == null && !available) return;
+  bool updateIdentity() {
+    if (_binding == _current && available) return false;
+    if (_binding == null && !available) return false;
     _binding = available ? _current : null;
     _restored = false;
     _values = {};
@@ -56,6 +56,7 @@ class P22AdminSignals extends ChangeNotifier {
     _overviewAt = null;
     _backupsAt = null;
     _changed();
+    return true;
   }
 
   bool get driveProblem => available && _binding == _current &&
@@ -156,7 +157,7 @@ class P22AdminSignals extends ChangeNotifier {
   }
 
   Future<void> observeBackup(P22BackupOverview value) async {
-    identityChanged();
+    updateIdentity();
     final identity = _current;
     if (!_active(identity)) return;
     await _restore(identity);
@@ -178,7 +179,7 @@ class P22AdminSignals extends ChangeNotifier {
   }
 
   Future<void> refresh({bool force = false}) {
-    identityChanged();
+    updateIdentity();
     if (!available) return Future.value();
     final prior = _pending;
     if (prior != null) return prior;
@@ -193,7 +194,7 @@ class P22AdminSignals extends ChangeNotifier {
   Future<void> _refresh((String?, int) identity, {required bool force}) async {
     await _restore(identity);
     if (!_active(identity)) return;
-    if (force || !_fresh(_overviewAt ?? _date((_values['drive'] as Map?)?['at']))) {
+    if (force || !_fresh(_overviewAt ?? _date(_values['drive'] is Map ? _values['drive']['at'] : null))) {
       try {
         final overview = await client.adminOverview();
         await _observeOverview(overview, identity);
@@ -213,7 +214,7 @@ class P22AdminSignals extends ChangeNotifier {
   }
 
   Future<P22AdminOverview?> overviewForDetails() async {
-    identityChanged();
+    updateIdentity();
     if (!available) return null;
     final identity = _current;
     await refresh();
@@ -224,7 +225,7 @@ class P22AdminSignals extends ChangeNotifier {
   }
 
   Future<P22BackupOverview> backupForDetails({bool force = false}) async {
-    identityChanged();
+    updateIdentity();
     final identity = _current;
     if (!_active(identity)) throw AlchemistFailure.server(403, 'ADMIN_SCOPE_DENIED');
     final inFlight = _pending;
