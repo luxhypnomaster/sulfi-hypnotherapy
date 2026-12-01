@@ -46,10 +46,12 @@ class Course22Drafts extends StatefulWidget {
     required this.controller,
     this.personal = false,
     this.initialPlan = false,
+    this.onAddCourse,
   });
   final SessionController controller;
   final bool personal;
   final bool initialPlan;
+  final Future<void> Function(BuildContext)? onAddCourse;
   @override
   State<Course22Drafts> createState() => _Course22DraftsState();
 }
@@ -217,7 +219,17 @@ class _Course22DraftsState extends State<Course22Drafts> {
           if (busy) const LinearProgressIndicator(),
           if (showPlan) ...[
             FilledButton(
-              onPressed: busy ? null : () => setState(() => showPlan = false),
+              onPressed: busy ? null : () async {
+                final openLibrary = widget.onAddCourse;
+                if (openLibrary == null) {
+                  setState(() => showPlan = false);
+                  return;
+                }
+                await openLibrary(context);
+                if (!mounted || owner != widget.controller.transferOwner) return;
+                setState(() => busy = true);
+                await load();
+              },
               child: const Text('Добавить курс'),
             ),
             Expanded(
