@@ -135,7 +135,13 @@ class _P22CatalogMetadataPanelState extends State<P22CatalogMetadataPanel> {
   Future<void> edit(Map<String, dynamic> item) async {
     if (!ready) return;
     final pinned = catalog!;
-    final old = p22MetadataFields(item, defaults: true);
+    final Map<String, dynamic> old;
+    try {
+      old = p22MetadataFields(item, defaults: true);
+    } catch (_) {
+      setState(() => status = 'Метаданные карточки не прошли проверку. Правка недоступна.');
+      return;
+    }
     final proposed = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (_) => _P22MetadataFieldsDialog(
