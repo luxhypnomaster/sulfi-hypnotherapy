@@ -27,19 +27,19 @@ class _Catalog22BatchScreenState extends State<Catalog22BatchScreen> {
   // contentId -> exact displayed record identity (including metadata revision).
   final selected = <String, String>{};
   List<Map<String, dynamic>> rows = [];
-  late final owner = widget.controller.transferOwner;
-  late final generation = widget.controller.diary?.api?.identityGeneration ?? 0;
+  late final String? owner;
+  late final int generation;
   String get key => 'catalog22_batch:${digest22(owner)}';
   String action = 'quietEdit',
       status = 'Выберите до 50 материалов. Аудио и история не заменяются.';
   String? type, state, visibility, category;
   Map<String, dynamic>? pending;
-  bool busy = true, loaded = false;
+  bool busy = true, loaded = false, sourceReady = false;
   bool get allowed => !widget.controller.policy.clientEdition &&
       widget.controller.policy.isAuthor;
   bool get sameIdentity => owner == widget.controller.transferOwner &&
       generation == (widget.controller.diary?.api?.identityGeneration ?? 0);
-  bool get locked => busy || !loaded || pending != null || !allowed || !sameIdentity;
+  bool get locked => busy || !loaded || !sourceReady || pending != null || !allowed || !sameIdentity;
   bool get canRetry => !busy && loaded && pending != null && allowed && sameIdentity;
   static const types = {
     'course': 'Курс', 'template': 'Программа', 'module': 'Модуль',
@@ -78,8 +78,8 @@ class _Catalog22BatchScreenState extends State<Catalog22BatchScreen> {
   void initState() {
     super.initState();
     // Capture identity now, not lazily after the first network response.
-    owner;
-    generation;
+    owner = widget.controller.transferOwner;
+    generation = widget.controller.diary?.api?.identityGeneration ?? 0;
     widget.controller.addListener(identityChanged);
     load(restore: true);
   }
@@ -91,6 +91,7 @@ class _Catalog22BatchScreenState extends State<Catalog22BatchScreen> {
         selected.clear();
         pending = null;
         loaded = false;
+        sourceReady = false;
       });
     }
   }
@@ -115,7 +116,12 @@ class _Catalog22BatchScreenState extends State<Catalog22BatchScreen> {
       if (mounted) setState(() => busy = false);
       return;
     }
-    if (mounted) setState(() => busy = true);
+    if (mounted) {
+      setState(() {
+        busy = true;
+        sourceReady = false;
+      });
+    }
     try {
       final db = widget.controller.capsules!.database;
       if (restore) {
@@ -148,6 +154,7 @@ class _Catalog22BatchScreenState extends State<Catalog22BatchScreen> {
           r['contentId'] == id && identity(r) == pin));
       setState(() {
         rows = next;
+        sourceReady = true;
         if (!options('type').contains(type)) type = null;
         if (!options('state').contains(state)) state = null;
         if (!categoryOptions.contains(category)) category = null;
@@ -354,7 +361,7 @@ class _Catalog22BatchScreenState extends State<Catalog22BatchScreen> {
         title: const Text('Управление материалами'),
         actions: [IconButton(
           tooltip: 'Обновить список материалов',
-          onPressed: busy ? null : () => load(),
+          onPressed: busy ? null : () => load(restore: !loaded),
           icon: const Icon(Icons.refresh),
         )],
       ),
