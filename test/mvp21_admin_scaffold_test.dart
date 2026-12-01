@@ -75,7 +75,10 @@ void main() {
       await t.drag(find.byType(Scrollable).first, const Offset(0, 3000));
       await t.pumpAndSettle();
       await t.scrollUntilVisible(row, 200, scrollable: find.byType(Scrollable).first);
-      await t.tap(row);
+      await Scrollable.ensureVisible(t.element(row), alignment: .5);
+      await t.pumpAndSettle();
+      expect(row.hitTestable(), findsOneWidget);
+      await t.tap(row.hitTestable());
       await io15(t);
     }
     Future<void> back() async {
@@ -85,7 +88,9 @@ void main() {
     try {
       await show15(t, f, Admin22Screen(controller: f.c),
         size: const Size(360, 640), scale: 2);
-      final refresh = t.widget<IconButton>(find.byTooltip('Обновить всё'));
+      final refresh = t.widget<IconButton>(find.byWidgetPredicate(
+        (w) => w is IconButton && w.tooltip == 'Обновить всё',
+      ));
       expect(refresh.onPressed, isNull);
       await open('publications');
       expect(find.text('Дневник недоступен'), findsOneWidget);
@@ -117,7 +122,7 @@ void main() {
       await t.scrollUntilVisible(find.widgetWithText(OutlinedButton, 'Найти аккаунт'), 180, scrollable: userScroll);
       expect(t.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Найти аккаунт')).onPressed, isNull);
       await t.ensureVisible(find.text('Роли и права'));
-      await t.tap(find.text('Роли и права'));
+      await t.tap(find.text('Роли и права').hitTestable());
       await io15(t);
       await t.scrollUntilVisible(find.widgetWithText(OutlinedButton, 'Назначить роль'), 180,
         scrollable: find.descendant(of: find.byType(AdminRolesScaffold22), matching: find.byType(Scrollable)).first);
@@ -126,7 +131,7 @@ void main() {
       await open('backups');
       expect(find.text('Настройки и восстановление'), findsOneWidget);
       await t.ensureVisible(find.text('Настройки и восстановление'));
-      await t.tap(find.text('Настройки и восстановление'));
+      await t.tap(find.text('Настройки и восстановление').hitTestable());
       await io15(t);
       final gas = find.byKey(const Key('admin22-gas6'));
       final recoveryScroll = find.descendant(of: find.byType(AdminRecoveryScaffold22), matching: find.byType(Scrollable)).first;
@@ -156,17 +161,20 @@ void main() {
       Future<void> open(String id) async {
         final row = find.byKey(Key('admin22-$id'));
         await t.scrollUntilVisible(row, 200, scrollable: find.byType(Scrollable).first);
-        await t.tap(row);
+        await Scrollable.ensureVisible(t.element(row), alignment: .5);
+        await t.pumpAndSettle();
+        expect(row.hitTestable(), findsOneWidget);
+        await t.tap(row.hitTestable());
         await io15(t);
       }
       await open('users');
       expect(find.text('Адресный поиск не подключён. Полный реестр не запрашивается.'), findsOneWidget);
-      await t.tap(find.text('Роли и права'));
+      await t.tap(find.text('Роли и права').hitTestable());
       await io15(t);
       await t.pageBack();
       await io15(t);
       await open('backups');
-      await t.tap(find.text('Настройки и восстановление'));
+      await t.tap(find.text('Настройки и восстановление').hitTestable());
       await io15(t);
       final state = (await t.runAsync(() => server.call('control.state', {})))!;
       final counts = state['counts'] as Map;
