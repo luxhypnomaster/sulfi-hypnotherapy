@@ -664,7 +664,15 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
                     onPressed: busy ? null : () => save(),
                     child: const Text('Сохранить черновик'),
                   ),
-                  if (draft['etag'] != null) ...[
+                  if (useP22 && draft['p22Publication']?['item']?['contentId'] is String)
+                    TextButton(
+                      onPressed: busy || transferring ? null : () => Navigator.push<void>(context, MaterialPageRoute(
+                        builder: (_) => Catalog22BatchScreen(controller: widget.service.controller,
+                          initialContentId: draft['p22Publication']['item']['contentId'] as String),
+                      )),
+                      child: const Text('Правка опубликованных метаданных P22'),
+                    ),
+                  if (draft['etag'] != null && !useP22) ...[
                     if (draft['status'] == 'published')
                       TextButton(
                         onPressed: busy ? null : () => transition('withdraw'),
@@ -864,10 +872,10 @@ class _AlchemistCatalogScreenState extends State<AlchemistCatalogScreen> {
                       icon: const Icon(Icons.playlist_add),
                       label: const Text('Текущая сессия'),
                     ),
-                    if (widget.service.controller.project22 != null)
+                    if (widget.service.controller.p22Media != null || widget.service.controller.project22 != null)
                       TextButton.icon(
                         icon: const Icon(Icons.checklist),
-                        label: const Text('Массовые операции'),
+                        label: Text(widget.service.controller.p22Media != null ? 'Метаданные P22' : 'Массовые операции'),
                         onPressed: () async {
                           await Navigator.push<void>(context, MaterialPageRoute(
                             builder: (_) => Catalog22BatchScreen(
