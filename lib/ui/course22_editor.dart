@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import '../models/diary_entry.dart';
@@ -380,6 +381,13 @@ class _Course22EditorState extends State<Course22Editor> {
   @override
   void dispose() {
     widget.controller.removeListener(accountChanged);
+    if (!busy && !sameLocalCover(localCover, persistedCover)) {
+      unawaited(releaseUnreferencedCover(
+        widget.controller.capsules!.database,
+        widget.controller.diary?.mediaStore,
+        localCover,
+      ));
+    }
     title.dispose();
     description.dispose();
     annotation.dispose();
@@ -560,8 +568,9 @@ class _Course22EditorState extends State<Course22Editor> {
       final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [key]);
       if (!canEdit) throw const FormatException('COURSE_EDIT_FORBIDDEN');
       final old = rows.isEmpty ? null : jsonDecode(rows.single['value'] as String) as Map;
-      if (old != null &&
-          (old['contentId'] != id || (personal && old['origin'] != 'personal'))) {
+      if ((old == null && widget.contentId != null) ||
+          (old != null &&
+              (old['contentId'] != id || (personal && old['origin'] != 'personal')))) {
         throw const FormatException('COURSE_EDIT_FORBIDDEN');
       }
       final oldCover = old?['localCover'];
