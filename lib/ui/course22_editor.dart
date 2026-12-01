@@ -21,13 +21,14 @@ class Course22Drafts extends StatefulWidget {
 
 class _Course22DraftsState extends State<Course22Drafts> {
   List<Map<String, dynamic>> drafts = [];
-  late final owner = widget.controller.transferOwner;
+  late final String? owner;
   bool get personal => widget.personal || widget.controller.policy.clientEdition;
   String get prefix =>
       '${personal ? 'course22_personal_draft' : 'course22_draft'}:${digest22(owner)}:';
   @override
   void initState() {
     super.initState();
+    owner = widget.controller.transferOwner;
     widget.controller.addListener(accountChanged);
     load();
   }
@@ -48,8 +49,8 @@ class _Course22DraftsState extends State<Course22Drafts> {
     final p = prefix,
         rows = await widget.controller.capsules!.database.query(
           'app_settings',
-          where: 'name LIKE ?',
-          whereArgs: ['$p%'],
+          where: 'substr(name, 1, ?) = ?',
+          whereArgs: [p.length, p],
         );
     if (mounted && owner == widget.controller.transferOwner && p == prefix) {
       setState(
@@ -64,6 +65,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
   }
 
   Future<void> open([String? id]) async {
+    if (owner != widget.controller.transferOwner) return;
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -121,11 +123,11 @@ class _Course22EditorState extends State<Course22Editor> {
       goals = TextEditingController(),
       questions = TextEditingController();
   late final id = widget.contentId ?? newId();
-  late final owner = widget.controller.transferOwner;
+  late final String? owner;
   String? expectedRevision, requestId, confirmedDigest, pendingDigest;
   List<Map<String, dynamic>> refs = [], programs = [];
   String status = 'Черновик хранится отдельно от опубликованного курса.';
-  bool busy = false;
+  bool busy = true;
   bool get personal => widget.personal || widget.controller.policy.clientEdition;
   String get key =>
       '${personal ? 'course22_personal_draft' : 'course22_draft'}:${digest22(owner)}:$id';
@@ -152,6 +154,7 @@ class _Course22EditorState extends State<Course22Editor> {
   @override
   void initState() {
     super.initState();
+    owner = widget.controller.transferOwner;
     widget.controller.addListener(accountChanged);
     if (personal) {
       status = 'Личный курс хранится на этом устройстве.';
@@ -237,6 +240,24 @@ class _Course22EditorState extends State<Course22Editor> {
               'Список программ не обновлён. Локальный черновик сохранён.',
         );
       }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> savePersonal() async {
+    if (busy || owner != widget.controller.transferOwner) return;
+    if (title.text.trim().isEmpty || refs.isEmpty || refs.length > 200) {
+      setState(() => status = 'Укажите название и добавьте от 1 до 200 программ.');
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      await save();
+    } catch (_) {
+      if (mounted) setState(() => status = 'Не удалось сохранить личный курс.');
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -397,10 +418,13 @@ class _Course22EditorState extends State<Course22Editor> {
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: refs.length,
-            onReorderItem: (a, b) => setState(() {
-              final p = refs.removeAt(a);
-              refs.insert(b, p);
-            }),
+            onReorderItem: (a, b) {
+              if (busy) return;
+              setState(() {
+                final p = refs.removeAt(a);
+                refs.insert(b, p);
+              });
+            },
             itemBuilder: (_, i) => ListTile(
               key: ValueKey(refs[i]['contentId']),
               title: Text(
@@ -417,7 +441,7 @@ class _Course22EditorState extends State<Course22Editor> {
           ),
           Text(status, key: const Key('course22-status')),
           OutlinedButton(
-            onPressed: busy ? null : save,
+            onPressed: busy ? null : (personal ? savePersonal : save),
             child: Text(personal ? 'Сохранить личный курс' : 'Сохранить черновик'),
           ),
           if (!personal)
