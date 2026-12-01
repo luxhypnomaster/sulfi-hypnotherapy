@@ -97,6 +97,7 @@ void main() {
       await open('statistics');
       expect(find.byType(TabBar), findsNothing);
       expect(find.text('Статистика и оценки'), findsOneWidget);
+      await t.scrollUntilVisible(find.text('Запись к мастеру'), 180, scrollable: find.byType(Scrollable).first);
       expect(find.text('Запись к мастеру'), findsOneWidget);
       await back();
       await open('operations');
@@ -110,22 +111,30 @@ void main() {
       await back();
       await open('users');
       expect(find.text('Роли и права'), findsOneWidget);
+      final userScroll = find.descendant(of: find.byType(AdminUsersScaffold22), matching: find.byType(Scrollable)).first;
+      await t.scrollUntilVisible(find.byType(TextField), 180, scrollable: userScroll);
       expect(t.widget<TextField>(find.byType(TextField)).enabled, false);
+      await t.scrollUntilVisible(find.widgetWithText(OutlinedButton, 'Найти аккаунт'), 180, scrollable: userScroll);
       expect(t.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Найти аккаунт')).onPressed, isNull);
+      await t.ensureVisible(find.text('Роли и права'));
       await t.tap(find.text('Роли и права'));
       await io15(t);
+      await t.scrollUntilVisible(find.widgetWithText(OutlinedButton, 'Назначить роль'), 180,
+        scrollable: find.descendant(of: find.byType(AdminRolesScaffold22), matching: find.byType(Scrollable)).first);
       expect(t.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Назначить роль')).onPressed, isNull);
       await back();
       await open('backups');
       expect(find.text('Настройки и восстановление'), findsOneWidget);
+      await t.ensureVisible(find.text('Настройки и восстановление'));
       await t.tap(find.text('Настройки и восстановление'));
       await io15(t);
       final gas = find.byKey(const Key('admin22-gas6'));
-      await t.scrollUntilVisible(gas, 180, scrollable: find.byType(Scrollable).last);
+      final recoveryScroll = find.descendant(of: find.byType(AdminRecoveryScaffold22), matching: find.byType(Scrollable)).first;
+      await t.scrollUntilVisible(gas, 180, scrollable: recoveryScroll);
       expect(gas, findsOneWidget);
       for (final id in ['gas6-list', 'gas6-start', 'gas6-status', 'gas6-ack']) {
         final finder = find.byKey(Key(id));
-        await t.scrollUntilVisible(finder, 180, scrollable: find.byType(Scrollable).last);
+        await t.scrollUntilVisible(finder, 180, scrollable: recoveryScroll);
         expect(t.widget<OutlinedButton>(finder).onPressed, isNull);
       }
       expect(t.takeException(), isNull);
