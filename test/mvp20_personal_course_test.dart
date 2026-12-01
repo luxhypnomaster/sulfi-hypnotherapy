@@ -55,6 +55,8 @@ void main() {
         150,
         scrollable: find.byType(Scrollable).first,
       );
+      await t.ensureVisible(find.text('Сохранить личный курс'));
+      await t.pumpAndSettle();
       await t.tap(find.text('Сохранить личный курс'));
       await io15(t);
       expect(find.text('Личный курс сохранён'), findsOneWidget);
@@ -118,6 +120,8 @@ void main() {
       await t.enterText(find.widgetWithText(TextField, 'Аннотация'), 'Аннотация MASTER');
       await t.scrollUntilVisible(find.text('Сохранить черновик'), 180,
           scrollable: find.byType(Scrollable).first);
+      await t.ensureVisible(find.text('Сохранить черновик'));
+      await t.pumpAndSettle();
       await t.tap(find.text('Сохранить черновик'));
       await io15(t);
       final rows = (await t.runAsync(() => f.db.query('app_settings',
@@ -166,13 +170,35 @@ void main() {
     }
     try {
       await t.runAsync(() async {
+        await c.reload();
         await c.saveAsTemplate('Программа с обложкой', '');
         await c.reload();
       });
       await show15(t, f, Course22Editor(controller: c, personal: true));
       await t.enterText(find.byKey(const Key('course22-title')), 'Курс с обложкой');
-      await t.tap(find.text('Выбрать обложку'));
-      await io15(t);
+      // Decode on the real I/O zone, not while pumpAndSettle waits for
+      // an indefinite progress animation in the fake widget clock.
+      await t.ensureVisible(find.text('Выбрать обложку'));
+      await t.pumpAndSettle();
+      final choose = t.widget<OutlinedButton>(
+        find.widgetWithText(OutlinedButton, 'Выбрать обложку'),
+      ).onPressed!;
+      await t.runAsync(() async {
+        choose();
+        final deadline = DateTime.now().add(const Duration(seconds: 10));
+        while (DateTime.now().isBefore(deadline)) {
+          if (await media.directory.exists() &&
+              (await media.directory.list().toList()).any(
+                (f) => f.path.endsWith('.png'),
+              )) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+        fail('Cover import did not produce a verified local image');
+      });
+      await t.pump();
       expect(find.text('Убрать обложку'), findsOneWidget);
       await scrollTo(find.byType(DropdownButton<String>));
       await t.tap(find.byType(DropdownButton<String>));
@@ -180,6 +206,8 @@ void main() {
       await t.tap(find.text('Программа с обложкой').last);
       await t.pumpAndSettle();
       await scrollTo(find.text('Сохранить личный курс'));
+      await t.ensureVisible(find.text('Сохранить личный курс'));
+      await t.pumpAndSettle();
       await t.tap(find.text('Сохранить личный курс'));
       await io15(t);
       final initial = await saved();
@@ -196,9 +224,13 @@ void main() {
       ));
       expect(find.byType(Course22Cover), findsOneWidget);
       expect(find.byType(Image), findsWidgets);
+      await t.ensureVisible(find.text('Убрать обложку'));
+      await t.pumpAndSettle();
       await t.tap(find.text('Убрать обложку'));
       await t.pumpAndSettle();
       await scrollTo(find.text('Сохранить личный курс'));
+      await t.ensureVisible(find.text('Сохранить личный курс'));
+      await t.pumpAndSettle();
       await t.tap(find.text('Сохранить личный курс'));
       await io15(t);
       expect((await saved()).containsKey('localCover'), false);
@@ -211,6 +243,6 @@ void main() {
       diary.dispose();
       await t.runAsync(f.close);
     }
-  });
+  }, timeout: const Timeout(Duration(seconds: 60)));
 
 }
