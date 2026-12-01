@@ -22,9 +22,10 @@ class Course22Cover extends StatelessWidget {
   Widget build(BuildContext context) {
     File? file;
     try {
-      if (cover is Map) {
+      final raw = cover;
+      if (raw is Map) {
         file = controller.diary?.mediaStore?.file(
-          DiaryMedia.fromMap(Map<String, dynamic>.from(cover)),
+          DiaryMedia.fromMap(Map<String, dynamic>.from(raw)),
         );
       }
     } catch (_) {}
@@ -513,7 +514,9 @@ class _Course22EditorState extends State<Course22Editor> {
       final d = digest22({'contentId': id, 'title': title.text.trim(), 'description': description.text.trim(), 'programRefs': refs});
       if (d == confirmedDigest) {
         await save();
-        if (mounted) setState(() => status = 'Состав подтверждён сервером; расширенные метаданные сохранены локально');
+        if (mounted) {
+          setState(() => status = 'Эта редакция уже подтверждена сервером');
+        }
         return;
       }
       if (pendingDigest != d) {
