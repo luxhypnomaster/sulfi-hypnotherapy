@@ -1,8 +1,8 @@
 {
   "task": 27,
   "logicalEnvironment": "staging",
-  "sourceSHA": "76d58c3ce3f2909fdf6e06f89c970f769d3187ed",
-  "purpose": "Task 27: materialize the prepared Production Drive rotation window",
+  "sourceSHA": "38a48b590d89ed40a5c3dcade1f46d56f70fb996",
+  "purpose": "accept OAuth landing URL parameters and a trailing slash in STAGING",
   "runtimeFiles": {
     ".gitignore": "05fe7a628802f976b8ae34365446aecda0a7bc06c61dbd4bbc9b7b4f02a08b75",
     "build.mjs": "834ee50c7e9a09ded89943535d9927cbb83e0817e25a592bbbacb91577e5a2a6",
@@ -27,7 +27,7 @@
     "onreza26/core/billing26a.mjs": "175f53c7ad6e6dcf9942f169a8650e7c82999ad6a4b3a1f4689a3da8bea76e36",
     "onreza26/core/budget.mjs": "e2dd8db50ffbc9463bc835dbdec99eff86805df9a815346eff32bd1c47aa44e9",
     "onreza26/core/contracts.mjs": "bcce186523695e5fe6c380735fd1d87c1a9f55870d5847686a03e1ec86bf8df6",
-    "onreza26/core/drive_oauth_bootstrap.mjs": "e412d7389288bacff565994e1b822ab29f2427856f2e15f4bdebbf85f53ef70f",
+    "onreza26/core/drive_oauth_bootstrap.mjs": "04410669f7a08537d131ecd4d8c57b9dc88d456e30cd6cc6004cf739393505ac",
     "onreza26/core/package_manifest.mjs": "e1d348b025df2daf657086edb6781d09e6b3c3e903c2653eb3808f9a2676366c",
     "onreza26/core/publisher.mjs": "c91909395255c65ff1e84d818ec363cdadd84b4c92b2c9c5bbfa3ccf29b614a1",
     "onreza26/core/reader.mjs": "1c7de0ace77f9c785bea2c69dfcfa49e2abf850cf7415c08bc498c5db051d558",
