@@ -13,6 +13,7 @@ import 'alchemist_sync_screen.dart';
 import '../services/alchemist_errors.dart';
 import '../services/p22_staging_client.dart';
 import '../services/p22_backup_commands.dart';
+import '../services/p22_admin_signals.dart';
 import '../services/project22_runtime.dart';
 import '../services/session_controller.dart';
 import 'alchemist_store_screen.dart';
@@ -88,8 +89,8 @@ class _Admin22ScreenState extends State<Admin22Screen> {
     r?.addListener(changed);
     widget.controller.policy.addListener(changed);
     widget.controller.addListener(changed);
-    // Startup already requests the shared snapshot. Opening this screen does
-    // not enqueue a duplicate refresh. Manual refresh uses the existing queue.
+    // P22 shares the startup refresh and uses the persisted 60-minute cache.
+    widget.controller.p22AdminSignals?.refresh().catchError((Object _) {});
   }
 
   @override
@@ -111,6 +112,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
     setState(() => busy = true);
     try {
       await Future.wait([
+        if (widget.controller.p22AdminSignals case final signals?) signals.refresh(force: true),
         if (r != null) r!.refresh(widget.controller.cloudQueue),
         if (widget.controller.metadata != null)
           widget.controller.metadata!.refresh(widget.controller.cloudQueue),
@@ -177,7 +179,8 @@ class _Admin22ScreenState extends State<Admin22Screen> {
         title: 'Состояние сервера и лимиты',
         section: section('server'),
         stale: stale,
-        p22Overview: p22?.adminOverview(),
+        p22Overview: c.p22AdminSignals?.overviewForDetails(),
+        signals: c.p22AdminSignals,
       ),
       'users' => AdminPair22(
         title: 'Пользователи и доступ',
@@ -188,7 +191,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
         ],
       ),
       _ => p22 != null
-          ? P22BackupReadPanel(client: p22, withSettingsTabs: true)
+          ? P22BackupReadPanel(client: p22, withSettingsTabs: true, signals: c.p22AdminSignals)
           : AdminPair22(
               title: 'Резервные копии',
               tabs: const ['Резервные копии', 'Настройки и восстановление'],
@@ -233,7 +236,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
         actions: [
           IconButton(
             tooltip: 'Обновить всё',
-            onPressed: busy || (r == null && widget.controller.metadata == null) ? null : refresh,
+            onPressed: busy || (r == null && widget.controller.metadata == null && widget.controller.p22AdminSignals == null) ? null : refresh,
             icon: const Icon(Icons.refresh),
           ),
         ],
@@ -249,7 +252,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
           for (final item in admin22Sections)
             AdminOverviewRow22(
               id: item.$1, title: item.$2, section: section(item.$1),
-              stale: stale, onTap: () => open(item.$1),
+              stale: stale, onTap: () => open(item.$1), signals: widget.controller.p22AdminSignals,
             ),
           if (r?.overview != null)
             Padding(
@@ -294,25 +297,27 @@ class MetricDashboard22 extends StatelessWidget {
     required this.section,
     required this.stale,
     this.p22Overview,
+    this.signals,
   });
   final String title;
   final Map? section;
   final bool stale;
-  final Future<P22AdminOverview>? p22Overview;
+  final Future<P22AdminOverview?>? p22Overview;
+  final P22AdminSignals? signals;
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(title)),
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const Text('Ресурсные показатели обновляются при открытии раздела.'),
-        const AdminMetricGrid22(id: 'server'),
+        const Text('Ресурсные показатели используют общую сводку. Обновление не чаще одного раза в час при входе или вручную.'),
+        AdminMetricGrid22(id: 'server', signals: signals),
         const Text('KV: занятый объём / применимый лимит. Порог внимания 80%, критический порог прибора 95%. Без двух измерений процент не рассчитывается.'),
         if (section == null)
           const Text('Источник не предоставил подтверждённых измерений.'),
         if (stale) const Text('Актуальность данных не подтверждена'),
         if (p22Overview != null)
-          FutureBuilder<P22AdminOverview>(
+          FutureBuilder<P22AdminOverview?>(
             future: p22Overview,
             builder: (context, snapshot) {
               if (snapshot.hasError) {
@@ -320,7 +325,7 @@ class MetricDashboard22 extends StatelessWidget {
               }
               final data = snapshot.data;
               if (data == null) {
-                return const ListTile(title: Text('Запрашиваю сводку P22…'));
+                return ListTile(title: Text(snapshot.connectionState == ConnectionState.done ? 'Используется сохранённая сводка; детали недоступны' : 'Запрашиваю сводку P22…'));
               }
               return Column(
                 children: [
@@ -755,7 +760,8 @@ class AdminRolesScaffold22 extends StatelessWidget {
 }
 
 class P22BackupReadPanel extends StatefulWidget {
-  const P22BackupReadPanel({super.key, required this.client, this.withSettingsTabs = false});
+  const P22BackupReadPanel({super.key, required this.client, this.withSettingsTabs = false, this.signals});
+  final P22AdminSignals? signals;
   final P22StagingClient client;
   final bool withSettingsTabs;
 
@@ -811,7 +817,7 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
     });
   }
 
-  Future<void> refresh({String? acknowledge}) async {
+  Future<void> refresh({String? acknowledge, bool force = false}) async {
     if (!active) return;
     final client = widget.client;
     setState(() {
@@ -823,7 +829,7 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
         await client.acknowledgeRecovery(acknowledge);
         if (!active) return;
       }
-      final latest = await client.backupOverview();
+      final latest = await (widget.signals?.backupForDetails(force: force || acknowledge != null) ?? client.backupOverview());
       if (!active) return;
       final saved = await client.pendingBackupCommand();
       if (active) {
@@ -862,6 +868,8 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
     });
     try {
       final result = await widget.client.runBackupCommand(intent);
+      if (!active) return;
+      await widget.signals?.observeBackup(result.overview);
       if (!active) return;
       setState(() {
         data = result.overview;
@@ -1025,7 +1033,7 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
             ],
           ),
       ],
-      TextButton(onPressed: busy || !active ? null : () => refresh(), child: const Text('Обновить журнал')),
+      TextButton(onPressed: busy || !active ? null : () => refresh(force: true), child: const Text('Обновить журнал')),
     ],
   );
 
@@ -1044,7 +1052,7 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
       ),
       const OutlinedButton(onPressed: null, child: Text('Подготовить ручное восстановление')),
       const Text('Ручное восстановление выполняется по проверенному операторскому регламенту; прямой запуск и удаление из MASTER не предусмотрены.'),
-      TextButton(onPressed: busy || !active ? null : () => refresh(), child: const Text('Обновить настройки')),
+      TextButton(onPressed: busy || !active ? null : () => refresh(force: true), child: const Text('Обновить настройки')),
     ],
   );
 
@@ -1170,7 +1178,8 @@ IconData adminIcon22(String id) => switch (id) {
 };
 
 class AdminMetricGrid22 extends StatelessWidget {
-  const AdminMetricGrid22({super.key, required this.id, this.section});
+  const AdminMetricGrid22({super.key, required this.id, this.section, this.signals});
+  final P22AdminSignals? signals;
   final String id;
   final Map? section;
   @override
@@ -1186,7 +1195,7 @@ class AdminMetricGrid22 extends StatelessWidget {
             borderRadius: BorderRadius.circular(6),
           ),
           child: Text(
-            '${slot.label}: ${adminSlotMetric22(id, slot.id, section)?['value'] ?? (slot.id == 'vip' || slot.id == 'vipNew' ? 'Не подключено' : 'Нет данных')}',
+            '${slot.label}: ${signals?.metric(id, slot.id) ?? adminSlotMetric22(id, slot.id, section)?['value'] ?? (slot.id == 'vip' || slot.id == 'vipNew' ? 'Не подключено' : 'Нет данных')}',
             style: const TextStyle(fontSize: 12),
           ),
         ),
@@ -1196,14 +1205,15 @@ class AdminMetricGrid22 extends StatelessWidget {
 
 class AdminOverviewRow22 extends StatelessWidget {
   const AdminOverviewRow22({super.key, required this.id, required this.title,
-    required this.section, required this.stale, required this.onTap});
+    required this.section, required this.stale, required this.onTap, this.signals});
+  final P22AdminSignals? signals;
   final String id, title;
   final Map? section;
   final bool stale;
   final VoidCallback onTap;
   @override
   Widget build(BuildContext context) {
-    final state = adminApprovedState22(id, section, stale: stale);
+    final state = signals?.sectionProblem(id) == true ? 'problem' : adminApprovedState22(id, section, stale: stale);
     final color = adminColor22(state);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -1228,7 +1238,7 @@ class AdminOverviewRow22 extends StatelessWidget {
                   const Icon(Icons.chevron_right),
                 ]),
                 const SizedBox(height: 8),
-                AdminMetricGrid22(id: id, section: section),
+                AdminMetricGrid22(id: id, section: section, signals: signals),
                 if (state == 'problem')
                   const Text('Подтверждена нерешённая проблема'),
                 if (stale)
