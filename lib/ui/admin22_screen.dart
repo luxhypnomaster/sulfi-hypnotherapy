@@ -130,48 +130,13 @@ class _Admin22ScreenState extends State<Admin22Screen> {
     final page = switch (id) {
       'publications' =>
         c.diary == null
-            ? const Scaffold(body: Center(child: Text('Дневник недоступен')))
+            ? Scaffold(appBar: AppBar(title: const Text('Публикации и витрина')), body: const Center(child: Text('Дневник недоступен')))
             : PublicationsVitrineScreen(diary: c.diary!),
       'catalog' => AdminPair22(
         title: 'Каталог и материалы',
         tabs: const ['Материалы', 'Структура каталога'],
         children: [
-          Column(
-            children: [
-              if (c.policy.isAuthor && c.capsules != null)
-                TextButton(
-                  onPressed: () => Navigator.push<void>(context, MaterialPageRoute(
-                    builder: (_) => AlchemistCatalogScreen(service: c.catalog),
-                  )),
-                  child: const Text('Карточки публикаций и черновики'),
-                ),
-              const Padding(
-                padding: EdgeInsets.all(8),
-                child: Text('Курсы · программы · модули · треки: статистика и проверка целостности пока не подключены.'),
-              ),
-              TextButton(
-                onPressed: c.policy.isAuthor && c.capsules != null ? () => Navigator.push<void>(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => Course22Drafts(controller: c),
-                  ),
-                ) : null,
-                child: const Text('Создать курс'),
-              ),
-              TextButton(
-                onPressed: r?.admin == true
-                    ? () => Navigator.push<void>(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => Catalog22BatchScreen(controller: c),
-                        ),
-                      )
-                    : null,
-                child: const Text('Управление материалами'),
-              ),
-              Expanded(child: AlchemistStoreScreen(controller: c)),
-            ],
-          ),
+          AdminCatalogMaterialPanel22(controller: c, runtime: r),
           CategoryPanel22(runtime: r),
         ],
       ),
@@ -652,6 +617,65 @@ class _CategoryPanel22State extends State<CategoryPanel22> {
       ),
     ],
   );
+}
+
+/// Reuse existing editors. At large font sizes keep the actions scrollable
+/// instead of squeezing the nested catalog list into a few pixels.
+class AdminCatalogMaterialPanel22 extends StatelessWidget {
+  const AdminCatalogMaterialPanel22({super.key, required this.controller, required this.runtime});
+  final SessionController controller;
+  final Project22Runtime? runtime;
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final actions = <Widget>[
+      if (c.policy.isAuthor && c.capsules != null)
+        TextButton(
+          onPressed: () => Navigator.push<void>(context, MaterialPageRoute(
+            builder: (_) => AlchemistCatalogScreen(service: c.catalog),
+          )),
+          child: const Text('Карточки публикаций и черновики'),
+        ),
+      const Padding(
+        padding: EdgeInsets.all(8),
+        child: Text('Курсы · программы · модули · треки: статистика и проверка целостности пока не подключены.'),
+      ),
+      TextButton(
+        onPressed: c.policy.isAuthor && c.capsules != null
+            ? () => Navigator.push<void>(context, MaterialPageRoute(
+                builder: (_) => Course22Drafts(controller: c),
+              ))
+            : null,
+        child: const Text('Создать курс'),
+      ),
+      TextButton(
+        onPressed: runtime?.admin == true
+            ? () => Navigator.push<void>(context, MaterialPageRoute(
+                builder: (_) => Catalog22BatchScreen(controller: c),
+              ))
+            : null,
+        child: const Text('Управление материалами'),
+      ),
+    ];
+    return LayoutBuilder(builder: (context, constraints) {
+      if (MediaQuery.textScalerOf(context).scale(14) >= 24 || constraints.maxHeight < 400 || runtime == null) {
+        return ListView(children: [
+          ...actions,
+          TextButton(
+            onPressed: runtime == null ? null : () => Navigator.push<void>(context, MaterialPageRoute(
+              builder: (_) => AlchemistStoreScreen(controller: c),
+            )),
+            child: const Text('Открыть каталог'),
+          ),
+          if (runtime == null) const Text('Серверный каталог не подключён'),
+        ]);
+      }
+      return Column(children: [
+        ...actions,
+        Expanded(child: AlchemistStoreScreen(controller: c)),
+      ]);
+    });
+  }
 }
 
 /// No full user listing or role mutation until the approved address-search
