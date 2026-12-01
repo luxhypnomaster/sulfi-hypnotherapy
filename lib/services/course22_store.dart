@@ -209,7 +209,7 @@ class Course22Store {
       final old = saved.isEmpty
           ? null
           : Map<String, dynamic>.from(jsonDecode(saved.single['value'] as String));
-      final oldRefs = old?['definition']['programs'] as List? ?? [];
+      final oldRefs = old?['definition']?['programs'] as List? ?? [];
       final cursor = old?['cursor'] as int? ?? 0;
       if (cursor > ids.length ||
           digest22(ids.take(cursor).toList()) !=
@@ -319,6 +319,29 @@ class Course22Store {
       if (rows.isEmpty || a != owner()) {
         throw const FormatException('COURSE_SCOPE');
       }
+      if (personal) {
+        final stored = await tx.query(
+          'session_runs',
+          where: 'id=?',
+          whereArgs: [run.id],
+        );
+        if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+        if (stored.isEmpty || stored.single['status'] != 'completed') return;
+        final durable = SessionRun.fromMap(
+          Map<String, dynamic>.from(jsonDecode(stored.single['payload'] as String)),
+        );
+        if (durable.status != RunStatus.completed ||
+            durable.skippedStepIds.isNotEmpty ||
+            durable.snapshot.plan.steps.any(
+              (step) => !durable.completedStepIds.contains(step.id),
+            ) ||
+            durable.snapshot.baseTemplateId != run.snapshot.baseTemplateId ||
+            durable.snapshot.baseTemplateVersion != run.snapshot.baseTemplateVersion ||
+            digest22(durable.snapshot.plan.toMap()) !=
+                digest22(run.snapshot.plan.toMap())) {
+          return;
+        }
+      }
       final c = Map<String, dynamic>.from(
         jsonDecode(rows.single['value'] as String),
       );
@@ -341,6 +364,7 @@ class Course22Store {
       }
       c['cursor'] = cursor + 1;
       c['completed'] = [...c['completed'], run.id];
+      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
       await tx.insert('app_settings', {
         'name': _key(id, a),
         'value': jsonEncode(c),
@@ -389,6 +413,7 @@ class Course22Store {
         throw const FormatException('EXECUTION_BINDING_IMMUTABLE');
       }
       c['bindings'] = {...?c['bindings'], run.id: binding};
+      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
       await tx.insert('app_settings', {
         'name': _key(id, a),
         'value': jsonEncode(c),
