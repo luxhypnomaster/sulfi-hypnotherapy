@@ -76,6 +76,41 @@ void main() {
         'Мой первый курс',
       );
       expect(find.text('Опубликовать курс'), findsNothing);
+
+      await t.tap(find.byType(BackButton));
+      await io15(t);
+      await t.tap(find.byTooltip('Добавить в мои курсы'));
+      await io15(t);
+      await t.tap(find.text('Мои курсы'));
+      await io15(t);
+      expect(find.text('Мой первый курс'), findsOneWidget);
+      await t.tap(find.byTooltip('Убрать из плана'));
+      await io15(t);
+      expect(find.text('В плане пока нет курсов.'), findsOneWidget);
+      await t.tap(find.text('Добавить курс'));
+      await io15(t);
+      expect(find.text('Мой первый курс'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    } finally {
+      await t.pumpWidget(const SizedBox());
+      await t.runAsync(f.close);
+    }
+  });
+  testWidgets('MVP20 MASTER enters author course constructor, not personal mode',
+      (t) async {
+    final f = (await t.runAsync(() => Fixture15.open(client: false)))!;
+    try {
+      await show15(
+        t,
+        f,
+        TemplatesModulesScreen(controller: f.c, player: f.player),
+      );
+      await t.tap(find.text('Конструктор курсов'));
+      await io15(t);
+      await t.tap(find.text('Создать курс'));
+      await io15(t);
+      expect(find.text('Опубликовать курс'), findsOneWidget);
+      expect(find.text('Сохранить личный курс'), findsNothing);
       expect(t.takeException(), isNull);
     } finally {
       await t.pumpWidget(const SizedBox());
