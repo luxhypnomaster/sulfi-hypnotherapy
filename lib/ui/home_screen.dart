@@ -16,6 +16,8 @@ import 'session_actions.dart';
 import 'modular_structure_screen.dart';
 import '../services/session_audio_handler.dart';
 import 'templates_modules_screen.dart';
+import 'product_library_screen.dart';
+import 'course22_editor.dart';
 import 'home_composition.dart';
 import 'feedback22_screen.dart';
 import '../services/library_service.dart';
@@ -110,6 +112,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _library() => _run(() async {
     await c.flush();
     if (!mounted) return;
+    if (c.policy.clientEdition && c.capsules != null) {
+      await Navigator.push<void>(context, MaterialPageRoute(
+        builder: (_) => ProductLibraryScreen(controller: c, player: widget.player),
+      ));
+      await c.reload();
+      return;
+    }
     final chosen = await Navigator.push<AudioAsset>(
       context,
       MaterialPageRoute(
@@ -136,8 +145,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) =>
-            TemplatesModulesScreen(controller: c, player: widget.player),
+        builder: (_) => c.policy.clientEdition && c.capsules != null
+            ? Course22Drafts(
+                controller: c,
+                initialPlan: true,
+                onAddCourse: (context) => Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(builder: (_) =>
+                      ProductLibraryScreen(controller: c, player: widget.player)),
+                ),
+              )
+            : TemplatesModulesScreen(controller: c, player: widget.player, showAudioLibrary: true),
       ),
     );
     await c.reload();
