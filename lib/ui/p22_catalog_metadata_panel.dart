@@ -153,7 +153,7 @@ class _P22CatalogMetadataPanelState extends State<P22CatalogMetadataPanel> {
     try {
       final edit = P22MetadataEdit.fromItem(item, pinned.head['catalogRevision'] as int, proposed);
       final previewId = await widget.client.metadataPreview(edit);
-      if (!active) return;
+      if (!mounted || !active) return;
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
