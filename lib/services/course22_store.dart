@@ -4,17 +4,19 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/ratings22.dart';
 import '../models/session_plan.dart';
+import 'course22_plan_store.dart';
 
 enum Rubedo22 { gray, red, fuchsia, green }
 
 /// Course is ordered references, not copies of templates/media. All installation
 /// is delegated to the existing selective importer/queue by caller.
 class Course22Store {
-  Course22Store(this.db, {required this.owner});
+  Course22Store(this.db, {required this.owner, this.personal = false});
   final Database db;
   final String? Function() owner;
+  final bool personal;
   String _key(String id, String? account) =>
-      'course22:${digest22([account, id])}';
+      '${personal ? 'course22_personal_run' : 'course22'}:${digest22([account, id])}';
   Future<Map<String, dynamic>?> load(String id) async {
     final a = owner(),
         r = await db.query(
@@ -27,7 +29,7 @@ class Course22Store {
   }
 
   String _historyKey(String id, String? account, String revision) =>
-      'course22_history:${digest22([account, id, revision])}';
+      '${personal ? 'course22_personal_history' : 'course22_history'}:${digest22([account, id, revision])}';
 
   /// Read a previous course revision without changing the current cursor.
   Future<Map<String, dynamic>?> loadArchivedRevision(
@@ -51,6 +53,7 @@ class Course22Store {
     Map<String, dynamic> definition, {
     bool allowCompletedAppend = false,
   }) async {
+    if (personal) throw const FormatException('PERSONAL_COURSE_SOURCE');
     final refs = definition['programs'];
     if (definition['contentId'] is! String ||
         definition['revisionId'] is! String ||
@@ -140,6 +143,128 @@ class Course22Store {
     });
   }
 
+  /// Resolve an authored local course from its existing account-scoped draft.
+  /// Only the uncompleted suffix may change; archived executions stay exact.
+  Future<void> syncPersonalDraft(
+    String id,
+    List<SessionTemplate> templates,
+    List<SessionRun> history,
+  ) async {
+    if (!personal) throw const FormatException('PERSONAL_COURSE_SOURCE');
+    final a = owner();
+    void check() {
+      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+    }
+    final previous = await load(id);
+    check();
+    // Recover a natural completion saved before the course screen could
+    // update its cursor (e.g. process death). Interrupted runs never advance.
+    if (previous != null) {
+      final bindings = (previous['bindings'] as Map?) ?? {};
+      final completed = (previous['completed'] as List).toSet();
+      final pending = history.where(
+        (r) => bindings.containsKey(r.id) && !completed.contains(r.id),
+      ).toList()..sort((x, y) => x.displayNumber.compareTo(y.displayNumber));
+      for (final r in pending) {
+        check();
+        if (r.active) throw const FormatException('COURSE_EXECUTION_ACTIVE');
+        if (r.status == RunStatus.completed) {
+          await complete(id, r.snapshot.baseTemplateId!, r);
+          check();
+        }
+      }
+    }
+    await db.transaction((tx) async {
+      final rows = await tx.query(
+        'app_settings',
+        where: 'name=?',
+        whereArgs: ['${Course22PlanStore.personalPrefix(a)}$id'],
+      );
+      check();
+      if (rows.isEmpty) throw const FormatException('COURSE_NOT_FOUND');
+      final draft = jsonDecode(rows.single['value'] as String) as Map;
+      final raw = draft['programRefs'];
+      if (draft['contentId'] != id ||
+          draft['origin'] != 'personal' ||
+          raw is! List ||
+          raw.isEmpty ||
+          raw.length > 200 ||
+          raw.any((r) =>
+              r is! Map ||
+              r['contentId'] is! String ||
+              r['revisionId'] is! String ||
+              r['sha256'] is! String)) {
+        throw const FormatException('COURSE_SCHEMA');
+      }
+      final ids = raw.map((r) => r['contentId'] as String).toList();
+      if (ids.toSet().length != ids.length) {
+        throw const FormatException('COURSE_SCHEMA');
+      }
+      final saved = await tx.query(
+        'app_settings',
+        where: 'name=?',
+        whereArgs: [_key(id, a)],
+      );
+      check();
+      final old = saved.isEmpty
+          ? null
+          : Map<String, dynamic>.from(jsonDecode(saved.single['value'] as String));
+      final oldRefs = old?['definition']?['programs'] as List? ?? [];
+      final cursor = old?['cursor'] as int? ?? 0;
+      if (cursor > ids.length ||
+          digest22(ids.take(cursor).toList()) !=
+              digest22(oldRefs.take(cursor).map((r) => r['contentId']).toList())) {
+        throw const FormatException('COURSE_COMPLETED_PREFIX_CHANGED');
+      }
+      final refs = <Map<String, dynamic>>[];
+      for (var i = 0; i < ids.length; i++) {
+        if (i < cursor) {
+          refs.add(Map<String, dynamic>.from(oldRefs[i]));
+          continue;
+        }
+        final t = templates.where((t) => t.id == ids[i]).firstOrNull;
+        refs.add(t == null
+            ? Map<String, dynamic>.from(raw[i])
+            : {
+                'contentId': t.id,
+                'revisionId': 'local:${t.version}',
+                'sha256': digest22(t.plan.toMap()),
+              });
+      }
+      final body = <String, dynamic>{
+        'contentId': id,
+        'origin': 'personal',
+        'title': draft['title'],
+        'description': draft['description'],
+        'programs': refs,
+      };
+      final oldDefinition = old == null
+          ? null
+          : Map<String, dynamic>.from(old['definition'] as Map);
+      if (oldDefinition != null) {
+        final oldRevision = oldDefinition.remove('revisionId') as String;
+        if (digest22(oldDefinition) == digest22(body)) return;
+        await tx.insert('app_settings', {
+          'name': _historyKey(id, a, oldRevision),
+          'value': jsonEncode(old),
+        });
+        check();
+      }
+      final definition = {...body, 'revisionId': newId()};
+      await tx.insert('app_settings', {
+        'name': _key(id, a),
+        'value': jsonEncode({
+          ...?old,
+          'definition': definition,
+          'hash': digest22(definition),
+          'cursor': cursor,
+          'completed': old?['completed'] ?? <String>[],
+        }),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      check();
+    });
+  }
+
   Future<void> markDeleted(String programId) => db
       .insert('app_settings', {
         'name': 'official22_deleted:${digest22([owner(), programId])}',
@@ -194,6 +319,29 @@ class Course22Store {
       if (rows.isEmpty || a != owner()) {
         throw const FormatException('COURSE_SCOPE');
       }
+      if (personal) {
+        final stored = await tx.query(
+          'session_runs',
+          where: 'id=?',
+          whereArgs: [run.id],
+        );
+        if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+        if (stored.isEmpty || stored.single['status'] != 'completed') return;
+        final durable = SessionRun.fromMap(
+          Map<String, dynamic>.from(jsonDecode(stored.single['payload'] as String)),
+        );
+        if (durable.status != RunStatus.completed ||
+            durable.skippedStepIds.isNotEmpty ||
+            durable.snapshot.plan.steps.any(
+              (step) => !durable.completedStepIds.contains(step.id),
+            ) ||
+            durable.snapshot.baseTemplateId != run.snapshot.baseTemplateId ||
+            durable.snapshot.baseTemplateVersion != run.snapshot.baseTemplateVersion ||
+            digest22(durable.snapshot.plan.toMap()) !=
+                digest22(run.snapshot.plan.toMap())) {
+          return;
+        }
+      }
       final c = Map<String, dynamic>.from(
         jsonDecode(rows.single['value'] as String),
       );
@@ -206,11 +354,17 @@ class Course22Store {
           run.snapshot.baseTemplateId != programId ||
           binding == null ||
           binding['programRevision'] != refs[cursor]['revisionId'] ||
-          binding['manifestHash'] != digest22(run.snapshot.plan.toMap())) {
+          binding['manifestHash'] != digest22(run.snapshot.plan.toMap()) ||
+          (personal &&
+              (binding['courseRevision'] != c['definition']['revisionId'] ||
+                  binding['cursor'] != cursor ||
+                  refs[cursor]['revisionId'] !=
+                      'local:${run.snapshot.baseTemplateVersion}'))) {
         throw const FormatException('COURSE_CURSOR_CONFLICT');
       }
       c['cursor'] = cursor + 1;
       c['completed'] = [...c['completed'], run.id];
+      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
       await tx.insert('app_settings', {
         'name': _key(id, a),
         'value': jsonEncode(c),
@@ -240,18 +394,26 @@ class Course22Store {
       final cursor = c['cursor'] as int;
       if (cursor >= refs.length ||
           refs[cursor]['contentId'] != programId ||
-          run.snapshot.baseTemplateId != programId) {
+          run.snapshot.baseTemplateId != programId ||
+          (personal &&
+              refs[cursor]['revisionId'] !=
+                  'local:${run.snapshot.baseTemplateVersion}')) {
         throw const FormatException('COURSE_CURSOR_CONFLICT');
       }
       final binding = {
         'programRevision': refs[cursor]['revisionId'],
         'manifestHash': digest22(run.snapshot.plan.toMap()),
+        if (personal) ...{
+          'courseRevision': c['definition']['revisionId'],
+          'cursor': cursor,
+        },
       };
       if ((c['bindings'] as Map?)?[run.id] != null &&
           digest22(c['bindings'][run.id]) != digest22(binding)) {
         throw const FormatException('EXECUTION_BINDING_IMMUTABLE');
       }
       c['bindings'] = {...?c['bindings'], run.id: binding};
+      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
       await tx.insert('app_settings', {
         'name': _key(id, a),
         'value': jsonEncode(c),

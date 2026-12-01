@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 
+import '../models/session_plan.dart';
 import 'session_engine.dart';
 import 'session_controller.dart';
 import 'session_transport.dart';
@@ -18,8 +19,15 @@ class SessionAudioHandler extends BaseAudioHandler with SeekHandler {
   bool _lastActive = false;
   StreamSubscription<dynamic>? _noisy, _focus;
   AudioSession? _session;
-  Future<SessionEngine> startSession() async {
-    if (engine?.active ?? false) return engine!;
+  Future<SessionEngine> startSession({
+    Future<void> Function(SessionRun)? beforePlayback,
+  }) async {
+    if (engine?.active ?? false) {
+      if (beforePlayback != null) {
+        throw StateError('Сначала завершите активную сессию.');
+      }
+      return engine!;
+    }
     if (engine != null) {
       engine!.removeListener(_publish);
       await engine!.close();
@@ -43,7 +51,12 @@ class SessionAudioHandler extends BaseAudioHandler with SeekHandler {
     if (!await session.setActive(true)) {
       throw StateError('Не удалось получить аудиофокус');
     }
-    await engine!.start();
+    try {
+      await engine!.start(beforePlayback: beforePlayback);
+    } catch (_) {
+      await session.setActive(false);
+      rethrow;
+    }
     _publish();
     return engine!;
   }
