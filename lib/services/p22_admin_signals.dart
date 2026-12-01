@@ -20,6 +20,9 @@ class P22AdminSignals extends ChangeNotifier {
   bool _closed = false, _restored = false;
   Map<String, dynamic> _values = {};
   Future<void>? _pending;
+  Future<P22BackupOverview>? _backupPending;
+  int _authorityFence = 0, _backupFence = 0;
+  bool _authorityDenied = false;
   P22AdminOverview? _overview;
   P22BackupOverview? _backups;
   DateTime? _overviewAt, _backupsAt;
@@ -51,6 +54,10 @@ class P22AdminSignals extends ChangeNotifier {
     _restored = false;
     _values = {};
     _pending = null;
+    _backupPending = null;
+    _authorityFence++;
+    _backupFence++;
+    _authorityDenied = false;
     _overview = null;
     _backups = null;
     _overviewAt = null;
@@ -121,10 +128,14 @@ class P22AdminSignals extends ChangeNotifier {
     });
   }
 
-  Future<void> _denied((String?, int) identity, Object error) async {
-    if (!_active(identity)) return;
+  Future<bool> _denied((String?, int) identity, Object error) async {
+    if (!_active(identity)) return false;
     final failure = AlchemistFailure.from(error);
-    if (failure.status != 401 && failure.status != 403) return;
+    if (failure.status != 401 && failure.status != 403) return false;
+    _authorityFence++;
+    _backupFence++;
+    _authorityDenied = true;
+    _backupPending = null;
     _values = {};
     _overview = null;
     _backups = null;
@@ -132,12 +143,13 @@ class P22AdminSignals extends ChangeNotifier {
     _backupsAt = null;
     _changed();
     await _save(identity);
+    return true;
   }
 
   Future<void> _observeOverview(P22AdminOverview value, (String?, int) identity) async {
     if (!_active(identity)) return;
     _overview = value;
-    _overviewAt = clock();
+    _overviewAt = value.observedAt;
     final quota = value.driveQuota;
     if (quota != null) {
       final limit = quota.limitBytes;
@@ -159,9 +171,15 @@ class P22AdminSignals extends ChangeNotifier {
   Future<void> observeBackup(P22BackupOverview value) async {
     updateIdentity();
     final identity = _current;
-    if (!_active(identity)) return;
+    if (!_active(identity) || _authorityDenied) return;
+    final fence = ++_backupFence, authority = _authorityFence;
     await _restore(identity);
-    if (!_active(identity)) return;
+    if (!_active(identity) || fence != _backupFence || authority != _authorityFence) return;
+    await _storeBackup(value, identity);
+  }
+
+  Future<void> _storeBackup(P22BackupOverview value, (String?, int) identity) async {
+    if (!_active(identity) || _authorityDenied) return;
     _backups = value;
     _backupsAt = clock();
     _values['backupAt'] = clock().toIso8601String();
@@ -193,22 +211,24 @@ class P22AdminSignals extends ChangeNotifier {
 
   Future<void> _refresh((String?, int) identity, {required bool force}) async {
     await _restore(identity);
-    if (!_active(identity)) return;
+    if (!_active(identity) || (_authorityDenied && !force)) return;
     if (force || !_fresh(_overviewAt ?? _date(_values['drive'] is Map ? _values['drive']['at'] : null))) {
+      final authority = _authorityFence;
       try {
         final overview = await client.adminOverview();
+        if (!_active(identity) || authority != _authorityFence) return;
+        _authorityDenied = false;
         await _observeOverview(overview, identity);
       } catch (error) {
-        await _denied(identity, error);
+        if (await _denied(identity, error)) return;
       }
     }
-    if (!_active(identity)) return;
+    if (!_active(identity) || _authorityDenied) return;
     if (force || !_fresh(_backupsAt ?? _date(_values['backupAt']))) {
       try {
-        final backups = await client.backupOverview();
-        if (_active(identity)) await observeBackup(backups);
-      } catch (error) {
-        await _denied(identity, error);
+        await _readBackups(identity);
+      } catch (_) {
+        // Preserve the last verified observation on transport failure.
       }
     }
   }
@@ -231,14 +251,45 @@ class P22AdminSignals extends ChangeNotifier {
     final inFlight = _pending;
     if (inFlight != null) await inFlight;
     if (!_active(identity)) throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+    if (_authorityDenied) {
+      if (force) await refresh(force: true);
+      if (!_active(identity) || _authorityDenied) {
+        throw AlchemistFailure.server(403, 'ADMIN_SCOPE_DENIED');
+      }
+      if (_backups != null && _fresh(_backupsAt)) return _backups!;
+    }
     if (!force && _backups != null && _fresh(_backupsAt)) return _backups!;
+    return _readBackups(identity);
+  }
+
+  Future<P22BackupOverview> _readBackups((String?, int) identity) {
+    final prior = _backupPending;
+    if (prior != null) return prior;
+    final fence = ++_backupFence, authority = _authorityFence;
+    final task = _fetchBackups(identity, fence, authority);
+    _backupPending = task;
+    return task.whenComplete(() {
+      if (identical(_backupPending, task)) _backupPending = null;
+    });
+  }
+
+  Future<P22BackupOverview> _fetchBackups((String?, int) identity, int fence, int authority) async {
     try {
       final latest = await client.backupOverview();
-      if (!_active(identity)) throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
-      await observeBackup(latest);
+      if (!_active(identity) || authority != _authorityFence || _authorityDenied) {
+        throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+      }
+      if (fence != _backupFence) {
+        final current = _backups;
+        if (current != null) return current;
+        throw const FormatException('P22_ADMIN_STALE_READBACK');
+      }
+      await _storeBackup(latest, identity);
       return latest;
     } catch (error) {
-      await _denied(identity, error);
+      if (authority == _authorityFence && fence == _backupFence) {
+        await _denied(identity, error);
+      }
       rethrow;
     }
   }
