@@ -144,6 +144,9 @@ test('course META X/Y keeps ordered exact references and reuses a committed prog
  const installed=await ok('course/install',confirm);
  assert.equal(installed.localEvidence,'client-reported-commit');
  assert.equal(installed.status,'CONFIRMED');
+ const stored=(await f.pool.query('SELECT payload FROM p22_stage26.receipts WHERE key=$1',[installed.receiptId])).rows[0].payload;
+ assert.deepEqual(stored,{accountUid:reader.sub,receipt:installed});
+ assert.equal(installed.accountUid,undefined);
  assert.deepEqual(await ok('course/admit',request(publishedY,'A')),{state:'installed',receipt:installed});
  assert.equal((await ok('course/get',{scope,courseId:y.courseId})).nextInstallationStepId,'step-D');
  assert.equal((await ok('course/admit',request(publishedX,'B'))).state,'transfer');
@@ -171,6 +174,32 @@ test('course META X/Y keeps ordered exact references and reuses a committed prog
   requestId:'withdraw-X',expectedRevision:4,snapshot:{...snapshot,catalogRevision:5,items:withdrawal},
  },freshOwner);
  await reject('COURSE_NOT_AVAILABLE',404,'course/get',{scope,courseId:x.courseId});
+ const beforeEdit=await ok('course/get',{scope,courseId:y.courseId});
+ const batch={scope,expectedCatalogRevision:beforeEdit.head.catalogRevision,
+  targets:[beforeEdit.entry,byId.get('A')].map(item=>({
+   contentId:item.contentId,revisionId:item.revisionId,expectedMetadataRevisionId:null,
+   metadata:{authorDisplayName:'Автор',categoryIds:['training'],tags:['focus'],language:'ru'},
+  })),
+ };
+ const {previewId}=await ok('catalog/metadata-batch-preview',batch,freshOwner);
+ const batchReceipt=await ok('catalog/metadata-batch-apply',{
+  ...batch,previewId,requestId:'course-and-program-meta',
+ },freshOwner);
+ const edited=await ok('course/get',{scope,courseId:y.courseId});
+ assert.equal(edited.head.snapshotId,batchReceipt.head.snapshotId);
+ assert.equal(edited.entry.revisionId,beforeEdit.entry.revisionId);
+ assert.equal(edited.entry.sha256,beforeEdit.entry.sha256);
+ assert.deepEqual(edited.entry.course,beforeEdit.entry.course);
+ assert.deepEqual(edited.entry.dependencies,beforeEdit.entry.dependencies);
+ assert.deepEqual(edited.installations,beforeEdit.installations);
+ const revisedY=await ok('course/publish',{
+  ...y,requestId:'revise-Y',expectedCatalogRevision:edited.head.catalogRevision,
+  expectedCourseRevisionId:edited.entry.revisionId,definition:definition('Updated Y','AD'),
+ },freshOwner);
+ const newY=await ok('course/get',{scope,courseId:y.courseId});
+ assert.equal(newY.entry.revisionId,revisedY.courseRevisionId);
+ assert.equal(newY.entry.authorDisplayName,edited.entry.authorDisplayName);
+ assert.notEqual(newY.entry.metadataRevisionId,edited.entry.metadataRevisionId);
  await f.repo.revoke(reader.sid);
  await reject('SESSION_REVOKED',403,'course/get',{scope,courseId:y.courseId});
 });

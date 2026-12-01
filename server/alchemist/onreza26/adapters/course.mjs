@@ -51,7 +51,7 @@ export class CourseApi {
  async #installed(db,actor,entry) {
   const keys=entry.course.programs.map(step=>installationKey(actor,step));
   const rows=(await db.query('SELECT key,payload FROM p22_stage26.receipts WHERE key=ANY($1::text[])',[keys])).rows;
-  const found=new Map(rows.map(({key,payload})=>[key,payload]));
+  const found=new Map(rows.map(({key,payload})=>[key,payload.receipt]));
   return keys.map(key=>found.get(key)??null);
  }
 
@@ -173,7 +173,10 @@ export class CourseApi {
    installedAt:new Date(this.repository.clock()*1000).toISOString(),program,
    transferReceiptId:q.transferReceiptId,localEvidence:'client-reported-commit',
   };
-  if (!installed[index]) await insertReceipt(db,installedId,digest(program),receipt);
+  if (!installed[index]) {
+   // Keep the canonical account for future distinct program counts without exposing it.
+   await insertReceipt(db,installedId,digest(program),{accountUid:actor.uid,receipt});
+  }
   await insertReceipt(db,key,fingerprint,receipt);
   return receipt;
  }

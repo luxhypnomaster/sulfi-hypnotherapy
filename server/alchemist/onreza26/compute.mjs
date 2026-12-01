@@ -6,6 +6,7 @@ import {driveOAuthBootstrap,driveSetupPath,driveBootstrapWindowMs} from './core/
 import {driveRotationPinPath,driveRotationPinWindow,driveRotationPin} from './core/drive_rotation_pin.mjs';
 import {googleDriveOwner} from './adapters/drive_oauth_owner.mjs';
 import {StagingAdmin} from './adapters/staging_admin.mjs';
+import {editMetadataBatch} from './adapters/catalog_metadata_batch.mjs';
 import {CourseApi} from './adapters/course.mjs';
 import {PackageAdmission} from './adapters/package_admission.mjs';
 import {driveProbeControl,driveProbePath} from './core/drive_probe_control.mjs';
@@ -17,6 +18,7 @@ import {driveOAuthVault,vaultDriveCredential} from './adapters/drive_oauth_vault
 const backupPrefix='/_staging/admin/backup/';
 const adminRoutes = new Set(['/_staging/admin/overview','/_staging/admin/installation']);
 const metadataRoutes=new Set(['/_staging/catalog/metadata-preview','/_staging/catalog/metadata-apply']);
+const metadataBatchRoutes=new Set(['/_staging/catalog/metadata-batch-preview','/_staging/catalog/metadata-batch-apply']);
 const courseRoutes=new Set(['/_staging/course/get','/_staging/course/publish','/_staging/course/admit','/_staging/course/install']);
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
@@ -31,7 +33,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
    const backupAction=backup && req.url?.startsWith(backupPrefix) && req.url.slice(backupPrefix.length);
    if(!(backupAction && backupActions.has(backupAction)) && !['/_staging/session/restore','/_staging/session/google','/_staging/catalog/publish',
     '/_staging/catalog/sql-head','/_staging/catalog/snapshot','/_staging/ops/migrate'].includes(req.url)
-    && !(courses && courseRoutes.has(req.url)) && !(packageMedia && (packageMediaPath(req.url)||metadataRoutes.has(req.url)||req.url==='/_staging/catalog/publish-committed')) && !(packageGate && transferRoutes.has(req.url)) && !(admin && adminRoutes.has(req.url)))return reply(404,{error:'NOT_FOUND'});
+    && !(courses && courseRoutes.has(req.url)) && !(packageMedia && (packageMediaPath(req.url)||metadataRoutes.has(req.url)||metadataBatchRoutes.has(req.url)||req.url==='/_staging/catalog/publish-committed')) && !(packageGate && transferRoutes.has(req.url)) && !(admin && adminRoutes.has(req.url)))return reply(404,{error:'NOT_FOUND'});
    if(packageMedia && req.url==='/_staging/catalog/publish')return reply(404,{error:'NOT_FOUND'});
    if(req.method!=='POST')return reply(405,{error:'METHOD_NOT_ALLOWED'});
    if(!enabled||!repository)fail('STAGING_SYNTHETIC_DISABLED');
@@ -62,6 +64,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
       kind:syntheticRestore?'identity':'session',clock});
    const maxBody=packageMedia && req.url==='/_staging/transfer/upload-chunk'
     ? 4*Math.ceil(driveChunkBytes/3)+2048
+    : metadataBatchRoutes.has(req.url) ? 256*1024
     : req.url==='/_staging/course/publish' ? 160*1024 : 32768;
    const chunks = [];
    let length = 0;
@@ -80,6 +83,9 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
     return reply(200, googleRestore ? {token, uid:s.uid, role:s.role, expiresAt:exp * 1000} : {token});
    }
    if(courses && courseRoutes.has(req.url)) return reply(200,await courses.handle(claims,req.url.split('/').at(-1),q));
+   if(metadataBatchRoutes.has(req.url)) return reply(200,await editMetadataBatch(repository,claims,q,{
+    apply:req.url.endsWith('/metadata-batch-apply'),previewKey:sessionKey,
+   }));
    if(metadataRoutes.has(req.url)) return reply(200,await repository.editPublicMetadata(claims,q,{apply:req.url.endsWith('/metadata-apply'),previewKey:sessionKey}));
    if(req.url==='/_staging/catalog/publish-committed') return reply(200,await repository.publish(claims,q,{committedMedia:true}));
    if(req.url==='/_staging/catalog/sql-head'){
