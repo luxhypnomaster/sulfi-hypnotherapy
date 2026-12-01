@@ -6,6 +6,11 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../models/session_plan.dart' show newId;
+import '../models/admin22_presentation.dart';
+import 'alchemist_catalog_screen.dart';
+import 'design.dart';
+
+export '../models/admin22_presentation.dart';
 import '../services/p22_staging_client.dart';
 import '../services/project22_runtime.dart';
 import '../services/session_controller.dart';
@@ -14,15 +19,6 @@ import 'rating22_summary.dart';
 import 'vitrine_settings_screen.dart';
 import 'rating_policy22_screen.dart';
 
-const admin22Sections = [
-  ('publications', 'Публикации и витрина'),
-  ('catalog', 'Каталог и материалы'),
-  ('statistics', 'Статистика и отзывы'),
-  ('operations', 'Операции и диагностика'),
-  ('server', 'Состояние сервера и лимиты'),
-  ('users', 'Пользователи и доступы'),
-  ('backups', 'Резервное копирование и восстановление'),
-];
 const metricLabels22 = {
   'published': 'Опубликовано',
   'drafts': 'Черновики',
@@ -87,17 +83,28 @@ class _Admin22ScreenState extends State<Admin22Screen> {
   void initState() {
     super.initState();
     r?.addListener(changed);
-    refresh();
+    widget.controller.policy.addListener(changed);
+    widget.controller.addListener(changed);
+    // Startup already requests the shared snapshot. Opening this screen does
+    // not enqueue a duplicate refresh. Manual refresh uses the existing queue.
   }
 
   @override
   void dispose() {
     r?.removeListener(changed);
+    widget.controller.policy.removeListener(changed);
+    widget.controller.removeListener(changed);
     super.dispose();
   }
 
+  bool get allowed => !widget.controller.policy.clientEdition &&
+      (widget.controller.policy.isAuthor || r?.admin == true);
+
+  bool get stale => (r?.stale ?? true) ||
+      !adminOverviewFresh22(r?.overview, DateTime.now());
+
   Future<void> refresh() async {
-    if (busy) return;
+    if (busy || !allowed) return;
     setState(() => busy = true);
     try {
       await Future.wait([
@@ -112,13 +119,12 @@ class _Admin22ScreenState extends State<Admin22Screen> {
     }
   }
 
-  Map? section(String id) => (r?.overview?['sections'] as List?)
-      ?.cast<Map>()
-      .where((s) => s['id'] == id)
-      .firstOrNull;
+  Map? section(String id) => adminSection22(r?.overview, id);
   Future<void> open(String id) async {
+    if (!allowed) return;
     final c = widget.controller;
-    final p22 = id == 'server' ? c.p22Admin : null;
+    final originalGeneration = c.diary?.api?.identityGeneration ?? 0;
+    final p22 = id == 'server' && r?.admin == true ? c.p22Admin : null;
     final p22Epoch = p22?.epoch();
     final page = switch (id) {
       'publications' =>
@@ -131,13 +137,24 @@ class _Admin22ScreenState extends State<Admin22Screen> {
         children: [
           Column(
             children: [
+              if (c.policy.isAuthor && c.capsules != null)
+                TextButton(
+                  onPressed: () => Navigator.push<void>(context, MaterialPageRoute(
+                    builder: (_) => AlchemistCatalogScreen(service: c.catalog),
+                  )),
+                  child: const Text('Карточки публикаций и черновики'),
+                ),
+              const Padding(
+                padding: EdgeInsets.all(8),
+                child: Text('Курсы · программы · модули · треки: статистика и проверка целостности пока не подключены.'),
+              ),
               TextButton(
-                onPressed: () => Navigator.push<void>(
+                onPressed: c.policy.isAuthor && c.capsules != null ? () => Navigator.push<void>(
                   context,
                   MaterialPageRoute(
                     builder: (_) => Course22Drafts(controller: c),
                   ),
-                ),
+                ) : null,
                 child: const Text('Создать курс'),
               ),
               TextButton(
@@ -166,7 +183,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
             runtime: r,
             operation: 'project.operations',
             listKey: 'jobs',
-            allowRun: true,
+            allowRun: false,
           ),
           RemotePanel22(
             runtime: r,
@@ -178,23 +195,19 @@ class _Admin22ScreenState extends State<Admin22Screen> {
       'server' => MetricDashboard22(
         title: 'Состояние сервера и лимиты',
         section: section('server'),
-        stale: r?.stale ?? true,
+        stale: stale,
         p22Overview: p22?.adminOverview(),
       ),
       'users' => AdminPair22(
-        title: 'Пользователи и доступы',
+        title: 'Пользователи и доступ',
         tabs: const ['Пользователи', 'Роли и права'],
         children: [
-          RemotePanel22(
-            runtime: r,
-            operation: 'project.users',
-            listKey: 'users',
-          ),
-          RolesPanel22(runtime: r),
+          const AdminUsersScaffold22(),
+          const AdminRolesScaffold22(),
         ],
       ),
       _ => AdminPair22(
-        title: 'Резервное копирование и восстановление',
+        title: 'Резервные копии',
         tabs: const ['Резервные копии', 'Настройки и восстановление'],
         children: [
           RemotePanel22(
@@ -202,12 +215,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
             operation: 'project.backups',
             listKey: 'backups',
           ),
-          const Padding(
-            padding: EdgeInsets.all(16),
-            child: Text(
-              'Копия и проверка восстановления — разные статусы. Рабочий сервер и данные не восстанавливаются из этой панели без отдельного проверенного плана. Расписание и хранение копий ещё не настроены.',
-            ),
-          ),
+          const AdminRecoveryScaffold22(),
         ],
       ),
     };
@@ -216,9 +224,10 @@ class _Admin22ScreenState extends State<Admin22Screen> {
       context,
       MaterialPageRoute(
         builder: (_) => ListenableBuilder(
-          listenable: Listenable.merge([?c.diary, ?r]),
+          listenable: Listenable.merge([c.policy, c, ?c.diary, ?r]),
           builder: (_, child) =>
-              c.transferOwner == originalOwner &&
+              allowed && c.transferOwner == originalOwner &&
+                  originalGeneration == (c.diary?.api?.identityGeneration ?? 0) &&
                   p22?.epoch() == p22Epoch &&
                   (r == null ||
                       ['publications', 'catalog'].contains(id) ||
@@ -232,7 +241,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.controller.policy.clientEdition) {
+    if (!allowed) {
       return Scaffold(appBar: AppBar(title: const Text('Доступ недоступен')));
     }
     return Scaffold(
@@ -241,7 +250,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
         actions: [
           IconButton(
             tooltip: 'Обновить всё',
-            onPressed: busy ? null : refresh,
+            onPressed: busy || (r == null && widget.controller.metadata == null) ? null : refresh,
             icon: const Icon(Icons.refresh),
           ),
         ],
@@ -255,46 +264,9 @@ class _Admin22ScreenState extends State<Admin22Screen> {
             ),
           ),
           for (final item in admin22Sections)
-            ListTile(
-              key: Key('admin22-${item.$1}'),
-              dense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 0,
-              ),
-              title: Text(
-                item.$2,
-                maxLines: 2,
-                style: TextStyle(
-                  fontSize: 14,
-                  color: adminColor22(
-                    adminState22(section(item.$1), stale: r?.stale ?? true),
-                  ),
-                ),
-              ),
-              subtitle: section(item.$1) == null
-                  ? const Text('Нет подтверждённых серверных данных')
-                  : Wrap(
-                      spacing: 12,
-                      children: [
-                        for (final entry in summaryMetrics22(
-                          section(item.$1)!['metrics'] as Map,
-                        ))
-                          Text(
-                            '${metricLabels22[entry.key] ?? entry.key}: ${entry.value['value'] ?? 'нет данных'}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: entry.value['state'] == 'problem'
-                                  ? adminColor22('problem')
-                                  : entry.value['state'] == 'unknown'
-                                  ? adminColor22('unknown')
-                                  : null,
-                            ),
-                          ),
-                      ],
-                    ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => open(item.$1),
+            AdminOverviewRow22(
+              id: item.$1, title: item.$2, section: section(item.$1),
+              stale: stale, onTap: () => open(item.$1),
             ),
           if (r?.overview != null)
             Padding(
@@ -325,7 +297,7 @@ class AdminPair22 extends StatelessWidget {
     child: Scaffold(
       appBar: AppBar(
         title: Text(title),
-        bottom: TabBar(tabs: [for (final t in tabs) Tab(text: t)]),
+        bottom: TabBar(isScrollable: true, tabs: [for (final t in tabs) Tab(text: t)]),
       ),
       body: TabBarView(children: children),
     ),
@@ -350,6 +322,9 @@ class MetricDashboard22 extends StatelessWidget {
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        const Text('Подтверждённые лимиты P22 ещё не подключены к этой панели.'),
+        const AdminMetricGrid22(id: 'server'),
+        const Text('KV: занятый объём / применимый лимит. Порог внимания 80%, критический порог прибора 95%. Без двух измерений процент не рассчитывается.'),
         if (section == null)
           const Text('Источник не предоставил подтверждённых измерений.'),
         if (stale) const Text('Актуальность данных не подтверждена'),
@@ -376,7 +351,9 @@ class MetricDashboard22 extends StatelessWidget {
               );
             },
           ),
-        for (final e in (section?['metrics'] as Map? ?? {}).entries)
+        if (section?['metrics'] is Map)
+          const Text('Данные прежнего контракта (не сводка P22)'),
+        for (final e in (section?['metrics'] as Map? ?? {}).entries.where((e) => e.value is Map))
           ListTile(
             title: Text(metricLabels22[e.key] ?? e.key),
             subtitle: Text(
@@ -394,13 +371,18 @@ class Statistics22Screen extends StatelessWidget {
   final Project22Runtime? runtime;
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Статистика и отзывы')),
+    appBar: AppBar(title: const Text('Статистика и оценки')),
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
         const Text(
-          'Установки, загрузки и добровольные отзывы учитываются отдельно. Личные записи не запрашиваются.',
+          'Установки программ, загрузки, оценки и переходы к записи учитываются отдельно. Личные записи не запрашиваются.',
         ),
+        AdminMetricGrid22(id: 'statistics', section: adminSection22(runtime?.overview, 'statistics')),
+        const Text('Запись к мастеру', style: TextStyle(fontWeight: FontWeight.bold)),
+        const Text('Открытия окна: Нет данных · Переходы к контакту: Нет данных'),
+        const OutlinedButton(onPressed: null, child: Text('Отметить просмотренные переходы')),
+        const Text('Подключение событий и подтверждение просмотра ожидают серверного контракта.'),
         if (runtime?.ratings == null)
           const Text('Нет подтверждённой сводки оценок'),
         for (final s in runtime?.ratings?['snapshot']?['items'] as List? ?? [])
@@ -454,7 +436,7 @@ class RemotePanel22 extends StatefulWidget {
 class _RemotePanel22State extends State<RemotePanel22> {
   List rows = [];
   String? status;
-  bool busy = false;
+  bool busy = false, received = false;
   @override
   void initState() {
     super.initState();
@@ -469,7 +451,11 @@ class _RemotePanel22State extends State<RemotePanel22> {
     setState(() => busy = true);
     try {
       final v = await widget.runtime!.call(widget.operation, {});
-      if (mounted) setState(() => rows = v[widget.listKey] as List? ?? []);
+      if (mounted) {
+        final data = v[widget.listKey];
+        if (data is! List) throw const FormatException('INVALID_ADMIN_LIST');
+        setState(() { rows = data; received = true; status = null; });
+      }
     } catch (_) {
       if (mounted) {
         setState(
@@ -505,11 +491,18 @@ class _RemotePanel22State extends State<RemotePanel22> {
     children: [
       if (status != null) Text(status!),
       TextButton(
-        onPressed: busy ? null : load,
+        onPressed: busy || widget.runtime?.admin != true ? null : load,
         child: const Text('Запросить актуальные данные'),
       ),
-      if (rows.isEmpty && !busy) const Text('Записей от источника нет'),
-      for (final raw in rows)
+      if (rows.isEmpty && !busy)
+        Text(received ? 'Записей от источника нет' : 'Нет подтверждённых данных'),
+      if (widget.operation == 'project.backups') ...const [
+        OutlinedButton(onPressed: null, child: Text('Создать резервную копию')),
+        OutlinedButton(onPressed: null, child: Text('Проверить целостность')),
+        OutlinedButton(onPressed: null, child: Text('Изолированный тест восстановления')),
+        Text('Штатные команды P22 ожидают подключения проверенного API. Это не GAS6.'),
+      ],
+      for (final raw in rows.whereType<Map>())
         ListTile(
           title: Text(
             '${raw['state'] ?? raw['role'] ?? raw['code'] ?? raw['at'] ?? raw['uid'] ?? raw['id'] ?? 'Запись'}',
@@ -632,7 +625,7 @@ class _CategoryPanel22State extends State<CategoryPanel22> {
         ListTile(
           title: Text(r['name']),
           subtitle: Text(r['parentId'] ?? 'Корневой раздел'),
-          onTap: () => edit(r),
+          onTap: widget.runtime?.admin == true ? () => edit(r) : null,
         ),
       OutlinedButton(
         onPressed: widget.runtime?.admin == true ? () => edit() : null,
@@ -642,81 +635,143 @@ class _CategoryPanel22State extends State<CategoryPanel22> {
   );
 }
 
-class RolesPanel22 extends StatefulWidget {
-  const RolesPanel22({super.key, required this.runtime});
-  final Project22Runtime? runtime;
-  @override
-  State<RolesPanel22> createState() => _RolesPanel22State();
-}
-
-class _RolesPanel22State extends State<RolesPanel22> {
-  final uid = TextEditingController();
-  String role = 'CLIENT',
-      status = 'Роли проверяет сервер. Материалы при отзыве прав сохраняются.';
-  bool lead = false, busy = false;
-  @override
-  void dispose() {
-    uid.dispose();
-    super.dispose();
-  }
-
-  Future<void> save() async {
-    setState(() => busy = true);
-    try {
-      final r = await widget.runtime!.call('project.roleChange', {
-        'requestId': newId(),
-        'uid': uid.text.trim(),
-        'role': role,
-        'canManageSubordinateRoles': lead,
-      });
-      if (mounted) {
-        setState(() => status = 'Назначение подтверждено: ${r['role']}');
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(
-          () => status =
-              'Сервер отклонил назначение. Прежние права и данные сохранены.',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
+/// No full user listing or role mutation until the approved address-search
+/// and verified role hierarchy are connected. This is intentionally inert.
+class AdminUsersScaffold22 extends StatelessWidget {
+  const AdminUsersScaffold22({super.key});
   @override
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.all(16),
-    children: [
-      Text(status),
-      TextField(
-        controller: uid,
-        decoration: const InputDecoration(
-          labelText: 'Подтверждённый ID пользователя',
-        ),
-      ),
-      DropdownButton<String>(
-        value: role,
-        items: [
-          for (final r in ['CLIENT', 'AUTHOR', 'EDITOR', 'ADMIN'])
-            DropdownMenuItem(value: r, child: Text(r)),
-        ],
-        onChanged: busy ? null : (v) => setState(() => role = v!),
-      ),
-      CheckboxListTile(
-        value: lead,
-        onChanged: widget.runtime?.canPublishPolicy == true
-            ? (v) => setState(() => lead = v!)
-            : null,
-        title: const Text('Разрешить назначать и снимать подчинённые роли'),
-      ),
-      FilledButton(
-        onPressed:
-            !busy && widget.runtime?.capability?['canManageRoles'] == true
-            ? save
-            : null,
-        child: const Text('Подтвердить назначение'),
-      ),
+    children: const [
+      AdminMetricGrid22(id: 'users'),
+      Text('Поиск конкретного аккаунта'),
+      TextField(enabled: false, decoration: InputDecoration(labelText: 'Email или ID аккаунта')),
+      OutlinedButton(onPressed: null, child: Text('Найти аккаунт')),
+      Text('Адресный поиск не подключён. Полный реестр не запрашивается.'),
+      OutlinedButton(onPressed: null, child: Text('Отметить просмотренным')),
+      Text('VIP: платёжная система не подключена.'),
     ],
   );
+}
+
+class AdminRolesScaffold22 extends StatelessWidget {
+  const AdminRolesScaffold22({super.key});
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(16),
+    children: const [
+      Text('OWNER · Главные ADMIN · ADMIN · EDITOR · AUTHOR · CLIENT'),
+      Text('Состав и полномочия: Нет подтверждённых данных'),
+      Text('Назначение и отзыв прав выполняются только по серверной матрице IAM после выбора подтверждённого аккаунта.'),
+      OutlinedButton(onPressed: null, child: Text('Назначить роль')),
+      OutlinedButton(onPressed: null, child: Text('Отозвать роль')),
+    ],
+  );
+}
+
+class AdminRecoveryScaffold22 extends StatelessWidget {
+  const AdminRecoveryScaffold22({super.key});
+  @override
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(16),
+    children: const [
+      Text('Штатное резервирование P22', style: TextStyle(fontWeight: FontWeight.bold)),
+      Text('Критические данные — при изменении; БД — ежедневно при изменениях; медиа — при изменениях.'),
+      Text('Утверждённая политика хранения: 7 обычных, 3 проверенных восстановлением, 6 ежемесячных, закреплённые копии. Фактическое применение не подтверждено.'),
+      OutlinedButton(onPressed: null, child: Text('Настроить резервирование')),
+      OutlinedButton(onPressed: null, child: Text('Подготовить ручное восстановление')),
+      Divider(),
+      Text('GAS6 Recovery', key: Key('admin22-gas6'), style: TextStyle(fontWeight: FontWeight.bold)),
+      Text('Не подключено · NOMINAL / после MVP'),
+      Text('Независимая доступность, список копий, состояние восстановления и журнал не подтверждены.'),
+      OutlinedButton(key: Key('gas6-list'), onPressed: null, child: Text('Доступные резервные копии')),
+      OutlinedButton(key: Key('gas6-start'), onPressed: null, child: Text('Запустить аварийное восстановление')),
+      OutlinedButton(key: Key('gas6-status'), onPressed: null, child: Text('Проверить состояние восстановления')),
+      OutlinedButton(key: Key('gas6-ack'), onPressed: null, child: Text('Просмотреть журнал восстановления')),
+      Text('В MVP действующий GAS6 не изменяется. Штатное резервирование и проверенный ручной runbook остаются обязательными.'),
+    ],
+  );
+}
+
+IconData adminIcon22(String id) => switch (id) {
+  'publications' => Icons.view_carousel_outlined,
+  'catalog' => Icons.inventory_2_outlined,
+  'statistics' => Icons.bar_chart,
+  'operations' => Icons.rule,
+  'server' => Icons.dns_outlined,
+  'users' => Icons.manage_accounts_outlined,
+  _ => Icons.backup_outlined,
+};
+
+class AdminMetricGrid22 extends StatelessWidget {
+  const AdminMetricGrid22({super.key, required this.id, this.section});
+  final String id;
+  final Map? section;
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 8, runSpacing: 4,
+    children: [
+      for (final slot in adminSlots22[id] ?? const <AdminSlot22>[])
+        Container(
+          key: Key('admin22-metric-$id-${slot.id}'),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          decoration: BoxDecoration(
+            border: Border.all(color: antiqueGold.withValues(alpha: .5)),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            '${slot.label}: ${adminSlotMetric22(id, slot.id, section)?['value'] ?? (slot.id == 'vip' || slot.id == 'vipNew' ? 'Не подключено' : 'Нет данных')}',
+            style: const TextStyle(fontSize: 12),
+          ),
+        ),
+    ],
+  );
+}
+
+class AdminOverviewRow22 extends StatelessWidget {
+  const AdminOverviewRow22({super.key, required this.id, required this.title,
+    required this.section, required this.stale, required this.onTap});
+  final String id, title;
+  final Map? section;
+  final bool stale;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final state = adminApprovedState22(id, section, stale: stale);
+    final color = adminColor22(state);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Material(
+        color: const Color(0xFF21131F),
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          key: Key('admin22-$id'),
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  Icon(adminIcon22(id), color: color),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(title, style: TextStyle(
+                    color: color, fontWeight: FontWeight.w700,
+                  ))),
+                  const Icon(Icons.chevron_right),
+                ]),
+                const SizedBox(height: 8),
+                AdminMetricGrid22(id: id, section: section),
+                if (state == 'problem')
+                  const Text('Подтверждена нерешённая проблема'),
+                if (stale)
+                  const Text('Актуальность не подтверждена', style: TextStyle(fontSize: 11)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
