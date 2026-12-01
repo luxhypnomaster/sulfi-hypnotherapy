@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/preview_player.dart';
 import '../services/session_controller.dart';
 import 'design.dart';
+import 'course22_editor.dart';
 import 'modules_screen.dart';
 import 'templates_screen.dart';
 
@@ -30,6 +31,20 @@ class TemplatesModulesScreen extends StatelessWidget {
               Tab(text: 'Модули'),
             ],
           ),
+          if (controller.capsules != null)
+            TextButton.icon(
+              onPressed: () => Navigator.push<void>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => Course22Drafts(
+                    controller: controller,
+                    personal: true,
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.playlist_add),
+              label: const Text('Личные курсы'),
+            ),
           const SizedBox(height: 8),
           Expanded(
             child: TabBarView(
