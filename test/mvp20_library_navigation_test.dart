@@ -94,7 +94,7 @@ void main() {
       await t.tap(find.byKey(const Key('product-library-official-courses')));
       await io15(t);
       expect(t.widget<AlchemistStoreScreen>(find.byType(AlchemistStoreScreen)).productKind, 'course');
-      expect(find.text('Официальные курсы'), findsOneWidget);
+      expect(find.text('ОФИЦИАЛЬНЫЕ КУРСЫ'), findsOneWidget);
       expect(find.text('Все материалы'), findsNothing);
       Navigator.of(t.element(find.byType(AlchemistStoreScreen))).pop();
       await io15(t);
@@ -103,7 +103,7 @@ void main() {
       await t.tap(find.byKey(const Key('product-library-official-programs')));
       await io15(t);
       expect(t.widget<AlchemistStoreScreen>(find.byType(AlchemistStoreScreen)).productKind, 'template');
-      expect(find.text('Официальные программы'), findsOneWidget);
+      expect(find.text('ОФИЦИАЛЬНЫЕ ПРОГРАММЫ'), findsOneWidget);
       expect(find.text('Все материалы'), findsNothing);
       expect(t.takeException(), isNull);
     } finally {
