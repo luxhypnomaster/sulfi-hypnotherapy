@@ -7,6 +7,7 @@ import '../models/session_plan.dart' show newId;
 import 'alchemist_errors.dart';
 import 'alchemist_http.dart';
 import 'catalog_snapshot_sync.dart';
+import 'p22_backup_commands.dart';
 import 'diary_api.dart';
 
 typedef P22AdminOverview = ({
@@ -25,6 +26,7 @@ typedef P22DriveQuota = ({
 });
 
 typedef P22BackupRecord = ({
+  String backupId,
   String manifestHash,
   int bytes,
   DateTime createdAt,
@@ -40,7 +42,10 @@ typedef P22BackupOverview = ({
   bool recoveryAlert,
   String lastRecovery,
   List<P22RecoveryEvent> unacknowledged,
+  Map<String, int>? policy,
 });
+
+typedef P22BackupCompletion = ({P22BackupReceipt receipt, P22BackupOverview overview, bool matchesReadback});
 
 enum P22TransferAction {
   admit('admit'),
@@ -317,12 +322,95 @@ class P22StagingClient implements CatalogSnapshotTransport {
     final events = <P22RecoveryEvent>[
       for (final event in history) _recoveryEvent(event as Map),
     ];
+    final records = [for (final item in items) _backupRecord(item)];
+    if (records.map((r) => r.backupId).toSet().length != records.length) {
+      throw const FormatException('P22_BACKUP_RECORD');
+    }
     return (
-      items: [for (final item in items) _backupRecord(item)],
+      items: records,
       recoveryAlert: recoveryAlert,
       lastRecovery: lastRecovery,
       unacknowledged: events.reversed.toList(),
+      policy: result.containsKey('policy') ? parseP22BackupPolicy(result['policy']) : null,
     );
+  }
+
+  bool _backupCommandBusy = false;
+
+  (String, int) _backupBinding() {
+    final account = owner();
+    if (account == null || account == 'public') {
+      throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
+    }
+    return (account, epoch());
+  }
+
+  String _backupPendingKey((String, int) binding) =>
+      'p22-backup-command:${contentDigest([host, binding.$1])}';
+
+  Future<P22BackupIntent?> pendingBackupCommand() async {
+    final binding = _backupBinding();
+    final rows = await db.query('app_settings',
+      where: 'name=?', whereArgs: [_backupPendingKey(binding)]);
+    _check(binding);
+    return rows.isEmpty ? null :
+        P22BackupIntent.decode(rows.single['value'] as String);
+  }
+
+  // This is a durable administrative intent, not another transport or job queue.
+  // Never replace an unresolved command with a new request ID.
+  Future<P22BackupCompletion> runBackupCommand(P22BackupIntent intent) async {
+    if (_backupCommandBusy) throw const FormatException('P22_BACKUP_BUSY');
+    final binding = _backupBinding();
+    final key = _backupPendingKey(binding), encoded = intent.encode();
+    _backupCommandBusy = true;
+    try {
+      await db.transaction((tx) async {
+        _check(binding);
+        final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [key]);
+        if (rows.isEmpty) {
+          await tx.insert('app_settings', {'name': key, 'value': encoded});
+        } else if (rows.single['value'] != encoded) {
+          throw const FormatException('P22_BACKUP_PENDING');
+        }
+        _check(binding);
+      });
+      _check(binding);
+      final raw = await _authorized('admin/backup/${intent.action.path}', intent.body);
+      _check(binding);
+      final receipt = parseP22BackupReceipt(intent, raw);
+      final overview = await backupOverview();
+      _check(binding);
+      final matches = _backupReadbackMatches(intent, receipt, overview);
+      // A valid receipt plus an authoritative readback resolves the exact
+      // request, even if a concurrent administrator changed the later state.
+      await db.transaction((tx) async {
+        _check(binding);
+        final removed = await tx.delete('app_settings',
+          where: 'name=? AND value=?', whereArgs: [key, encoded]);
+        if (removed != 1) throw const FormatException('P22_BACKUP_PENDING');
+        _check(binding);
+      });
+      _check(binding);
+      return (receipt: receipt, overview: overview, matchesReadback: matches);
+    } finally {
+      _backupCommandBusy = false;
+    }
+  }
+
+  bool _backupReadbackMatches(P22BackupIntent intent, P22BackupReceipt receipt,
+      P22BackupOverview overview) {
+    if (receipt.status != 'PASS') return true;
+    if (intent.action == P22BackupAction.settings) {
+      return sameP22BackupPolicy(intent.policy, overview.policy);
+    }
+    final records = overview.items.where((v) => v.backupId == receipt.backupId);
+    if (records.length != 1) return false;
+    final record = records.single;
+    if (receipt.manifestHash != null && record.manifestHash != receipt.manifestHash) return false;
+    if (intent.action == P22BackupAction.pin) return record.pinned == intent.pinned;
+    if (record.integrity != 'PASS') return false;
+    return receipt.stage != 'restore-test' || record.restore == 'PASS';
   }
 
   static final _recoveryId = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$');
@@ -359,6 +447,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
 
   P22BackupRecord _backupRecord(Object? value) {
     if (value is! Map ||
+        !validP22BackupId(value['backupId']) ||
         value['manifestHash'] is! String ||
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(value['manifestHash']) ||
         value['bytes'] is! int ||
@@ -381,6 +470,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
     }
 
     return (
+      backupId: value['backupId'],
       manifestHash: value['manifestHash'],
       bytes: value['bytes'],
       createdAt: DateTime.fromMillisecondsSinceEpoch(
