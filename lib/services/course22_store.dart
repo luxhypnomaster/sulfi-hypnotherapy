@@ -236,7 +236,9 @@ class Course22Store {
         'origin': 'personal',
         'title': draft['title'],
         'description': draft['description'],
-        for (final field in ['annotation', 'categories', 'lifeSpheres', 'goals', 'questions', 'tags', 'localCover'])
+        // Cover is presentation metadata of the current personal draft, not
+        // a frozen execution dependency. Do not accumulate historical images.
+        for (final field in ['annotation', 'categories', 'lifeSpheres', 'goals', 'questions', 'tags'])
           if (draft.containsKey(field)) field: draft[field],
         'programs': refs,
       };
