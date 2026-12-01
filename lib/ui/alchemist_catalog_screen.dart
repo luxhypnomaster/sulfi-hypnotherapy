@@ -7,6 +7,7 @@ import 'dart:async';
 
 import '../services/alchemist_announcement.dart';
 import '../services/alchemist_errors.dart';
+import '../services/cover_lifecycle.dart';
 import '../services/alchemist_work_queue.dart';
 import 'diary_editor.dart';
 import '../models/diary_entry.dart';
@@ -311,24 +312,48 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
   }
 
   Future<void> cover() async {
+    final service = widget.service;
+    final controller = service.controller;
+    if (busy || transferring || !controller.policy.isAuthor) return;
+    final owner = controller.transferOwner;
+    final generation = controller.diary?.api?.identityGeneration ?? 0;
+    final store = controller.diary?.mediaStore;
+    Map<String, Object?>? imported;
     setState(() => busy = true);
     try {
-      final store = widget.service.controller.diary?.mediaStore;
       if (store == null) {
         throw const FormatException('Импорт изображений недоступен');
       }
       final block = await store.import(DiaryBlockType.image);
       if (block == null) return;
-      final m = block.media!;
-      draft['localCover'] = m.toMap();
-      draft['coverStatus'] = 'local';
-      card['coverAssetId'] = null;
-      draft['card'] = card;
-      await widget.service.save(draft);
-      if (mounted) setState(() => error = null);
+      final nextCover = block.media!.toMap();
+      imported = nextCover;
+      if (!mounted || !controller.policy.isAuthor ||
+          owner != controller.transferOwner ||
+          generation != (controller.diary?.api?.identityGeneration ?? 0)) {
+        return;
+      }
+      final nextCard = Map<String, dynamic>.from(card)..['coverAssetId'] = null;
+      final nextDraft = Map<String, dynamic>.from(draft)
+        ..['localCover'] = nextCover
+        ..['coverStatus'] = 'local'
+        ..['card'] = nextCard;
+      await service.save(nextDraft);
+      imported = null;
+      if (mounted) {
+        setState(() {
+          card..clear()..addAll(nextCard);
+          draft..clear()..addAll(nextDraft);
+          draft['card'] = card;
+          error = null;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => error = AlchemistFailure.from(e).message);
     } finally {
+      if (imported != null) {
+        await releaseUnreferencedCover(service.db, store, imported);
+      }
       if (mounted) setState(() => busy = false);
     }
   }
@@ -512,25 +537,11 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
                 onPressed: busy || transferring ? null : cover,
                 icon: const Icon(Icons.image_outlined),
                 label: Text(
-                  card['coverAssetId'] == null
+                  card['coverAssetId'] == null && draft['localCover'] == null
                       ? 'Добавить обложку'
                       : 'Заменить обложку',
                 ),
               ),
-              if (card['coverAssetId'] != null || draft['localCover'] != null)
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () {
-                          setState(() {
-                            card['coverAssetId'] = null;
-                            draft.remove('localCover');
-                            draft.remove('coverStatus');
-                          });
-                          scheduleSave();
-                        },
-                  child: const Text('Убрать обложку'),
-                ),
               if (draft['type'] != 'package' &&
                   draft['embeddedRoot'] != true &&
                   draft['remoteOnly'] != true)

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import '../models/diary_entry.dart';
@@ -10,6 +11,7 @@ import '../models/ratings22.dart';
 import '../services/session_controller.dart';
 import '../services/course22_plan_store.dart';
 import '../services/course22_store.dart';
+import '../services/cover_lifecycle.dart';
 import 'course22_screen.dart';
 
 class Course22Cover extends StatelessWidget {
@@ -352,7 +354,9 @@ class _Course22EditorState extends State<Course22Editor> {
       lifeSpheres = TextEditingController(),
       goals = TextEditingController(),
       questions = TextEditingController(), tags = TextEditingController();
-  Map<String, dynamic>? localCover;
+  Map<String, dynamic>? localCover, persistedCover;
+  bool missingDraft = false;
+  late final int identityGeneration;
   late final id = widget.contentId ?? newId();
   late final String? owner;
   late final int identityGeneration;
@@ -363,6 +367,9 @@ class _Course22EditorState extends State<Course22Editor> {
   String status = 'Черновик хранится отдельно от опубликованного курса.';
   bool busy = true;
   bool get personal => widget.personal || widget.controller.policy.clientEdition;
+  bool get canEdit =>
+      !missingDraft && sameAccount &&
+      (personal || widget.controller.policy.isAuthor);
   String get key =>
       '${personal ? 'course22_personal_draft' : 'course22_draft'}:${digest22(owner)}:$id';
   List<String> entries(TextEditingController field) => field.text
@@ -400,12 +407,19 @@ class _Course22EditorState extends State<Course22Editor> {
   }
 
   void accountChanged() {
-    if (mounted && !sameAccount) setState(() {});
+    if (mounted && !canEdit) setState(() {});
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(accountChanged);
+    if (!busy && !sameLocalCover(localCover, persistedCover)) {
+      unawaited(releaseUnreferencedCover(
+        widget.controller.capsules!.database,
+        widget.controller.diary?.mediaStore,
+        localCover,
+      ));
+    }
     title.dispose();
     description.dispose();
     annotation.dispose();
@@ -419,14 +433,23 @@ class _Course22EditorState extends State<Course22Editor> {
 
   Future<void> load() async {
     try {
+      if (!canEdit) return;
       final rows = await widget.controller.capsules!.database.query(
         'app_settings',
         where: 'name=?',
         whereArgs: [key],
       );
-      if (!mounted || !sameAccount) return;
+      if (!mounted || !canEdit) return;
+      if (rows.isEmpty && widget.contentId != null) {
+        setState(() => missingDraft = true);
+        return;
+      }
       if (rows.isNotEmpty) {
         final d = jsonDecode(rows.single['value'] as String);
+        if (d['contentId'] != id || (personal && d['origin'] != 'personal')) {
+          setState(() => missingDraft = true);
+          return;
+        }
         title.text = d['title'];
         description.text = d['description'];
         refs = List<Map<String, dynamic>>.from(d['programRefs']);
@@ -442,6 +465,7 @@ class _Course22EditorState extends State<Course22Editor> {
           questions.text = (d['questions'] as List? ?? []).join('\n');
           tags.text = (d['tags'] as List? ?? []).join('\n');
           localCover = d['localCover'] is Map ? Map<String, dynamic>.from(d['localCover']) : null;
+          persistedCover = localCover;
         }
       }
       if (personal) {
@@ -487,14 +511,25 @@ class _Course22EditorState extends State<Course22Editor> {
   }
 
   Future<void> chooseCover() async {
-    if (busy || !sameAccount) return;
+    if (busy || !canEdit) return;
+    final db = widget.controller.capsules!.database;
+    final store = widget.controller.diary?.mediaStore;
     setState(() => busy = true);
     try {
-      final store = widget.controller.diary?.mediaStore;
       if (store == null) throw const FormatException('COVER_UNAVAILABLE');
       final block = await store.import(DiaryBlockType.image);
-      if (!mounted || !sameAccount || block == null) return;
-      setState(() => localCover = block.media!.toMap());
+      if (block == null) return;
+      final next = block.media!.toMap();
+      if (!mounted || !canEdit) {
+        await releaseUnreferencedCover(db, store, next);
+        return;
+      }
+      final previous = localCover;
+      setState(() => localCover = next);
+      if (!sameLocalCover(previous, persistedCover) &&
+          !sameLocalCover(previous, next)) {
+        await releaseUnreferencedCover(db, store, previous);
+      }
     } catch (_) {
       if (mounted) setState(() => status = 'Не удалось импортировать обложку.');
     } finally {
@@ -502,8 +537,40 @@ class _Course22EditorState extends State<Course22Editor> {
     }
   }
 
+  Future<void> removePersonalCover() async {
+    if (busy || !personal || !canEdit) return;
+    final previous = localCover;
+    setState(() {
+      localCover = null;
+      busy = true;
+    });
+    try {
+      if (!sameLocalCover(previous, persistedCover)) {
+        await releaseUnreferencedCover(
+          widget.controller.capsules!.database,
+          widget.controller.diary?.mediaStore,
+          previous,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> saveDraft() async {
+    if (busy || personal || !canEdit) return;
+    setState(() => busy = true);
+    try {
+      await save();
+    } catch (_) {
+      if (mounted) setState(() => status = 'Не удалось сохранить черновик.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> savePersonal() async {
-    if (busy || !sameAccount) return;
+    if (busy || !personal || !canEdit) return;
     if (title.text.trim().isEmpty || refs.isEmpty || refs.length > 200) {
       setState(() => status = 'Укажите название и добавьте от 1 до 200 программ.');
       return;
@@ -519,9 +586,10 @@ class _Course22EditorState extends State<Course22Editor> {
   }
 
   Future<void> save() async {
-    if (!sameAccount) {
-      throw const FormatException('ACCOUNT_CHANGED');
-    }
+    if (!canEdit) throw const FormatException('COURSE_EDIT_FORBIDDEN');
+    final db = widget.controller.capsules!.database;
+    final store = widget.controller.diary?.mediaStore;
+    final next = localCover;
     final payload = jsonEncode({
       ...value(),
       'expectedRevision': expectedRevision,
@@ -529,19 +597,37 @@ class _Course22EditorState extends State<Course22Editor> {
       'pendingDigest': pendingDigest,
       'confirmedDigest': confirmedDigest,
     });
-    await widget.controller.capsules!.database.transaction((tx) async {
-      if (!sameAccount) throw const FormatException('ACCOUNT_CHANGED');
-      await tx.insert('app_settings', {'name': key, 'value': payload},
-          conflictAlgorithm: ConflictAlgorithm.replace);
-      if (!sameAccount) throw const FormatException('ACCOUNT_CHANGED');
+    final previous = await db.transaction((tx) async {
+      final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [key]);
+      if (!canEdit) throw const FormatException('COURSE_EDIT_FORBIDDEN');
+      final old = rows.isEmpty ? null : jsonDecode(rows.single['value'] as String) as Map;
+      if ((old == null && widget.contentId != null) ||
+          (old != null &&
+              (old['contentId'] != id || (personal && old['origin'] != 'personal')))) {
+        throw const FormatException('COURSE_EDIT_FORBIDDEN');
+      }
+      final oldCover = old?['localCover'];
+      if (!personal && oldCover != null && next == null) {
+        throw const FormatException('MASTER_COVER_REPLACEMENT_REQUIRED');
+      }
+      await tx.insert('app_settings', {
+        'name': key,
+        'value': payload,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (!canEdit) throw const FormatException('COURSE_EDIT_FORBIDDEN');
+      return oldCover;
     });
+    persistedCover = next;
+    if (!sameLocalCover(previous, next)) {
+      await releaseUnreferencedCover(db, store, previous);
+    }
     if (mounted) {
       setState(() => status = personal ? 'Личный курс сохранён' : 'Черновик сохранён');
     }
   }
 
   Future<void> publish() async {
-    if (busy || personal || !sameAccount || !widget.controller.policy.isAuthor) return;
+    if (busy || personal || !canEdit) return;
     setState(() => busy = true);
     try {
       if (title.text.trim().isEmpty || refs.isEmpty) {
@@ -624,6 +710,9 @@ class _Course22EditorState extends State<Course22Editor> {
     if (!sameAccount) {
       return const Scaffold(body: Center(child: Text('Аккаунт изменён')));
     }
+    if (!canEdit) {
+      return const Scaffold(body: Center(child: Text('Редактирование курса недоступно')));
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('Редактор курса')),
       body: ListView(
@@ -640,8 +729,12 @@ class _Course22EditorState extends State<Course22Editor> {
           ),
           ...[
             if (localCover != null) Course22Cover(controller: widget.controller, cover: localCover, height: 128),
-            OutlinedButton(onPressed: busy ? null : chooseCover, child: const Text('Выбрать обложку')),
-            if (localCover != null) TextButton(onPressed: busy ? null : () => setState(() => localCover = null), child: const Text('Убрать обложку')),
+            OutlinedButton(
+              onPressed: busy ? null : chooseCover,
+              child: Text(localCover == null ? 'Добавить обложку' : 'Заменить обложку'),
+            ),
+            if (personal && localCover != null)
+              TextButton(onPressed: busy ? null : removePersonalCover, child: const Text('Убрать обложку')),
             TextField(
               controller: annotation,
               decoration: const InputDecoration(labelText: 'Аннотация'),
@@ -714,7 +807,7 @@ class _Course22EditorState extends State<Course22Editor> {
           ),
           Text(status, key: const Key('course22-status')),
           OutlinedButton(
-            onPressed: busy ? null : (personal ? savePersonal : save),
+            onPressed: busy ? null : (personal ? savePersonal : saveDraft),
             child: Text(personal ? 'Сохранить личный курс' : 'Сохранить черновик'),
           ),
           if (!personal)

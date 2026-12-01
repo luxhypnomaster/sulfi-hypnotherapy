@@ -4,6 +4,7 @@ on:
     branches: [feat/task27-p22-integration, feat/mvp20-course-revision, feat/mvp20-personal-plan, feat/mvp20-personal-execution, feat/mvp20-course-readiness, feat/mvp20-master-p22-publication, feat/mvp20-course-metadata, feat/mvp20-library-navigation, feat/mvp20-catalog-batch, feat/mvp20-local-first-guards, feat/mvp20-program-ratings]
     paths:
       - 'lib/services/course22_store.dart'
+      - 'lib/services/cover_lifecycle.dart'
       - 'lib/ui/diary_content_picker.dart'
       - 'lib/ui/diary_content_link.dart'
       - 'lib/ui/diary_editor.dart'
@@ -88,7 +89,7 @@ jobs:
       - if: github.base_ref == 'feat/mvp20-library-navigation'
         run: flutter test test/task16_catalog_ui_test.dart
       - if: github.base_ref != 'feat/mvp20-library-navigation' && github.base_ref != 'feat/mvp20-catalog-batch' && github.base_ref != 'feat/mvp20-local-first-guards' && github.base_ref != 'feat/mvp20-program-ratings'
-        run: flutter analyze --fatal-infos lib/ui/product_library_screen.dart lib/ui/home_screen.dart lib/ui/home_composition.dart lib/ui/alchemist_store_screen.dart test/mvp20_library_navigation_test.dart lib/services/alchemist_catalog.dart lib/ui/alchemist_catalog_screen.dart test/mvp20_master_p22_publication_test.dart lib/services/course22_queue_view.dart test/mvp20_course_readiness_test.dart lib/services/session_engine.dart lib/services/session_audio_handler.dart test/mvp20_personal_execution_test.dart lib/services/course22_plan_store.dart test/mvp20_course_plan_test.dart lib/services/course22_store.dart lib/ui/course22_screen.dart lib/ui/course22_editor.dart lib/ui/templates_modules_screen.dart test/mvp20_course_revision_test.dart test/mvp20_personal_course_test.dart
+        run: flutter analyze --fatal-infos lib/services/cover_lifecycle.dart lib/ui/product_library_screen.dart lib/ui/home_screen.dart lib/ui/home_composition.dart lib/ui/alchemist_store_screen.dart test/mvp20_library_navigation_test.dart lib/services/alchemist_catalog.dart lib/ui/alchemist_catalog_screen.dart test/mvp20_master_p22_publication_test.dart lib/services/course22_queue_view.dart test/mvp20_course_readiness_test.dart lib/services/session_engine.dart lib/services/session_audio_handler.dart test/mvp20_personal_execution_test.dart lib/services/course22_plan_store.dart test/mvp20_course_plan_test.dart lib/services/course22_store.dart lib/ui/course22_screen.dart lib/ui/course22_editor.dart lib/ui/templates_modules_screen.dart test/mvp20_course_revision_test.dart test/mvp20_personal_course_test.dart
       - if: github.base_ref != 'feat/mvp20-library-navigation' && github.base_ref != 'feat/mvp20-catalog-batch' && github.base_ref != 'feat/mvp20-local-first-guards' && github.base_ref != 'feat/mvp20-program-ratings'
         run: flutter test test/mvp20_library_navigation_test.dart
       - if: github.base_ref != 'feat/mvp20-library-navigation' && github.base_ref != 'feat/mvp20-catalog-batch' && github.base_ref != 'feat/mvp20-local-first-guards' && github.base_ref != 'feat/mvp20-program-ratings'

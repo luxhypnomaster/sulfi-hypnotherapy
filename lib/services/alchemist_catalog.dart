@@ -12,6 +12,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import 'alchemist_media_transfer.dart';
+import 'cover_lifecycle.dart';
 
 import 'dart:convert';
 
@@ -46,7 +47,22 @@ class AlchemistCatalog {
   }
 
   final _preparing = <String, Future<Map<String, dynamic>>>{};
-  Future<void> _store(Map<String, dynamic> card, {bool enqueue = false}) async {
+  Future<void> _store(
+    Map<String, dynamic> card, {
+    bool enqueue = false,
+    bool coverEdit = false,
+  }) async {
+    Object? previousCover;
+    final owner = api?.ownerBinding;
+    final generation = controller.diary?.api?.identityGeneration ?? 0;
+    void checkEdit() {
+      if (coverEdit &&
+          (!controller.policy.isAuthor ||
+              owner != api?.ownerBinding ||
+              generation != (controller.diary?.api?.identityGeneration ?? 0))) {
+        throw const FormatException('ACCOUNT_CHANGED');
+      }
+    }
     await db.transaction((tx) async {
       final name = 'alchemist_card:${card['catalogItemId']}';
       final rows = await tx.query(
@@ -56,6 +72,21 @@ class AlchemistCatalog {
       );
       if (rows.isNotEmpty) {
         final previous = jsonDecode(rows.single['value'] as String);
+        if (coverEdit) {
+          checkEdit();
+          previousCover = previous['localCover'];
+          final hadCover = previousCover != null ||
+              previous['card']?['coverAssetId'] != null;
+          final hasCover = card['localCover'] != null ||
+              card['card']?['coverAssetId'] != null;
+          if (hadCover && !hasCover) {
+            throw const FormatException('MASTER_COVER_REPLACEMENT_REQUIRED');
+          }
+          if (previous['pending'] != null &&
+              !sameLocalCover(previousCover, card['localCover'])) {
+            throw const FormatException('REVISION_IN_FLIGHT');
+          }
+        }
         final work = previous['_work'];
         final runner = Zone.current[#alchemistTask];
         final executing =
@@ -99,11 +130,16 @@ class AlchemistCatalog {
           card['_work'] = initialQueuedWork(card, api!.ownerBinding!);
         }
       }
+      checkEdit();
       await tx.insert('app_settings', {
         'name': name,
         'value': jsonEncode(card),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      checkEdit();
     });
+    if (coverEdit && !sameLocalCover(previousCover, card['localCover'])) {
+      await releaseUnreferencedCover(db, controller.diary?.mediaStore, previousCover);
+    }
   }
 
   Future<void> save(Map<String, dynamic> card, {bool enqueue = false}) async {
@@ -127,7 +163,7 @@ class AlchemistCatalog {
         DiaryFailure.authorization,
       );
     }
-    await _store(card, enqueue: enqueue);
+    await _store(card, enqueue: enqueue, coverEdit: true);
     final author = (card['card']?['authorDisplayName'] as String? ?? '').trim();
     if (author.isNotEmpty) {
       await db.insert('app_settings', {
@@ -728,7 +764,7 @@ class AlchemistCatalog {
         final file = controller.diary?.mediaStore?.file(m);
         if (file == null || !await file.exists()) {
           throw const FormatException(
-            'Выбранная обложка недоступна. Выберите другую или явно уберите её.',
+            'Выбранная обложка недоступна. Выберите другую.',
           );
         }
         draft['coverStatus'] = 'transferring';
