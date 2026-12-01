@@ -6,6 +6,7 @@ import 'dart:async';
 
 import '../services/alchemist_announcement.dart';
 import '../services/alchemist_errors.dart';
+import '../services/alchemist_work_queue.dart';
 import 'diary_editor.dart';
 import '../models/diary_entry.dart';
 
@@ -82,9 +83,54 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
   String progress = '';
   bool paused = false;
   Timer? autosave;
+  bool get p22Supported => const [
+    'package', 'template', 'module', 'track',
+  ].contains(draft['type']);
+  bool get useP22 => p22Supported && widget.service.controller.p22Media != null;
+
+  Map<String, dynamic>? get p22Work {
+    final frozen = draft['p22Publication'];
+    if (frozen is! Map || frozen['item'] is! Map) return null;
+    final item = Map<String, dynamic>.from(frozen['item']);
+    final command = P22PackageTransfer.capsuleUpload(item);
+    final owner = widget.service.controller.transferOwner;
+    return widget.service.controller.cloudQueue.rows.where((row) =>
+        owner != null &&
+        row['ownerBinding'] == owner &&
+        row['download']?['kind'] == 'p22Package' &&
+        row['download']?['command']?['operationId'] == command['operationId'] &&
+        canonicalContent(row['download']?['publishCapsule']) ==
+            canonicalContent(item)).firstOrNull;
+  }
+
+  String? get p22Status {
+    final row = p22Work;
+    if (row == null) return draft['p22Publication'] != null
+        ? 'P22: публикация подготовлена; подтверждения нет.'
+        : null;
+    final work = row['_work'];
+    if (work is! Map) return null;
+    final receipt = work['receipt'], head = work['p22PublishedHead'];
+    final command = row['download']['command'];
+    if (work['phase'] == 'complete' &&
+        receipt is Map &&
+        receipt['verified'] == true &&
+        receipt['direction'] == 'upload' &&
+        receipt['operationId'] == command['operationId'] &&
+        receipt['manifestHash'] == command['manifestHash'] &&
+        head is Map &&
+        head['catalogRevision'] is int &&
+        head['snapshotHash'] is String) {
+      return 'P22: публикация подтверждена сервером.';
+    }
+    return work['phase'] == 'complete'
+        ? 'P22: подтверждение публикации отсутствует.'
+        : 'P22: ${alchemistWorkLabel(work)}';
+  }
+
   bool get transferring => widget.service.controller.cloudQueue.rows.any(
     (r) =>
-        r['catalogItemId'] == draft['catalogItemId'] &&
+        (r['catalogItemId'] == draft['catalogItemId'] || identical(r, p22Work)) &&
         !const [
           'complete',
           'failed',
@@ -200,25 +246,12 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
         final controller = widget.service.controller;
         final String focusName;
         if (publishP22) {
-          if (draft['type'] != 'package' || card['visibility'] != 'public') {
-            throw const FormatException('Для P22 нужна общедоступная капсула');
-          }
-          final hash = draft['packageHash'] as String;
-          final item = <String, dynamic>{
-            'contentId': draft['logicalId'],
-            'revisionId': hash,
-            'sha256': hash,
-            'mime': 'application/zip',
-            'byteLength': draft['packageBytes'],
-            'title': (card['title'] as String).trim(),
-            'dependencies': <dynamic>[],
-            'capsuleRoots': draft['packageRoots'],
-          };
-          await widget.service.save(draft);
+          final prepared = await widget.service.prepareP22Publication(draft);
+          final item = prepared.item;
           focusName = await controller.queueP22Package(
             P22PackageTransfer.capsuleUpload(item),
             title: item['title'] as String,
-            localFiles: {hash: draft['zipPath'] as String},
+            localFiles: {item['sha256'] as String: prepared.path},
             publishCapsule: item,
           );
         } else {
@@ -413,6 +446,13 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
                   child: const Text('Приостановить'),
                 ),
               if (progress.isNotEmpty) Text(progress),
+              if (p22Status case final String state) Text(state),
+              if (useP22)
+                const Text(
+                  'P22: передаётся выбранный материал и его точные зависимости. '
+                  'В текущем серверном формате публикуются название и состав; '
+                  'остальные поля карточки сохранены локально.',
+                ),
               Text(
                 'Тип: ${draft['type']} · версия ${draft['etag'] ?? 'локальная'}',
               ),
@@ -621,20 +661,16 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
                       ),
                     ),
                   ],
-                  if (draft['type'] == 'package' &&
-                      widget.service.controller.p22Media != null)
-                    OutlinedButton(
-                      onPressed:
-                          busy || transferring || card['visibility'] != 'public'
-                          ? null
-                          : () => save(publishP22: true),
-                      child: const Text('В каталог P22'),
-                    ),
                   FilledButton(
-                    onPressed: busy || transferring
+                    onPressed: busy || transferring ||
+                            (useP22 && card['visibility'] != 'public')
                         ? null
-                        : () => save(publish: true),
-                    child: const Text('Добавить в каталог'),
+                        : () => useP22
+                            ? save(publishP22: true)
+                            : save(publish: true),
+                    child: Text(useP22
+                        ? 'Добавить в каталог P22'
+                        : 'Добавить в каталог'),
                   ),
                 ],
               ),
