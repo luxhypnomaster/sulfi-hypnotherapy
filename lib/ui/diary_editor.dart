@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/diary_entry.dart';
+import '../models/content_link.dart';
 import '../models/diary_publication.dart';
 import 'diary_content_picker.dart';
 import '../models/session_plan.dart';
@@ -591,28 +592,52 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
     );
   }
 
+  String linkLabel(ContentLink link) {
+    final raw = entry.extra['localContentLinkLabels'];
+    final label = raw is Map ? raw['${link.key.token}:${link.key.digest}'] : null;
+    return label is String && label.trim().isNotEmpty
+        ? label : link.key.content.id;
+  }
+
   Future<void> addContent() async {
-    final link = await pickDiaryContent(context);
-    if (link == null || !mounted) return;
-    setState(
-      () => entry = entry.copyWith(
-        extra: {
+    if (busy) return;
+    final api = widget.diary.api;
+    final owner = api?.readerScope;
+    final generation = api?.identityGeneration;
+    setState(() { busy = true; error = null; });
+    try {
+      String? label;
+      final link = await pickDiaryContent(context, onLabel: (_, value) => label = value);
+      if (link == null || !mounted) return;
+      if (owner != api?.readerScope || generation != api?.identityGeneration) {
+        throw const FormatException('ACCOUNT_CHANGED');
+      }
+      final previous = entry.extra['localContentLinkLabels'];
+      setState(() {
+        entry = entry.copyWith(extra: {
           ...entry.extra,
           'contentLinks': [
-            if (entry.extra['contentLinks'] is List)
-              ...entry.extra['contentLinks'],
-            if (!entry.contentLinks.any(
-              (v) =>
-                  v.key.token == link.key.token &&
-                  v.key.digest == link.key.digest,
-            ))
+            if (entry.extra['contentLinks'] is List) ...entry.extra['contentLinks'],
+            if (!entry.contentLinks.any((v) =>
+                v.key.token == link.key.token && v.key.digest == link.key.digest))
               link.toMap(),
           ],
-        },
-      ),
-    );
-    changed();
-    await save();
+          'localContentLinkLabels': {
+            if (previous is Map) ...Map<String, dynamic>.from(previous),
+            if (label != null) '${link.key.token}:${link.key.digest}': label,
+          },
+        });
+        saved = 'Есть несохранённые изменения';
+      });
+      if (await save() && mounted) {
+        setState(() => saved = 'Ссылка прикреплена и сохранена на телефоне');
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = e is DiaryApiException ? e.message :
+        'Не удалось прикрепить материал. Проверьте доступность точной редакции и повторите выбор.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   Widget addBlockActions() => Wrap(
@@ -849,9 +874,10 @@ class _DiaryEditorState extends State<DiaryEditor> with WidgetsBindingObserver {
                         publicationControls(),
                         for (final link in entry.contentLinks)
                           ListTile(
+                            key: ValueKey('diary-attached-${link.key.token}'),
                             dense: true,
                             title: Text(
-                              '${link.key.content.type.name} · ${link.key.content.id}',
+                              linkLabel(link),
                             ),
                             subtitle: Text(
                               'Точная ревизия ${link.key.digest.substring(0, 12)}',
