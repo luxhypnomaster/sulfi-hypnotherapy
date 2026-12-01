@@ -5,6 +5,7 @@ import {once} from 'node:events';
 import test from 'node:test';
 import {handler,start} from '../compute.mjs';
 import {driveOAuthBootstrap,driveSetupPath as path,driveBootstrapWindowMs} from '../core/drive_oauth_bootstrap.mjs';
+import {driveRotationPinPath,driveRotationPin,driveRotationPinWindow} from '../core/drive_rotation_pin.mjs';
 import {driveOAuthVault} from '../adapters/drive_oauth_vault.mjs';
 import {googleDriveOwner} from '../adapters/drive_oauth_owner.mjs';
 import {driveFileScope} from '../adapters/drive_oauth.mjs';
@@ -12,9 +13,24 @@ import {fixture} from './support.mjs';
 
 const origin='https://staging.example.test';
 
-async function browser(t,windowMs=15*60_000) {
+async function browser(t,windowMs=15*60_000,{rotate=false,failRefresh=false}={}) {
  let now=Date.now(), expectedChallenge, exchanges=0, selected=0, record;
- const vault={load:async()=>record,save:async value=>{record=value;}};
+ const old={ownerPermissionId:'owner',refreshToken:'old-fixture-grant'};
+ if (rotate) record=old;
+ const expected='a'.repeat(64);
+ const vault={
+  load:async()=>record,
+  save:async value=>{assert.equal(rotate,false);record=value;},
+  async checkRotation(owner,fingerprint) {
+   assert.equal(owner,old.ownerPermissionId);
+   assert.equal(fingerprint,expected);
+   assert.equal(record,old);
+  },
+  async replace(value,fingerprint) {
+   await vault.checkRotation(value.ownerPermissionId,fingerprint);
+   record=value;
+  },
+ };
  const google={
   authorize(state,challenge) {
    expectedChallenge=challenge;
@@ -35,7 +51,11 @@ async function browser(t,windowMs=15*60_000) {
   },
  };
  const setup=driveOAuthBootstrap({origin,until:now+windowMs,clock:()=>now,
-  appId:'123',pickerKey:'fixture-browser-key-123456',folderId:'fixture-folder',google,vault});
+  appId:'123',pickerKey:'fixture-browser-key-123456',folderId:'fixture-folder',google,vault,
+  ...(rotate?{rotationExpected:expected,verifyRotatedGrant:async()=>{
+   assert.equal((await vault.load()).refreshToken,'fixture-ref-never-in-html');
+   if (failRefresh) throw Object.assign(Error('provider detail'),{code:'DRIVE_AUTH_REQUIRED'});
+  }}:{})});
  const server=createServer(handler({driveSetup:setup}));
  server.listen(0,'127.0.0.1');
  await once(server,'listening');
@@ -95,6 +115,48 @@ test('bounded browser OAuth uses PKCE, exact owner and selected folder without r
  assert.equal((await b.send('')).status,410);
 });
 
+test('rotation reads back the replaced Vault grant and consumes the window even if refresh fails',async t=>{
+ for (const failRefresh of [false,true]) {
+  const b=await browser(t,15*60_000,{rotate:true,failRefresh});
+  const initial=await b.send('/start',{method:'POST',headers:{origin}});
+  const state=new URL(initial.headers.get('location')).searchParams.get('state');
+  const selected=await b.send('/callback?state='+state+'&code=fixture-code',{headers:{cookie:cookieFrom(initial)}});
+  assert.equal(selected.status,200);
+  const finished=await b.send('/finish',{method:'POST',headers:{origin,cookie:cookieFrom(selected)},
+   body:new URLSearchParams({folderId:'fixture-folder'})});
+  assert.equal(finished.status,failRefresh?503:200);
+  const marker=failRefresh?'DRIVE_ROTATION_SAVED_REFRESH_FAILED':'DRIVE_ROTATION_VERIFIED';
+  if(failRefresh) assert.match(await finished.text(),new RegExp(marker));
+  const closed=await b.send('');
+  assert.equal(closed.status,410);
+  assert.match(await closed.text(),new RegExp(marker));
+  assert.equal((await b.send('/start',{method:'POST',headers:{origin}})).status,410);
+ }
+});
+
+test('rotation fingerprint reads one exact vault revision and requires authorized staging window',async t=>{
+ let now=Date.now(), calls=0;
+ const cap=randomBytes(32).toString('base64url');
+ const env={P22_ENVIRONMENT:'staging',P22_DRIVE_ROTATION_PIN_UNTIL_MS:String(now+60_000),
+  P22_DRIVE_ROTATION_PIN_CAP_SHA256:createHash('sha256').update(cap).digest('hex')};
+ const window=driveRotationPinWindow(env,now), fingerprint='a'.repeat(64);
+ assert.equal(driveRotationPinWindow({...env,P22_ENVIRONMENT:'production'},now),null);
+ const server=createServer(handler({rotationPin:driveRotationPin(window,async()=>{calls++;return fingerprint;},()=>now)}));
+ server.listen(0,'127.0.0.1');
+ await once(server,'listening');
+ t.after(()=>{server.closeAllConnections();server.close();});
+ const send=options=>fetch('http://127.0.0.1:'+server.address().port+driveRotationPinPath,options);
+ const headers={authorization:'Bearer '+cap};
+ assert.equal((await send()).status,401);
+ assert.equal((await send({headers,method:'POST'})).status,405);
+ assert.equal(calls,0);
+ assert.deepEqual(await (await send({headers})).json(),{fingerprint});
+ assert.equal((await send({headers})).status,409);
+ now=window.until;
+ assert.equal((await send({headers})).status,410);
+ assert.equal(calls,1);
+});
+
 test('bootstrap accepts a three-hour absolute window and expires without renewal',async t=>{
  assert.equal(driveBootstrapWindowMs,3*60*60_000);
  const b=await browser(t,driveBootstrapWindowMs);
@@ -141,9 +203,11 @@ test('reauthorization replaces one expected ciphertext for the same owner',async
  await vault.save(original);
  const {rows}=await sample.pool.query('SELECT encrypted_refresh_token FROM p22_stage26.drive_oauth_vault');
  const expected=createHash('sha256').update(rows[0].encrypted_refresh_token).digest('hex');
+ assert.equal(await vault.rotationFingerprint(),expected);
  await assert.rejects(vault.replace({...next,ownerPermissionId:'different-owner'},expected),{code:'DRIVE_VAULT_ROTATION_STALE'});
  await assert.rejects(vault.replace(next,'unset'),{code:'DRIVE_VAULT_ROTATION_CONFIG'});
  assert.deepEqual(await vault.load(),original);
+ await assert.rejects(vault.replace(original,expected),{code:'DRIVE_ROTATION_REUSED_GRANT'});
  await vault.checkRotation(next.ownerPermissionId,expected);
  await vault.replace(next,expected);
  assert.deepEqual(await vault.load(),next);

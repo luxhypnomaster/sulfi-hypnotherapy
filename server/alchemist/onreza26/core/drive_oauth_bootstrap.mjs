@@ -26,13 +26,14 @@ async function form(req) {
 }
 
 export function driveOAuthBootstrap({
- origin, until, appId, pickerKey, folderId, google, vault, rotationExpected=null, clock=Date.now,
+ origin, until, appId, pickerKey, folderId, google, vault, rotationExpected=null, verifyRotatedGrant, clock=Date.now,
 }) {
  const target = new URL(origin);
  if (target.origin!==origin || target.protocol!=='https:' ||
      !/^[0-9]+$/.test(appId ?? '') || !/^[A-Za-z0-9_-]{20,100}$/.test(pickerKey ?? '') ||
      !/^[A-Za-z0-9_-]{1,180}$/.test(folderId ?? '') ||
-     (rotationExpected!==null && !/^[a-f0-9]{64}$/.test(rotationExpected)) ||
+     (rotationExpected!==null && (!/^[a-f0-9]{64}$/.test(rotationExpected) ||
+       typeof verifyRotatedGrant!=='function')) ||
      !Number.isSafeInteger(until) || until <= clock() || until > clock()+driveBootstrapWindowMs) {
   fail('DRIVE_SETUP_CONFIG_REQUIRED');
  }
@@ -55,7 +56,7 @@ export function driveOAuthBootstrap({
    return JSON.parse(Buffer.concat([cipher.update(blob.subarray(28)),cipher.final()]).toString('utf8'));
   } catch { return null; }
  }
- let attempt, checking = false;
+ let attempt, rotationResult, checking = false;
  const clear = active => {
   if (attempt === active) attempt = undefined;
  };
@@ -80,9 +81,9 @@ export function driveOAuthBootstrap({
   const browserId = () => req.headers.cookie?.split(';').map(v=>v.trim())
    .find(v=>v.startsWith(cookieName+'='))?.slice(cookieName.length+1);
   try {
-   if (clock()>=until) {
+   if (rotationResult || clock()>=until) {
     attempt = undefined;
-    return status(410,'Окно настройки закрыто') ?? true;
+    return status(410,'Окно настройки закрыто',rotationResult ? '<p>'+rotationResult+'</p>' : '') ?? true;
    }
    if (attempt && clock()>=attempt.expires) attempt = undefined;
    if (req.method==='GET' && path.pathname===driveSetupPath && !path.search) {
@@ -165,6 +166,18 @@ export function driveOAuthBootstrap({
      throw error;
     }
     attempt=undefined;
+    if (rotationExpected) {
+     // Suppress further authorization even if readback fails after the SQL commit.
+     rotationResult='DRIVE_ROTATION_VERIFYING';
+     try {
+      await verifyRotatedGrant();
+      rotationResult='DRIVE_ROTATION_VERIFIED';
+     } catch (error) {
+      rotationResult=error?.code==='DRIVE_AUTH_REQUIRED' ? 'DRIVE_ROTATION_SAVED_REFRESH_FAILED' :
+       'DRIVE_ROTATION_SAVED_READBACK_FAILED';
+      fail(rotationResult,503);
+     }
+    }
     return status(200,'P22 Drive подключён','<p>Папка, владелец и разрешение проверены. Окно можно закрыть.</p>',cookie('',0)) ?? true;
    }
    return status(405,'Действие недоступно') ?? true;
