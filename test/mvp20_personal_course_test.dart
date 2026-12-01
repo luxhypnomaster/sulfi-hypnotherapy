@@ -9,6 +9,7 @@ import 'package:sulfi_hypnotherapy/ui/course22_editor.dart';
 import 'package:sulfi_hypnotherapy/data/diary_repository.dart';
 import 'package:sulfi_hypnotherapy/services/diary_controller.dart';
 import 'package:sulfi_hypnotherapy/services/diary_media_store.dart';
+import 'package:sulfi_hypnotherapy/services/cover_lifecycle.dart';
 import 'package:sulfi_hypnotherapy/services/session_controller.dart';
 import 'package:sulfi_hypnotherapy/ui/templates_modules_screen.dart';
 
@@ -18,13 +19,13 @@ import 'support/task15_harness.dart';
 // Widget tests exercise the real editor, SQLite and retained file reference.
 // Native image decoding is tested separately in a non-widget async test.
 class _PreparedCoverStore extends DiaryMediaStore {
-  _PreparedCoverStore(super.directory, this.block)
+  _PreparedCoverStore(super.directory, this.blocks)
     : super(pick: (_) async => null, probe: (_) async => null);
-  final DiaryBlock block;
+  final List<DiaryBlock> blocks;
   @override
   Future<DiaryBlock?> import(DiaryBlockType type, {String? blockId}) async {
     if (type != DiaryBlockType.image) throw StateError('Expected image');
-    return block;
+    return blocks.isEmpty ? null : blocks.removeAt(0);
   }
 }
 
@@ -173,99 +174,188 @@ void main() {
       await t.runAsync(f.close);
     }
   });
-  testWidgets('MVP20 editor saves, reopens and detaches a prepared cover without deleting its bytes', (t) async {
+  for (final client in [true, false]) {
+    testWidgets('MVP21 ${client ? 'CLIENT' : 'MASTER'} cover replacement and persisted lifecycle', (t) async {
+      final source = File('test/fixtures/task16b_cover.png');
+      // Construct the controller and its async tail in the same real async
+      // zone that runs reload/saveAsTemplate. Do not await a FakeAsync future
+      // from runAsync while its owning zone is suspended.
+      final fixture = (await t.runAsync(() async {
+        final f = await Fixture15.open(client: client);
+        final dir = Directory('${f.root.path}/diary');
+        await dir.create(recursive: true);
+        final bytes = await source.readAsBytes();
+        final blocks = <DiaryBlock>[];
+        for (final id in ['a' * 32, 'b' * 32]) {
+          final file = await source.copy('${dir.path}/$id.png');
+          blocks.add(DiaryBlock(
+            id: 'block-$id',
+            type: DiaryBlockType.image,
+            media: DiaryMedia(assetId: id, mime: 'image/png',
+              bytes: bytes.length, localPath: file.path,
+              hash: sha256.convert(bytes).toString()),
+          ));
+        }
+        final media = _PreparedCoverStore(dir, List.of(blocks));
+        final diary = DiaryController(
+          DiaryRepository(f.db), policy: f.c.policy, mediaStore: media,
+        );
+        final c = SessionController(
+          repository: f.c.repository, library: f.c.library,
+          modules: f.c.modules, capsules: f.c.capsules, diary: diary,
+        );
+        await c.reload();
+        if (client) {
+          await c.saveAsTemplate('Программа с обложкой', '');
+          await c.reload();
+        }
+        return (f: f, c: c, diary: diary, blocks: blocks);
+      }))!;
+      final f = fixture.f, c = fixture.c;
+      final saveLabel = client ? 'Сохранить личный курс' : 'Сохранить черновик';
+      final savedLabel = client ? 'Личный курс сохранён' : 'Черновик сохранён';
+      Future<Map<String, dynamic>> saved() async {
+        final rows = (await t.runAsync(() => f.db.query('app_settings',
+          where: 'name GLOB ?', whereArgs: [client ? 'course22_personal_draft:*' : 'course22_draft:*'])))!;
+        return Map<String, dynamic>.from(jsonDecode(rows.single['value'] as String));
+      }
+      Future<void> scrollTo(Finder finder) async {
+        await t.scrollUntilVisible(finder, 180,
+          scrollable: find.byType(Scrollable).first);
+        await t.ensureVisible(finder);
+        await t.pumpAndSettle();
+      }
+      Future<void> save({bool succeed = true}) async {
+        await scrollTo(find.text(saveLabel));
+        await t.tap(find.text(saveLabel));
+        // Reference scanning and file hash verification are real async I/O.
+        for (var i = 0; i < 12; i++) {
+          await io15(t);
+          final button = t.widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, saveLabel));
+          if (button.onPressed != null) break;
+        }
+        expect(find.text(succeed ? savedLabel : (client ? 'Не удалось сохранить личный курс.' : 'Не удалось сохранить черновик.')), findsOneWidget);
+      }
+      Future<void> reopen(String id) async {
+        await t.pumpWidget(const SizedBox());
+        await show15(t, f, Course22Editor(controller: c, personal: client, contentId: id));
+      }
+      try {
+        debugPrint('MVP21 cover: fixture ready');
+        await show15(t, f, Course22Editor(controller: c, personal: client));
+        await t.enterText(find.byKey(const Key('course22-title')), 'Курс с обложкой');
+        await scrollTo(find.text('Добавить обложку'));
+        await t.tap(find.text('Добавить обложку'));
+        await io15(t);
+        expect(find.text('Заменить обложку'), findsOneWidget);
+        expect(find.text('Убрать обложку'), client ? findsOneWidget : findsNothing);
+        if (client) {
+          await scrollTo(find.byType(DropdownButton<String>));
+          await t.tap(find.byType(DropdownButton<String>));
+          await t.pumpAndSettle();
+          await t.tap(find.text('Программа с обложкой').last);
+          await t.pumpAndSettle();
+        }
+        await save();
+        final initial = await saved();
+        final id = initial['contentId'] as String;
+        final first = initial['localCover'] as Map;
+        final firstPath = first['localPath'] as String;
+        expect(first['assetId'], fixture.blocks.first.media!.assetId);
+        expect(await t.runAsync(() => File(firstPath).exists()), true);
+        debugPrint('MVP21 cover: initial saved');
+
+        await reopen(id);
+        expect(find.byType(Course22Cover), findsOneWidget);
+        expect(find.byType(Image), findsWidgets);
+        await scrollTo(find.text('Заменить обложку'));
+        await t.tap(find.text('Заменить обложку'));
+        await io15(t);
+        expect(await t.runAsync(() => File(firstPath).exists()), true);
+        expect((await saved())['localCover'], first);
+        await t.runAsync(() => f.db.execute(
+          "CREATE TRIGGER reject_cover_save BEFORE INSERT ON app_settings "
+          "WHEN NEW.name GLOB 'course22_*draft:*' "
+          "BEGIN SELECT RAISE(ABORT, 'test write failure'); END",
+        ));
+        await save(succeed: false);
+        expect((await saved())['localCover'], first);
+        expect(await t.runAsync(() => File(firstPath).exists()), true);
+        await t.runAsync(() => f.db.execute('DROP TRIGGER reject_cover_save'));
+        await save();
+        final second = (await saved())['localCover'] as Map;
+        final secondPath = second['localPath'] as String;
+        expect(second['assetId'], fixture.blocks.last.media!.assetId);
+        expect(second['hash'], first['hash']);
+        expect(await t.runAsync(() => File(firstPath).exists()), false);
+        expect(await t.runAsync(() => File(secondPath).exists()), true);
+        debugPrint('MVP21 cover: replacement saved');
+
+        await reopen(id);
+        await scrollTo(find.text('Заменить обложку'));
+        await t.tap(find.text('Заменить обложку')); // picker cancellation
+        await io15(t);
+        expect((await saved())['localCover'], second);
+        expect(await t.runAsync(() => File(secondPath).exists()), true);
+        if (client) {
+          await scrollTo(find.text('Убрать обложку'));
+          await t.tap(find.text('Убрать обложку'));
+          await io15(t);
+          expect(await t.runAsync(() => File(secondPath).exists()), true);
+          await save();
+          expect((await saved()).containsKey('localCover'), false);
+          expect(await t.runAsync(() => File(secondPath).exists()), false);
+        } else {
+          expect(find.text('Убрать обложку'), findsNothing);
+        }
+        expect(await t.runAsync(source.exists), true);
+        expect(t.takeException(), isNull);
+      } finally {
+        await t.pumpWidget(const SizedBox());
+        c.dispose();
+        fixture.diary.dispose();
+        await t.runAsync(f.close);
+      }
+    }, timeout: const Timeout(Duration(seconds: 60)));
+  }
+
+  testWidgets('MVP21 CLIENT cannot turn a factory course ID into an editable course', (t) async {
     final f = (await t.runAsync(() => Fixture15.open(client: true)))!;
-    final source = File('test/fixtures/task16b_cover.png');
-    final media = (await t.runAsync(() async {
-      final dir = Directory('${f.root.path}/diary');
-      await dir.create(recursive: true);
-      final file = await source.copy('${dir.path}/prepared-cover.png');
-      final bytes = await file.readAsBytes();
-      return _PreparedCoverStore(dir, DiaryBlock(
-        id: 'cover-block',
-        type: DiaryBlockType.image,
-        media: DiaryMedia(assetId: 'cover', mime: 'image/png',
-          bytes: bytes.length, localPath: file.path,
-          hash: sha256.convert(bytes).toString()),
-      ));
-    }))!;
-    final diary = DiaryController(
-      DiaryRepository(f.db),
-      policy: f.c.policy,
-      mediaStore: media,
-    );
-    final c = SessionController(
-      repository: f.c.repository,
-      library: f.c.library,
-      modules: f.c.modules,
-      capsules: f.c.capsules,
-      diary: diary,
-    );
-    Future<Map<String, dynamic>> saved() async {
+    try {
+      await show15(t, f, Course22Editor(controller: f.c, contentId: 'official-course'));
+      expect(find.text('Редактирование курса недоступно'), findsOneWidget);
+      expect(find.text('Добавить обложку'), findsNothing);
       final rows = (await t.runAsync(() => f.db.query('app_settings',
         where: 'name GLOB ?', whereArgs: ['course22_personal_draft:*'])))!;
-      return Map<String, dynamic>.from(jsonDecode(rows.single['value'] as String));
-    }
-    Future<void> scrollTo(Finder finder) async {
-      await t.scrollUntilVisible(finder, 180,
-        scrollable: find.byType(Scrollable).first);
-    }
-    try {
-      await t.runAsync(() async {
-        await c.reload();
-        await c.saveAsTemplate('Программа с обложкой', '');
-        await c.reload();
-      });
-      await show15(t, f, Course22Editor(controller: c, personal: true));
-      await t.enterText(find.byKey(const Key('course22-title')), 'Курс с обложкой');
-      await t.ensureVisible(find.text('Выбрать обложку'));
-      await t.pumpAndSettle();
-      await t.tap(find.text('Выбрать обложку'));
-      await io15(t);
-      expect(find.text('Убрать обложку'), findsOneWidget);
-      await scrollTo(find.byType(DropdownButton<String>));
-      await t.tap(find.byType(DropdownButton<String>));
-      await t.pumpAndSettle();
-      await t.tap(find.text('Программа с обложкой').last);
-      await t.pumpAndSettle();
-      await scrollTo(find.text('Сохранить личный курс'));
-      await t.ensureVisible(find.text('Сохранить личный курс'));
-      await t.pumpAndSettle();
-      await t.tap(find.text('Сохранить личный курс'));
-      await io15(t);
-      final initial = await saved();
-      final cover = initial['localCover'] as Map;
-      expect(cover['mime'], 'image/png');
-      expect(cover['hash'], matches(RegExp(r'^[a-f0-9]{64}$')));
-      final path = cover['localPath'] as String;
-      expect(await t.runAsync(() => File(path).exists()), true);
-      expect(path, isNot(source.path));
-
-      await t.pumpWidget(const SizedBox());
-      await show15(t, f, Course22Editor(
-        controller: c, personal: true, contentId: initial['contentId'] as String,
-      ));
-      expect(find.byType(Course22Cover), findsOneWidget);
-      expect(find.byType(Image), findsWidgets);
-      await t.ensureVisible(find.text('Убрать обложку'));
-      await t.pumpAndSettle();
-      await t.tap(find.text('Убрать обложку'));
-      await t.pumpAndSettle();
-      await scrollTo(find.text('Сохранить личный курс'));
-      await t.ensureVisible(find.text('Сохранить личный курс'));
-      await t.pumpAndSettle();
-      await t.tap(find.text('Сохранить личный курс'));
-      await io15(t);
-      expect((await saved()).containsKey('localCover'), false);
-      expect(await t.runAsync(() => File(path).exists()), true);
-      expect(await t.runAsync(source.exists), true);
-      expect(t.takeException(), isNull);
+      expect(rows, isEmpty);
     } finally {
       await t.pumpWidget(const SizedBox());
-      c.dispose();
-      diary.dispose();
       await t.runAsync(f.close);
     }
-  }, timeout: const Timeout(Duration(seconds: 60)));
+  });
 
+  test('MVP21 cover release protects shared references and original source', () async {
+    final f = await Fixture15.open();
+    final source = File('test/fixtures/task16b_cover.png');
+    try {
+      final dir = Directory('${f.root.path}/diary');
+      final store = DiaryMediaStore(dir, pick: (_) async =>
+        (name: 'cover.png', path: source.path), probe: (_) async => null);
+      final media = (await store.import(DiaryBlockType.image))!.media!;
+      final file = store.file(media)!;
+      await f.db.insert('app_settings', {
+        'name': 'shared-cover-reference',
+        'value': jsonEncode({'cover': media.toMap()}),
+      });
+      expect(await releaseUnreferencedCover(f.db, store, media.toMap()), false);
+      expect(await file.exists(), true);
+      await f.db.delete('app_settings', where: 'name=?', whereArgs: ['shared-cover-reference']);
+      expect(await releaseUnreferencedCover(f.db, store, media.toMap()), true);
+      expect(await file.exists(), false);
+      expect(await source.exists(), true);
+    } finally {
+      await f.close();
+    }
+  }, timeout: const Timeout(Duration(seconds: 30)));
 }
