@@ -12,6 +12,7 @@ import 'design.dart';
 import 'alchemist_sync_screen.dart';
 import '../services/alchemist_errors.dart';
 import '../services/p22_staging_client.dart';
+import '../services/p22_backup_commands.dart';
 import '../services/project22_runtime.dart';
 import '../services/session_controller.dart';
 import 'alchemist_store_screen.dart';
@@ -186,21 +187,20 @@ class _Admin22ScreenState extends State<Admin22Screen> {
           const AdminRolesScaffold22(),
         ],
       ),
-      _ => AdminPair22(
-        title: 'Резервные копии',
-        tabs: const ['Резервные копии', 'Настройки и восстановление'],
-        children: [
-          if (p22 != null)
-            P22BackupReadPanel(client: p22)
-          else
-            RemotePanel22(
-              runtime: r,
-              operation: 'project.backups',
-              listKey: 'backups',
+      _ => p22 != null
+          ? P22BackupReadPanel(client: p22, withSettingsTabs: true)
+          : AdminPair22(
+              title: 'Резервные копии',
+              tabs: const ['Резервные копии', 'Настройки и восстановление'],
+              children: [
+                RemotePanel22(
+                  runtime: r,
+                  operation: 'project.backups',
+                  listKey: 'backups',
+                ),
+                const AdminRecoveryScaffold22(),
+              ],
             ),
-          const AdminRecoveryScaffold22(),
-        ],
-      ),
     };
     final originalOwner = c.transferOwner;
     await Navigator.push<void>(
@@ -755,8 +755,9 @@ class AdminRolesScaffold22 extends StatelessWidget {
 }
 
 class P22BackupReadPanel extends StatefulWidget {
-  const P22BackupReadPanel({super.key, required this.client});
+  const P22BackupReadPanel({super.key, required this.client, this.withSettingsTabs = false});
   final P22StagingClient client;
+  final bool withSettingsTabs;
 
   @override
   State<P22BackupReadPanel> createState() => _P22BackupReadPanelState();
@@ -764,12 +765,20 @@ class P22BackupReadPanel extends StatefulWidget {
 
 class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
   P22BackupOverview? data;
-  bool busy = true;
-  String? error;
+  P22BackupIntent? pending;
+  bool busy = true, authorized = false, journalLoaded = false;
+  String? error, message;
+  late final (String?, int) identity;
+
+  bool get active => mounted && identity ==
+      (widget.client.owner(), widget.client.epoch());
+  bool get canChange => active && authorized && journalLoaded && !busy &&
+      pending == null && data != null && error == null;
 
   @override
   void initState() {
     super.initState();
+    identity = (widget.client.owner(), widget.client.epoch());
     refresh();
   }
 
@@ -781,10 +790,30 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
     _ => 'Нет данных',
   };
 
+  String commandLabel(P22BackupAction action) => switch (action) {
+    P22BackupAction.create => 'Создать резервную копию',
+    P22BackupAction.verify => 'Проверить целостность',
+    P22BackupAction.restoreTest => 'Изолированный тест восстановления',
+    P22BackupAction.pin => 'Изменить ручное закрепление',
+    P22BackupAction.settings => 'Настроить резервирование',
+    P22BackupAction.maintenance => 'Запустить техническое обслуживание',
+    P22BackupAction.retentionPlan => 'Подготовить план хранения',
+  };
+
+  void report(Object failure) {
+    final problem = AlchemistFailure.from(failure);
+    setState(() {
+      if (problem.status == 401 || problem.status == 403) {
+        data = null;
+        authorized = false;
+      }
+      error = problem.message;
+    });
+  }
+
   Future<void> refresh({String? acknowledge}) async {
+    if (!active) return;
     final client = widget.client;
-    final identity = (client.owner(), client.epoch());
-    bool active() => mounted && identity == (client.owner(), client.epoch());
     setState(() {
       busy = true;
       error = null;
@@ -792,33 +821,150 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
     try {
       if (acknowledge != null) {
         await client.acknowledgeRecovery(acknowledge);
-        if (!active()) return;
+        if (!active) return;
       }
       final latest = await client.backupOverview();
-      if (active()) setState(() => data = latest);
-    } catch (failure) {
-      if (!mounted) return;
-      final problem = AlchemistFailure.from(failure);
-      setState(() {
-        if (problem.status == 401 || problem.status == 403) data = null;
-        error = problem.message;
+      if (!active) return;
+      final saved = await client.pendingBackupCommand();
+      if (active) setState(() {
+        data = latest;
+        pending = saved;
+        authorized = true;
+        journalLoaded = true;
       });
+    } catch (failure) {
+      if (active) report(failure);
     } finally {
-      if (mounted) {
-        setState(() {
-          busy = false;
-          if (!active()) data = null;
-        });
-      }
+      if (mounted) setState(() {
+        busy = false;
+        if (!active) {
+          data = null;
+          pending = null;
+          authorized = false;
+        }
+      });
     }
   }
 
-  @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(16),
+  Future<void> execute(P22BackupIntent intent) async {
+    if (!active || busy || !authorized || !journalLoaded ||
+        (pending != null && pending!.encode() != intent.encode())) return;
+    setState(() {
+      busy = true;
+      error = null;
+      message = null;
+    });
+    try {
+      final result = await widget.client.runBackupCommand(intent);
+      if (!active) return;
+      setState(() {
+        data = result.overview;
+        pending = null;
+        final receipt = result.receipt;
+        message = switch (receipt.status) {
+          'SKIPPED' => 'Обслуживание пропущено: бюджет или ресурсы не подтверждены.',
+          'BLOCKED' => 'План хранения заблокирован серверной защитой.',
+          'PLAN_ONLY' => 'План: защищено ${receipt.protected}, кандидатов ${receipt.candidates}. Удаление не выполнялось.',
+          _ => result.matchesReadback
+              ? 'Операция подтверждена сервером и повторным чтением.'
+              : 'Квитанция получена, но текущее состояние отличается. Проверьте журнал.',
+        };
+      });
+    } catch (failure) {
+      if (!active) return;
+      report(failure);
+      try {
+        final saved = await widget.client.pendingBackupCommand();
+        if (active) setState(() {
+          pending = saved;
+          journalLoaded = true;
+        });
+      } catch (_) {
+        if (active) setState(() => journalLoaded = false);
+      }
+    } finally {
+      if (mounted) setState(() {
+        busy = false;
+        if (!active) {
+          data = null;
+          pending = null;
+          authorized = false;
+        }
+      });
+    }
+  }
+
+  Future<void> confirm(P22BackupAction action, {P22BackupRecord? target}) async {
+    if (!canChange) return;
+    final label = action == P22BackupAction.pin
+        ? (target!.pinned ? 'Снять ручное закрепление' : 'Закрепить копию')
+        : commandLabel(action);
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(label),
+        content: SingleChildScrollView(child: Text([
+          if (target != null) 'Копия: ${target.createdAt.toLocal()}\nID: ${target.backupId}',
+          if (action == P22BackupAction.restoreTest)
+            'Только изолированный тест. Рабочие данные и права не восстанавливаются.',
+          if (action == P22BackupAction.pin)
+            'Снятие ручной защиты не отменяет обязательную политику хранения.',
+          if (action == P22BackupAction.retentionPlan)
+            'Будет запрошен только план. Удаление отключено.',
+          if (action == P22BackupAction.create ||
+              action == P22BackupAction.verify ||
+              action == P22BackupAction.restoreTest ||
+              action == P22BackupAction.maintenance)
+            'Операция использует ресурсы сервера и может занять время. Стоимость не подтверждена. При потере ответа повторяется тот же запрос.',
+        ].join('\n\n'))),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Подтвердить')),
+        ],
+      ),
+    );
+    if (yes != true || !canChange) return;
+    await execute(P22BackupIntent(
+      action: action, requestId: newId(), backupId: target?.backupId,
+      pinned: action == P22BackupAction.pin ? !target!.pinned : null,
+    ));
+  }
+
+  Future<void> editPolicy() async {
+    final policy = data?.policy;
+    if (!canChange || policy == null) return;
+    final next = await showDialog<Map<String, int>>(
+      context: context,
+      builder: (_) => _P22BackupPolicyDialog(policy: policy),
+    );
+    if (next == null || !canChange) return;
+    await execute(P22BackupIntent(
+      action: P22BackupAction.settings, requestId: newId(), policy: next,
+    ));
+  }
+
+  Widget commandState() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       if (busy) const LinearProgressIndicator(),
       if (error != null) ListTile(title: Text(error!)),
+      if (message != null) ListTile(title: Text(message!)),
+      if (pending case final intent?) ...[
+        Text('Неподтверждённый запрос: ${commandLabel(intent.action)}'),
+        Text('ID запроса: ${intent.requestId}'),
+        OutlinedButton(
+          onPressed: !active || busy || !authorized || !journalLoaded
+              ? null : () => execute(intent),
+          child: const Text('Повторить тот же запрос'),
+        ),
+      ],
+    ],
+  );
+
+  Widget backupList() => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      commandState(),
       if (data case final overview?) ...[
         if (overview.recoveryAlert)
           ListTile(
@@ -830,7 +976,7 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
             title: Text('Восстановление от ${event.at.toLocal()}'),
             subtitle: Text(event.status == 'PASS' ? 'Подтверждено оператором' : status(event.status)),
             trailing: TextButton(
-              onPressed: busy || error != null ? null : () => refresh(acknowledge: event.id),
+              onPressed: canChange ? () => refresh(acknowledge: event.id) : null,
               child: const Text('Я ознакомился'),
             ),
           ),
@@ -839,42 +985,166 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
           subtitle: Text(overview.lastRecovery == 'PASS'
               ? 'Подтверждено оператором' : status(overview.lastRecovery)),
         ),
+        OutlinedButton(
+          onPressed: canChange ? () => confirm(P22BackupAction.create) : null,
+          child: const Text('Создать резервную копию'),
+        ),
         if (overview.items.isEmpty) const ListTile(title: Text('В журнале копий пока нет')),
-        for (final backup in overview.items)
-          ListTile(
+        for (final backup in [...overview.items]..sort((a, b) => b.createdAt.compareTo(a.createdAt)))
+          ExpansionTile(
+            key: ValueKey(backup.backupId),
             leading: Icon(backup.pinned ? Icons.push_pin_outlined : Icons.backup_outlined),
             title: Text('${backup.createdAt.toLocal()}'),
             subtitle: Text(
               'Целостность: ${status(backup.integrity)} · Восстановление: ${status(backup.restore)}\n'
               '${backup.bytes} байт · SHA-256 манифеста ${backup.manifestHash}',
             ),
+            children: [
+              Text('ID: ${backup.backupId}'),
+              for (final action in [
+                P22BackupAction.verify, P22BackupAction.restoreTest,
+                P22BackupAction.pin, P22BackupAction.maintenance,
+                P22BackupAction.retentionPlan,
+              ])
+                TextButton(
+                  onPressed: canChange ? () => confirm(action, target: backup) : null,
+                  child: Text(action == P22BackupAction.pin
+                      ? (backup.pinned ? 'Снять ручное закрепление' : 'Закрепить копию')
+                      : commandLabel(action)),
+                ),
+            ],
           ),
       ],
-      TextButton(onPressed: busy ? null : () => refresh(), child: const Text('Обновить журнал')),
+      TextButton(onPressed: busy || !active ? null : () => refresh(), child: const Text('Обновить журнал')),
+    ],
+  );
+
+  Widget settingsPanel() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      commandState(),
+      const Text('Штатное резервирование P22', style: TextStyle(fontWeight: FontWeight.bold)),
+      const Text('Критические данные — при изменении; БД — ежедневно при изменениях; медиа — при изменениях. Автоматический триггер требует серверной проверки.'),
+      if (data?.policy case final policy?)
+        Text('Полученные настройки: ${policy['regular']} обычных, ${policy['verified']} проверенных, ${policy['monthly']} ежемесячных. Порог бюджета ${policy['minimumPercent']}%, окно ${policy['windowHours']} ч.'),
+      if (data?.policy == null) const Text('Настройки не получены.'),
+      OutlinedButton(
+        onPressed: canChange && data?.policy != null ? editPolicy : null,
+        child: const Text('Настроить резервирование'),
+      ),
+      const OutlinedButton(onPressed: null, child: Text('Подготовить ручное восстановление')),
+      const Text('Ручное восстановление выполняется по проверенному операторскому регламенту; прямой запуск и удаление из MASTER не предусмотрены.'),
+      TextButton(onPressed: busy || !active ? null : () => refresh(), child: const Text('Обновить настройки')),
+    ],
+  );
+
+  @override
+  Widget build(BuildContext context) => widget.withSettingsTabs
+      ? AdminPair22(
+          title: 'Резервные копии',
+          tabs: const ['Резервные копии', 'Настройки и восстановление'],
+          children: [backupList(), AdminRecoveryScaffold22(p22Settings: settingsPanel())],
+        )
+      : backupList();
+}
+
+class _P22BackupPolicyDialog extends StatefulWidget {
+  const _P22BackupPolicyDialog({required this.policy});
+  final Map<String, int> policy;
+
+  @override
+  State<_P22BackupPolicyDialog> createState() => _P22BackupPolicyDialogState();
+}
+
+class _P22BackupPolicyDialogState extends State<_P22BackupPolicyDialog> {
+  late final Map<String, TextEditingController> fields;
+  String? error;
+  static const labels = {
+    'regular': 'Обычные копии',
+    'verified': 'Проверенные восстановлением',
+    'monthly': 'Ежемесячные',
+    'minimumPercent': 'Минимальный остаток бюджета, %',
+    'windowHours': 'Окно обслуживания, часы',
+    'criticalIntervalMs': 'Интервал объединения критических изменений, мс',
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    fields = {for (final e in widget.policy.entries) e.key: TextEditingController(text: '${e.value}')};
+  }
+
+  @override
+  void dispose() {
+    for (final field in fields.values) {
+      field.dispose();
+    }
+    super.dispose();
+  }
+
+  void submit() {
+    try {
+      final policy = parseP22BackupPolicy({
+        for (final e in fields.entries) e.key: int.tryParse(e.value.text.trim()),
+      });
+      if (policy['regular']! < 1 || policy['verified']! < 1) {
+        throw const FormatException('BACKUP_MINIMUM');
+      }
+      Navigator.pop(context, policy);
+    } catch (_) {
+      setState(() => error = 'Проверьте диапазоны. Обычные и проверенные копии — не менее одной.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Настроить резервирование'),
+    content: SingleChildScrollView(child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final entry in fields.entries)
+          TextField(
+            controller: entry.value,
+            keyboardType: TextInputType.number,
+            decoration: InputDecoration(labelText: labels[entry.key],
+              helperText: 'До ${p22BackupPolicyLimits[entry.key]}'),
+          ),
+        if (error != null) Text(error!),
+        const Text('Защита последней проверенной копии и зависимостей сохраняется.'),
+      ],
+    )),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Отмена')),
+      FilledButton(onPressed: submit, child: const Text('Сохранить настройки')),
     ],
   );
 }
 
 class AdminRecoveryScaffold22 extends StatelessWidget {
-  const AdminRecoveryScaffold22({super.key});
+  const AdminRecoveryScaffold22({super.key, this.p22Settings});
+  final Widget? p22Settings;
   @override
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.all(16),
-    children: const [
-      Text('Штатное резервирование P22', style: TextStyle(fontWeight: FontWeight.bold)),
-      Text('Критические данные — при изменении; БД — ежедневно при изменениях; медиа — при изменениях.'),
-      Text('Утверждённая политика хранения: 7 обычных, 3 проверенных восстановлением, 6 ежемесячных, закреплённые копии. Фактическое применение не подтверждено.'),
-      OutlinedButton(onPressed: null, child: Text('Настроить резервирование')),
-      OutlinedButton(onPressed: null, child: Text('Подготовить ручное восстановление')),
-      Divider(),
-      Text('GAS6 Recovery', key: Key('admin22-gas6'), style: TextStyle(fontWeight: FontWeight.bold)),
-      Text('Не подключено · NOMINAL / после MVP'),
-      Text('Независимая доступность, список копий, состояние восстановления и журнал не подтверждены.'),
-      OutlinedButton(key: Key('gas6-list'), onPressed: null, child: Text('Доступные резервные копии')),
-      OutlinedButton(key: Key('gas6-start'), onPressed: null, child: Text('Запустить аварийное восстановление')),
-      OutlinedButton(key: Key('gas6-status'), onPressed: null, child: Text('Проверить состояние восстановления')),
-      OutlinedButton(key: Key('gas6-ack'), onPressed: null, child: Text('Просмотреть журнал восстановления')),
-      Text('В MVP действующий GAS6 не изменяется. Штатное резервирование и проверенный ручной runbook остаются обязательными.'),
+    children: [
+      if (p22Settings != null) p22Settings! else ...const [
+        Text('Штатное резервирование P22', style: TextStyle(fontWeight: FontWeight.bold)),
+        Text('Критические данные — при изменении; БД — ежедневно при изменениях; медиа — при изменениях.'),
+        Text('Утверждённая политика хранения: 7 обычных, 3 проверенных восстановлением, 6 ежемесячных, закреплённые копии. Фактическое применение не подтверждено.'),
+        OutlinedButton(onPressed: null, child: Text('Настроить резервирование')),
+        OutlinedButton(onPressed: null, child: Text('Подготовить ручное восстановление')),
+      ],
+      ...const [
+        Divider(),
+        Text('GAS6 Recovery', key: Key('admin22-gas6'), style: TextStyle(fontWeight: FontWeight.bold)),
+        Text('Не подключено · NOMINAL / после MVP'),
+        Text('Независимая доступность, список копий, состояние восстановления и журнал не подтверждены.'),
+        OutlinedButton(key: Key('gas6-list'), onPressed: null, child: Text('Доступные резервные копии')),
+        OutlinedButton(key: Key('gas6-start'), onPressed: null, child: Text('Запустить аварийное восстановление')),
+        OutlinedButton(key: Key('gas6-status'), onPressed: null, child: Text('Проверить состояние восстановления')),
+        OutlinedButton(key: Key('gas6-ack'), onPressed: null, child: Text('Просмотреть журнал восстановления')),
+        Text('В MVP действующий GAS6 не изменяется. Штатное резервирование и проверенный ручной runbook остаются обязательными.'),
+      ],
     ],
   );
 }
