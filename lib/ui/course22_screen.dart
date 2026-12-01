@@ -44,6 +44,7 @@ class _Course22ScreenState extends State<Course22Screen> {
   late final store = Course22Store(
     c.capsules!.database,
     owner: () => c.transferOwner,
+    epoch: () => c.diary?.api?.identityGeneration ?? 0,
     personal: widget.personal,
   );
   Map<String, dynamic>? course;
@@ -458,10 +459,11 @@ class _Course22ScreenState extends State<Course22Screen> {
       );
       check();
       await engine.flush();
+      check();
       final run = engine.run;
       if (run != null) {
         await store.complete(widget.contentId, ref['contentId'], run);
-        if (mounted &&
+        if (mounted && sameAccount &&
             run.status == RunStatus.completed &&
             c.feedback22 != null) {
           await Navigator.push<void>(

@@ -11,21 +11,28 @@ import 'playback22_evidence.dart';
 /// Personal feedback lives on device. No notes/voice/text/contact goes into the
 /// wire envelope. Consent is a separate action, never session completion.
 class Feedback22Store {
-  Feedback22Store(this.db, {required this.owner, this.runtime, this.queue});
+  Feedback22Store(this.db, {required this.owner, this.runtime, this.queue, this.epoch});
   final Database db;
   final String? Function() owner;
+  final int Function()? epoch;
+  int get generation => epoch?.call() ?? 0;
+  bool get hasNetworkIdentity => owner() != null && owner() != 'public';
+  bool matches(String? a, int captured) => a == owner() && captured == generation;
+  void check(String? a, int captured) {
+    if (!matches(a, captured)) throw const FormatException('ACCOUNT_CHANGED');
+  }
   final Project22Runtime? runtime;
   final AlchemistWorkQueue? queue;
-  String _key(String runId) =>
-      'feedback22:${digest22([owner() ?? 'local', runId])}';
+  String _key(String runId, String? a) =>
+      'feedback22:${digest22([a ?? 'local', runId])}';
   Future<Map<String, dynamic>?> load(String runId) async {
-    final a = owner(),
+    final a = owner(), captured = generation,
         rows = await db.query(
           'app_settings',
           where: 'name=?',
-          whereArgs: [_key(runId)],
+          whereArgs: [_key(runId, a)],
         );
-    if (a != owner() || rows.isEmpty) return null;
+    if (!matches(a, captured) || rows.isEmpty) return null;
     return Map<String, dynamic>.from(
       jsonDecode(rows.single['value'] as String),
     );
@@ -44,11 +51,14 @@ class Feedback22Store {
       throw const FormatException('Оценка от 1 до 5');
     }
     final key = recordKey ?? run.id;
-    final a = owner(), old = await load(key);
-    final captured = await playbackFeedback22(db, run, owner: a);
-    exactTarget ??= captured?['target'];
-    if (occurrences.isEmpty && captured != null) {
-      occurrences = List<Map<String, dynamic>>.from(captured['occurrences']);
+    final a = owner(), captured = generation;
+    final old = await load(key);
+    check(a, captured);
+    final evidence = await playbackFeedback22(db, run, owner: a);
+    check(a, captured);
+    exactTarget ??= evidence?['target'];
+    if (occurrences.isEmpty && evidence != null) {
+      occurrences = List<Map<String, dynamic>>.from(evidence['occurrences']);
     }
     final target =
         exactTarget ??
@@ -82,28 +92,32 @@ class Feedback22Store {
       'sourceApp': 'CLIENT',
     };
     await db.transaction((tx) async {
-      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+      check(a, captured);
       await tx.insert('app_settings', {
-        'name': _key(key),
+        'name': _key(key, a),
         'value': jsonEncode({
           ...?old,
           'ownerBinding': a,
           'runId': run.id,
           'feedback': feedback,
           'shareReady':
+              a != null && a != 'public' &&
               target['ratingEpochId'] != 'local-unresolved' &&
               (exactTarget != null || old?['shareReady'] == true),
           'localOnly': true,
           'dirty': true,
         }),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      check(a, captured);
     });
   }
 
   Future<String> consent(String runId, bool share) async {
-    final old = await load(runId), a = owner();
+    final a = owner(), captured = generation;
+    final old = await load(runId);
+    check(a, captured);
     if (old == null ||
-        a == null ||
+        a == null || a == 'public' ||
         runtime == null ||
         queue == null ||
         old['shareReady'] != true) {
@@ -116,18 +130,20 @@ class Feedback22Store {
     final requestId = 'feedback22-${feedback['feedbackId']}-$sequence',
         name = 'alchemist_download:$a:$requestId';
     final payload = {'requestId': requestId, 'feedback': feedback};
+    check(a, captured);
     await queue!.enqueueDownload(name, {
       'kind': 'feedback22',
       'scope': runtime!.scope,
       'payload': payload,
       'runId': runId,
     });
+    check(a, captured);
     return name;
   }
 
   Future<void> execute(Map<String, dynamic> row, bool Function() stop) async {
-    final a = owner();
-    if (a == null || row['ownerBinding'] != a || stop()) {
+    final a = owner(), captured = generation;
+    if (a == null || a == 'public' || row['ownerBinding'] != a || stop()) {
       throw const FormatException('ACCOUNT_CHANGED');
     }
     final d = row['download'],
@@ -140,15 +156,16 @@ class Feedback22Store {
       throw const FormatException('FEEDBACK_RECEIPT_INVALID');
     }
     await db.transaction((tx) async {
-      if (a != owner() || stop()) {
+      if (!matches(a, captured) || stop()) {
         throw const FormatException('ACCOUNT_CHANGED');
       }
-      final key = _key(d['runId']);
+      final key = _key(d['runId'], a);
       final rows = await tx.query(
         'app_settings',
         where: 'name=?',
         whereArgs: [key],
       );
+      check(a, captured);
       if (rows.isEmpty) return;
       final v = Map<String, dynamic>.from(
         jsonDecode(rows.single['value'] as String),
@@ -171,6 +188,7 @@ class Feedback22Store {
           'dirty': dirty,
         }),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      check(a, captured);
     });
   }
 }
