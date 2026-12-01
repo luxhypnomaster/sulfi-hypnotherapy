@@ -78,6 +78,11 @@ async function parseZip(path,signal) {
   }
   spans.sort(([a],[b])=>a-b);
   if (spans.some(([offset],i)=>i>0 && offset<spans[i-1][1])) fail('CAPSULE_ZIP_INTEGRITY',422);
+  return inspectCapsuleManifest(manifest,files);
+ } finally { zip.close(); }
+}
+
+export function inspectCapsuleManifest(manifest,files) {
   if (!manifest || manifest.format!=='sulfi-capsule' || manifest.schema!==1 ||
       ![6,7,8,9].includes(manifest.databaseSchema)) fail('CAPSULE_SCHEMA_UNSUPPORTED',422);
   if (Object.keys(manifest).some(key=>!manifestFields.has(key)) ||
@@ -98,7 +103,6 @@ async function parseZip(path,signal) {
   }
   if (hashes.size!==files.size) fail('CAPSULE_BLOB_REFERENCE_MISMATCH',422);
   return {manifestId:id,databaseSchema:manifest.databaseSchema,...capsuleClosure(manifest,files)};
- } finally { zip.close(); }
 }
 
 export async function inspectCapsuleStream(stream,descriptor,{signal}={}) {

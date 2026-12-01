@@ -3,15 +3,16 @@ import {digest} from '../core/contracts.mjs';
 import {identifier,packageManifest,packageMediaReceiptKey,packageScope} from '../core/package_manifest.mjs';
 
 const authorRoles=new Set(['OWNER','ADMIN','AUTHOR']);
-const ttlSec=900;
+export const packageTtlSec=900;
+export const v2Operation=value=>typeof value==='string' && value.startsWith('p22-v2-');
 
 export class PackageAdmission {
  constructor(repository,{requireCommittedMedia=false}={}) {
   this.repository=repository;
   this.requireCommittedMedia=requireCommittedMedia;
  }
- async #actor(claims,db) {
-  const row=await this.repository.session(claims.sid,db);
+ async #actor(claims,db,{lock=false}={}) {
+  const row=await (lock?this.repository.lockedSession(claims.sid,db):this.repository.session(claims.sid,db));
   checkSession(row,claims,this.repository.clock());
   return row;
  }
@@ -80,7 +81,9 @@ export class PackageAdmission {
   }
  }
  async admit(claims,body,{course=false}={}) {
+  if (v2Operation(body?.operationId)) fail('V2_PLAN_REQUIRED',403);
   const {files,bytes,fingerprint}=packageManifest(body);
+  if (body.manifest.files.some(file=>v2Operation(file.contentId))) fail('V2_PLAN_REQUIRED',403);
   if (body.renew && !this.requireCommittedMedia) fail('PACKAGE_RENEWAL_UNAVAILABLE',409);
   return this.repository.transaction(async db=>{
    const actor=await this.#actor(claims,db);
@@ -94,15 +97,15 @@ export class PackageAdmission {
         (Number(saved.expires_at)>now || body.renew)) await this.#sameHead(db,body.snapshotId);
     if (body.renew && !saved.cancelled && Number(saved.expires_at)<=now) {
      await db.query('UPDATE p22_stage26.package_admissions SET expires_at=$4 WHERE uid=$1 AND iid=$2 AND operation_id=$3',
-      [actor.uid,actor.iid,body.operationId,now+ttlSec]);
-     saved.expires_at=now+ttlSec;
+      [actor.uid,actor.iid,body.operationId,now+packageTtlSec]);
+     saved.expires_at=now+packageTtlSec;
     }
     return {...this.#admission(saved),files,bytes};
    }
    if (body.operationId.startsWith('p22-course-') && !course) fail('COURSE_STEP_ADMISSION_REQUIRED',409);
    if (body.renew) fail('PACKAGE_NOT_FOUND',404);
    if (body.direction==='download') await this.#published(db,body);
-   const expires=this.repository.clock()+ttlSec;
+   const expires=this.repository.clock()+packageTtlSec;
    await db.query(
     'INSERT INTO p22_stage26.package_admissions (uid,iid,operation_id,role_version,installation_generation,direction,manifest_hash,fingerprint,manifest,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
     [actor.uid,actor.iid,body.operationId,actor.roleVersion,actor.installationGeneration,body.direction,body.manifestHash,fingerprint,body,expires],
@@ -110,6 +113,19 @@ export class PackageAdmission {
    return {operationId:body.operationId,direction:body.direction,manifestHash:body.manifestHash,
     expiresAt:expires*1000,state:'admitted',files,bytes};
   });
+ }
+ // The V2 planner resolves current authoritative META before admitting only its missing files.
+ async admitV2(db,actor,body,expiresAt) {
+  const {fingerprint}=packageManifest(body);
+  await db.query(`INSERT INTO p22_stage26.package_admissions
+   (uid,iid,operation_id,role_version,installation_generation,direction,manifest_hash,fingerprint,manifest,expires_at)
+   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[actor.uid,actor.iid,body.operationId,actor.roleVersion,
+    actor.installationGeneration,body.direction,body.manifestHash,fingerprint,body,expiresAt]);
+ }
+ async #checkV2(db,actor,row) {
+  if (!v2Operation(row.operation_id)) return;
+  if (!this.v2) fail('V2_PLAN_REQUIRED',403);
+  await this.v2.validateTransfer(db,actor,row);
  }
  async lookup(claims,body,{cancel=false}={}) {
   if (!body || Object.keys(body).length!==1 || !identifier(body.operationId)) {
@@ -120,6 +136,7 @@ export class PackageAdmission {
    const saved=await this.#load(actor,body.operationId,db);
    if (!saved) fail('PACKAGE_NOT_FOUND',404);
    this.#check(saved,actor);
+   if (!cancel) await this.#checkV2(db,actor,saved);
    if (this.requireCommittedMedia) {
     const key=packageMediaReceiptKey(actor,saved.operation_id);
     const receipt=(await db.query('SELECT payload FROM p22_stage26.receipts WHERE key=$1 AND fingerprint=$2',
@@ -141,7 +158,7 @@ export class PackageAdmission {
    fail('PACKAGE_OPERATION_INVALID',422);
   }
   return this.repository.transaction(async db=>{
-   const actor=await this.#actor(claims,db);
+   const actor=await this.#actor(claims,db,{lock:v2Operation(operationId)});
    const row=(await db.query(
     'SELECT * FROM p22_stage26.package_admissions WHERE uid=$1 AND iid=$2 AND operation_id=$3 FOR UPDATE',
     [actor.uid,actor.iid,operationId],
@@ -152,6 +169,7 @@ export class PackageAdmission {
    if (direction && direction!==row.direction) fail('PACKAGE_DIRECTION_DENIED',403);
    const admission=this.#admission(row);
    if (admission.state!=='admitted') fail('PACKAGE_NOT_ACTIVE',409);
+   await this.#checkV2(db,actor,row);
    if (row.direction==='download') await this.#sameHead(db,row.manifest.snapshotId);
    return action(db,actor,admission,row.manifest.manifest.files);
   });

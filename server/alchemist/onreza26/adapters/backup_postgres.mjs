@@ -10,6 +10,7 @@ const migrations = {
  '003': ['003_installation_authority.sql',['installation_security']],
  '005': ['005_package_admission.sql',['package_admissions']],
  '006': ['006_package_media.sql',['package_media','published_media','catalog_media_revisions']],
+ '007': ['007_capsules_v2.sql',['capsule_proof_jobs','v2_blobs','v2_meta','v2_blob_refs','v2_plans']],
 };
 const excluded = new Set(['drive_oauth_vault']);
 const mandatory = new Set(['001','003']);
@@ -83,7 +84,7 @@ export async function capturePostgres(repository,authorize) {
   const ids=Object.keys(migrations).filter(id=>migrations[id][1].some(name=>present.has(name)));
   const names=orderOf(ids);
   if([...mandatory].some(id=>!ids.includes(id)) || names.some(name=>!present.has(name)) ||
-      (ids.includes('006')&&!ids.includes('005'))) fail('BACKUP_SCHEMA_INCOMPLETE',422);
+      (ids.includes('006')&&!ids.includes('005')) || (ids.includes('007')&&!ids.includes('006'))) fail('BACKUP_SCHEMA_INCOMPLETE',422);
   const server=(await db.query('SHOW server_version_num')).rows[0].server_version_num;
   const sequence=(await db.query('SELECT last_value::text,is_called FROM p22_stage26.outbox_id_seq')).rows[0];
   const snapshot={format:'p22-postgres-v1',schema,serverMajor:Math.floor(Number(server)/10000),
@@ -146,6 +147,10 @@ export async function restorePostgres(snapshot,db) {
    GREATEST($1::bigint,COALESCE(MAX(id),0)),$2::boolean OR MAX(id) IS NOT NULL) FROM ${schema}.outbox`,
    [snapshot.sequence.last_value,snapshot.sequence.is_called]);
   if(ids.includes('005')) await db.exec(`UPDATE ${schema}.package_admissions SET cancelled=true`);
+  if(ids.includes('007')) await db.exec(`UPDATE ${schema}.v2_plans SET cancelled=true;
+   UPDATE ${schema}.v2_blobs SET lease=NULL;
+   UPDATE ${schema}.capsule_proof_jobs SET state='rejected',error='CAPSULE_RESTORE_REAUTHORIZE',
+    lease_id=NULL,lease_until=0 WHERE state IN ('pending','retry','running');`);
   if(ids.includes('002')) await db.exec(`UPDATE ${schema}.billing_cache SET lease_id=NULL,lease_until=0`);
   const counts=(await db.query(`SELECT
    (SELECT count(*)::int FROM ${schema}.authority WHERE role<>'CLIENT' OR can_manage_subordinate_roles) AS "activePrivileges",

@@ -52,3 +52,7 @@ P22_BACKUP_ENCRYPTION_KEY=
 
 # P1 staging courses stay disabled until contract review. Requires package media.
 P22_COURSES=off
+
+# P1-C5 capability. Keep both switches disabled until reviewed integration.
+P22_CAPSULE_V2=disabled
+P22_CAPSULE_V2_MIGRATION=disabled

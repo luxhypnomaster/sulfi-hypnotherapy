@@ -11,7 +11,7 @@ const versionValue=value=>typeof value==='string' && /^[1-9][0-9]{0,19}$/.test(v
 const readReceipt=async(db,key)=>(await db.query(
  'SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[key])).rows[0];
 
-function capsulePin(scope,item) {
+export function capsulePin(scope,item) {
  if (scope!==packageScope) fail('SCOPE_DENIED',403);
  if (!item || !identifier(item.contentId) || !capsuleSha(item.sha256) ||
      item.revisionId!==item.sha256 || item.mime!=='application/zip' || !transferDescriptor(item) ||
@@ -20,9 +20,9 @@ function capsulePin(scope,item) {
   validatorVersion:capsuleValidatorVersion};
 }
 
-const descriptor=pin=>({sha256:pin.zipSha256,byteLength:pin.byteLength,mime:'application/zip'});
+export const capsuleDescriptor=pin=>({sha256:pin.zipSha256,byteLength:pin.byteLength,mime:'application/zip'});
 
-async function binding(db,identity,operationId,pin) {
+export async function binding(db,identity,operationId,pin) {
  const row=(await db.query(`SELECT a.manifest, a.manifest_hash, a.fingerprint, a.role_version, a.installation_generation,
    media.drive_file_id AS uploaded_id, published.drive_file_id AS recorded_id
   FROM p22_stage26.package_admissions a
@@ -110,9 +110,9 @@ export class CapsuleProofs {
   this.#reading=true;
   try {
    const signal=AbortSignal.timeout(120000);
-   const {stream,version}=await store.openCapsuleObject(source.driveFileId,descriptor(pin),{signal});
+   const {stream,version}=await store.openCapsuleObject(source.driveFileId,capsuleDescriptor(pin),{signal});
    if (!versionValue(version)) fail('CAPSULE_STORAGE_VERSION_INVALID');
-   const result=await inspectCapsuleStream(stream,descriptor(pin),{signal});
+   const result=await inspectCapsuleStream(stream,capsuleDescriptor(pin),{signal});
    if (digest(result.roots)!==digest(roots)) fail('CAPSULE_ROOTS_MISMATCH',409);
    const storage={...source,version};
    await this.#readback(store,pin,storage);
@@ -139,7 +139,7 @@ export class CapsuleProofs {
  }
 
  async #readback(store,pin,{driveFileId,version}) {
-  if (await store.capsuleObjectVersion(driveFileId,descriptor(pin))!==version) {
+  if (await store.capsuleObjectVersion(driveFileId,capsuleDescriptor(pin))!==version) {
    fail('CAPSULE_STORAGE_BINDING_CHANGED',409);
   }
  }

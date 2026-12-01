@@ -11,11 +11,12 @@ export class PostgresRepository {
   Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner});
   this.ownerSubjects = new Set(ownerSubjects);
  }
- async migrate({driveVault=false,packageAdmission=false,packageMedia=false} = {}) {
+ async migrate({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false} = {}) {
   const files = ['001_staging.sql','003_installation_authority.sql'];
   if (driveVault) files.push('004_drive_oauth_vault.sql');
-  if (packageAdmission || packageMedia) files.push('005_package_admission.sql');
-  if (packageMedia) files.push('006_package_media.sql');
+  if (packageAdmission || packageMedia || capsulesV2) files.push('005_package_admission.sql');
+  if (packageMedia || capsulesV2) files.push('006_package_media.sql');
+  if (capsulesV2) files.push('007_capsules_v2.sql');
   const sql = await Promise.all(files.map(file => readFile(new URL('../sql/' + file,import.meta.url),'utf8')));
   await this.transaction(async client => {
    await client.query('SELECT pg_advisory_xact_lock(2726001)');
@@ -71,6 +72,13 @@ export class PostgresRepository {
     ? r.subject === this.syntheticOwner ? 'OWNER' : 'CLIENT'
     : r.role;
   return {sid:r.sid,uid:r.uid,iid:r.iid,expiresAt:number(r.expires_at),roleVersion:number(r.current_role_version),revoked:!validIssuer||r.revoked||r.installation_denied||number(r.role_version)!==number(r.current_role_version),scopes:r.scopes,version:number(r.version),installationGeneration:number(r.installation_generation),role,canManageSubordinateRoles:role==='ADMIN'&&r.can_manage_subordinate_roles};
+ }
+ async lockedSession(sid,c) {
+  // Match the rows changed by revocation, role edits and installation blocks.
+  await c.query(`SELECT s.sid FROM p22_stage26.sessions s
+   JOIN p22_stage26.authority a USING(uid) JOIN p22_stage26.installations i USING(iid)
+   WHERE s.sid=$1 FOR SHARE OF s,a,i`,[sid]);
+  return this.session(sid,c);
  }
  async revoke(sid) {return this.transaction(async c=>{
   const r=(await c.query('UPDATE p22_stage26.sessions SET revoked=true,version=version+1 WHERE sid=$1 AND NOT revoked RETURNING version',[sid])).rows[0];
@@ -152,7 +160,7 @@ export class PostgresRepository {
  }
  async publish(claims,{requestId,snapshot,expectedRevision,ratingsRevision=null,ratingsSnapshotHash=null},{committedMedia=false,capsuleProofs=null}={}) {
   validateSnapshot(snapshot);
-  const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title','byteLength','mime',...(committedMedia?['capsuleRoots','course',...catalogMetadataFields]:[])]);
+  const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title','byteLength','mime',...(committedMedia?['capsuleRoots','course',...catalogMetadataFields]:[]),...(capsuleProofs?.assertCatalogChange?['capsuleV2']:[])]);
   if(Object.keys(snapshot).some(k=>!top.has(k))||snapshot.items.some(r=>(!committedMedia&&!r.contentId.startsWith('synthetic-'))||Object.keys(r).some(k=>!itemKeys.has(k))||((r.mime!==undefined||r.byteLength!==undefined)&&!transferDescriptor(r))||r.dependencies.some(d=>Object.keys(d).some(k=>!['contentId','revisionId','sha256'].includes(k)))))fail(committedMedia?'INVALID_PUBLICATION':'SYNTHETIC_PUBLIC_SCHEMA_REQUIRED',422);
   if (committedMedia && snapshot.items.some(item => item.capsuleRoots !== undefined &&
       (!identifier(item.contentId) || item.mime !== 'application/zip' || item.revisionId !== item.sha256 ||
@@ -169,11 +177,12 @@ export class PostgresRepository {
   if(ratingsRevision!==null)fail('RATINGS_ADAPTER_REQUIRED',503);
   const fingerprint=digest({snapshot,expectedRevision}),receiptKey=(committedMedia?'catalog-media:':'')+claims.sub+':'+requestId;
   return this.transaction(async c=>{
-   const actor=await this.session(claims.sid,c);checkSession(actor,claims,this.clock());
+   const actor=await (capsuleProofs?.assertCatalogChange ? this.lockedSession(claims.sid,c) : this.session(claims.sid,c));
+   checkSession(actor,claims,this.clock());
    if(!(committedMedia?['OWNER','ADMIN']:['OWNER','ADMIN','AUTHOR']).includes(actor.role))fail('PUBLISH_DENIED',403);
    if (capsuleProofs) {
     if (!committedMedia) fail('CAPSULE_CAPABILITY_REQUIRES_MEDIA');
-    await capsuleProofs.assertSnapshot(c,snapshot);
+    await capsuleProofs.assertSnapshot?.(c,snapshot);
    }
    const oldReceipt=(await c.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[receiptKey])).rows[0];
    if(oldReceipt){if(oldReceipt.fingerprint!==fingerprint)fail('IDEMPOTENCY_CONFLICT',409);return oldReceipt.payload;}
@@ -198,6 +207,7 @@ export class PostgresRepository {
    if (committedMedia) {
     const previous=current ? (await this.catalogSnapshot(c,current.payload)).items : [];
     const byId=new Map(previous.map(item=>[item.contentId,item]));
+    if (capsuleProofs?.assertCatalogChange) await capsuleProofs.assertCatalogChange(c,snapshot,byId,actor);
     for (const item of snapshot.items) {
      const prior=byId.get(item.contentId);
      if ((item.course!==undefined || prior?.course!==undefined) &&

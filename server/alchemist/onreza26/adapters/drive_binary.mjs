@@ -252,8 +252,12 @@ export class DriveBinaryStore {
  }
 
  async capsuleObjectVersion(fileId,descriptor) {
-  validateDescriptor(descriptor);
   if (descriptor.mime!=='application/zip') fail('CAPSULE_DESCRIPTOR_INVALID',422);
+  return this.verifiedObjectVersion(fileId,descriptor);
+ }
+
+ async verifiedObjectVersion(fileId,descriptor) {
+  validateDescriptor(descriptor);
   await this.checkFolder();
   const {version}=await this.#checkFile(fileId,descriptor,true,false,true);
   if (typeof version!=='string' || !/^[1-9][0-9]{0,19}$/.test(version)) fail('CAPSULE_STORAGE_VERSION_INVALID');

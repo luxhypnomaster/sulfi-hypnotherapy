@@ -3,6 +3,7 @@ import {driveChunkBytes} from './drive_binary.mjs';
 import {packageMediaReceiptKey} from '../core/package_manifest.mjs';
 import {digest} from '../core/contracts.mjs';
 import {fail} from '../core/security.mjs';
+import {v2Operation} from './package_admission.mjs';
 
 export const packageMediaRoutes=new Set(['open-upload','upload-offset','upload-chunk','commit-upload','read-chunk','finish-download','finish-package']);
 const prefix='/_staging/transfer/';
@@ -152,6 +153,10 @@ export class PackageMedia {
     }
     if (!row?.verified) fail('PACKAGE_TRANSFER_INCOMPLETE',409);
     const spec=[file.contentId,file.revisionId,file.sha256,file.byteLength,file.mime];
+    if (v2Operation(admit.operationId)) {
+     await this.admission.v2.commitBlob(db,actor,admit,file,row.drive_file_id);
+     continue;
+    }
     await db.query('INSERT INTO p22_stage26.published_media VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING',[...spec,row.drive_file_id]);
     const persisted=(await db.query(
      'SELECT 1 FROM p22_stage26.published_media WHERE content_id=$1 AND revision_id=$2 AND sha256=$3 AND byte_length=$4 AND mime=$5',spec,

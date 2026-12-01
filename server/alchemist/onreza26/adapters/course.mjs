@@ -24,12 +24,12 @@ const insertReceipt=(db,key,fingerprint,payload)=>db.query(
  'INSERT INTO p22_stage26.receipts VALUES($1,$2,$3)',[key,fingerprint,payload]);
 
 export class CourseApi {
- constructor(repository,admission) {
-  Object.assign(this,{repository,admission});
+ constructor(repository,admission,{capsuleJobs=null,contentV2=null}={}) {
+  Object.assign(this,{repository,admission,capsuleJobs,contentV2});
  }
 
- async #authority(db,claims) {
-  const actor=await this.repository.session(claims.sid,db);
+ async #authority(db,claims,{lock=false}={}) {
+  const actor=await (lock?this.repository.lockedSession(claims.sid,db):this.repository.session(claims.sid,db));
   checkSession(actor,claims,this.repository.clock());
   return actor;
  }
@@ -65,14 +65,19 @@ export class CourseApi {
  }
 
  async handle(claims,action,body) {
-  const q=courseRequest(action,body);
+  const v2=action==='publish-v2';
+  const q=courseRequest(v2?'publish':action,body);
   try {
-   if (action==='publish') return await this.#publish(claims,q);
+   if (action==='publish' || v2) return await this.#publish(claims,q,v2);
    if (action==='admit') return await this.#admit(claims,q);
    return await this.repository.transaction(async db=>{
     const actor=await this.#authority(db,claims);
     const {head,snapshot}=await this.#current(db,q.scope,{lock:action==='install'});
     const entry=this.#course(snapshot,q.courseId,q.courseRevisionId);
+    if (entry.course.schemaVersion===2) {
+     if (action!=='get' || !this.contentV2) fail('V2_COURSE_REQUIRED',409);
+     return this.contentV2.courseStatus(db,actor,head,entry);
+    }
     const installations=await this.#installed(db,actor,entry);
     if (action==='install') return this.#confirm(db,actor,q,entry,installations);
     return {
@@ -87,11 +92,11 @@ export class CourseApi {
   }
  }
 
- async #publish(claims,q) {
+ async #publish(claims,q,v2) {
   return this.repository.transaction(async db=>{
-   const actor=await this.#authority(db,claims);
+   const actor=await this.#authority(db,claims,{lock:Boolean(this.capsuleJobs || this.contentV2)});
    if (!publicationRoles.has(actor.role)) fail('PUBLISH_DENIED',403);
-   const requestHash=digest(q),key='course-publication:'+digest([actor.uid,q.requestId]);
+   const requestHash=digest(q),key=(v2?'course-publication-v2:':'course-publication:')+digest([actor.uid,q.requestId]);
    const prior=await readReceipt(db,key);
    if (prior) return replay(prior,requestHash);
    const {head,snapshot}=await this.#current(db,q.scope,{lock:true});
@@ -99,7 +104,14 @@ export class CourseApi {
    const current=snapshot.items.find(item=>item.contentId===q.courseId);
    if (current && !current.course) fail('COURSE_ID_ALREADY_USED',409);
    if ((current?.revisionId??null)!==q.expectedCourseRevisionId) fail('COURSE_REVISION_CHANGED',409);
-   const entry=courseEntry(q.courseId,q.definition,snapshot.items,head.catalogRevision+1);
+   if (current && current.course.schemaVersion!==(v2?2:1)) fail('COURSE_FORMAT_CONFLICT',409);
+   if (q.courseId.startsWith('p22-v2-') || (v2 && !this.contentV2)) fail('V2_COURSE_REQUIRED',409);
+   const entry=courseEntry(q.courseId,q.definition,snapshot.items,head.catalogRevision+1,{v2});
+   if (v2) await this.contentV2.assertCoursePins(db,snapshot,entry);
+   else if (this.capsuleJobs) {
+    const items=new Map(snapshot.items.map(item=>[item.contentId,item]));
+    await this.capsuleJobs.assertArchivePins(db,q.scope,entry.dependencies.map(dep=>items.get(dep.contentId)));
+   }
    const {metadataRevisionId,...metadata}=metadataProjection(current);
    if (metadataRevisionId!==undefined) Object.assign(entry,metadata,{
     metadataRevisionId:metadataRevision(q.scope,entry,metadata),
@@ -127,6 +139,7 @@ export class CourseApi {
    const {head,snapshot}=await this.#current(db,q.scope);
    if (head.snapshotId!==q.snapshotId) fail('PACKAGE_SNAPSHOT_CHANGED',409);
    const entry=this.#course(snapshot,q.courseId,q.courseRevisionId);
+   if (entry.course.schemaVersion===2) fail('V2_COURSE_REQUIRED',409);
    const installed=await this.#installed(db,actor,entry);
    const index=this.#step(entry,installed,q.stepId);
    const step=entry.course.programs[index];

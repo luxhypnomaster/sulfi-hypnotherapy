@@ -8,6 +8,7 @@ import {capturePostgres,restorePostgres,securityTables} from './backup_postgres.
 import {backupHash,emptyGroups} from './backup_storage.mjs';
 import {driveChunkBytes} from './drive_binary.mjs';
 import {digest} from '../core/contracts.mjs';
+import {blobFile} from '../core/capsule_meta_v2.mjs';
 import {transferDescriptor} from '../core/package_manifest.mjs';
 import {checkSession,fail} from '../core/security.mjs';
 
@@ -32,10 +33,39 @@ function mediaIndex(snapshot) {
   index.set(object.sha256,existing??object);
   refs.set(row.content_id+':'+row.revision_id,object);
  }
+ const v2Key=row=>JSON.stringify([row.scope,row.content_id,row.revision_id]);
+ const metas=new Map((snapshot.tables.v2_meta??[]).map(JSON.parse).map(row=>[v2Key(row),row]));
+ const blobs=new Map((snapshot.tables.v2_blobs??[]).map(JSON.parse).map(row=>[row.sha256,row]));
+ const metaRefs=new Map();
+ for (const row of (snapshot.tables.v2_blob_refs??[]).map(JSON.parse)) {
+  const key=v2Key(row),media=blobs.get(row.sha256);
+  if (!metas.has(key) || !media || media.scope!==row.scope || media.byte_length!==row.byte_length || !media.storage_version) {
+   fail('BACKUP_V2_REF_MISSING',422);
+  }
+  if (!metaRefs.has(key)) metaRefs.set(key,[]);
+  metaRefs.get(key).push({sha256:row.sha256,byteLength:row.byte_length,mime:media.mime});
+ }
+ for (const [key,row] of metas) {
+  const files=(metaRefs.get(key)??[]).sort((a,b)=>a.sha256.localeCompare(b.sha256));
+  if (digest(row.payload)!==row.sha256 || row.payload.closureHash!==row.closure_hash ||
+      digest(files)!==digest(row.payload.files)) fail('BACKUP_V2_META_HASH',422);
+  for (const file of files) {
+   const alias=blobFile(file),stored=refs.get(alias.contentId+':'+alias.revisionId);
+   if (!stored || stored.sha256!==file.sha256 || stored.byteLength!==file.byteLength || stored.mime!==file.mime) {
+    fail('BACKUP_V2_REF_MISSING',422);
+   }
+   index.set(file.sha256,stored);
+  }
+ }
  for(const raw of snapshot.tables.snapshots) {
   const row=JSON.parse(raw);
   if(digest(row.payload)!==row.sha || row.id!=='sha256-'+row.sha) fail('BACKUP_CATALOG_HASH',422);
   for(const item of row.payload.items??[]) {
+   if (item.capsuleV2) {
+    const stored=metas.get(v2Key({scope:row.scope,content_id:item.contentId,revision_id:item.revisionId}));
+    if (!stored || stored.sha256!==item.sha256 || stored.closure_hash!==item.capsuleV2.closureHash ||
+        digest(stored.payload.roots)!==digest(item.capsuleV2.roots)) fail('BACKUP_V2_META_HASH',422);
+   }
    if(item.mime===undefined) continue;
    const source=refs.get(item.contentId+':'+item.revisionId);
    if(!source || item.sha256!==source.sha256 || item.byteLength!==source.byteLength || item.mime!==source.mime) {

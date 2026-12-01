@@ -1,12 +1,15 @@
 import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
-import {sign,verify,secret,fail} from './core/security.mjs';
+import {sign,verify,secret,fail,checkSession} from './core/security.mjs';
 import {migrationOperation} from './core/staging_migration.mjs';
 import {driveOAuthBootstrap,driveSetupPath,driveBootstrapWindowMs} from './core/drive_oauth_bootstrap.mjs';
 import {driveRotationPinPath,driveRotationPinWindow,driveRotationPin} from './core/drive_rotation_pin.mjs';
 import {googleDriveOwner} from './adapters/drive_oauth_owner.mjs';
 import {StagingAdmin} from './adapters/staging_admin.mjs';
 import {editMetadataBatch} from './adapters/catalog_metadata_batch.mjs';
+import {CapsuleJobs} from './adapters/capsule_jobs.mjs';
+import {ContentV2} from './adapters/content_v2.mjs';
+import {capability,fields} from './core/capsule_meta_v2.mjs';
 import {CourseApi} from './adapters/course.mjs';
 import {PackageAdmission} from './adapters/package_admission.mjs';
 import {driveProbeControl,driveProbePath} from './core/drive_probe_control.mjs';
@@ -20,10 +23,17 @@ const adminRoutes = new Set(['/_staging/admin/overview','/_staging/admin/install
 const metadataRoutes=new Set(['/_staging/catalog/metadata-preview','/_staging/catalog/metadata-apply']);
 const metadataBatchRoutes=new Set(['/_staging/catalog/metadata-batch-preview','/_staging/catalog/metadata-batch-apply']);
 const courseRoutes=new Set(['/_staging/course/get','/_staging/course/publish','/_staging/course/admit','/_staging/course/install']);
+const v2Prefix='/_staging/content/v2/';
+const v2Actions=new Set(['capabilities','upload-plan','download-plan','course-admit','prepare','publish','install']);
+const proofPrefix='/_staging/capsules/v2/';
+const proofActions=new Set(['submit','status','run']);
+const publishCourseV2='/_staging/course/publish-v2';
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
-export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,capsuleProofs=null,backup=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
- if (capsuleProofs && !packageMedia) fail('CAPSULE_CAPABILITY_REQUIRES_MEDIA');
+export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,capsuleProofs=null,contentV2=null,capsuleJobs=null,backup=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+ if ((capsuleProofs || contentV2 || capsuleJobs) && !packageMedia) fail('CAPSULE_CAPABILITY_REQUIRES_MEDIA');
+ if (contentV2 && (!capsuleJobs || !packageGate)) fail('CAPSULE_V2_CONFIG_REQUIRED');
+ if (contentV2) packageGate.v2=contentV2;
  return async function(req,res) {
   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
   try {
@@ -31,9 +41,13 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
    if (driveProbe && req.url===driveProbePath) return driveProbe(req,reply);
    if (driveSetup && req.url?.startsWith(driveSetupPath) && await driveSetup(req,res)) return;
    if(req.url==='/healthz'){if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});return reply(200,{status:'ok',environment:'staging'});}
+   const contentAction=contentV2 && req.url?.startsWith(v2Prefix) && req.url.slice(v2Prefix.length);
+   const proofAction=capsuleJobs && req.url?.startsWith(proofPrefix) && req.url.slice(proofPrefix.length);
+   const courseV2=courses && contentV2 && req.url===publishCourseV2;
    const backupAction=backup && req.url?.startsWith(backupPrefix) && req.url.slice(backupPrefix.length);
    if(!(backupAction && backupActions.has(backupAction)) && !['/_staging/session/restore','/_staging/session/google','/_staging/catalog/publish',
     '/_staging/catalog/sql-head','/_staging/catalog/snapshot','/_staging/ops/migrate'].includes(req.url)
+    && !v2Actions.has(contentAction) && !proofActions.has(proofAction) && !courseV2
     && !(courses && courseRoutes.has(req.url)) && !(packageMedia && (packageMediaPath(req.url)||metadataRoutes.has(req.url)||metadataBatchRoutes.has(req.url)||req.url==='/_staging/catalog/publish-committed')) && !(packageGate && transferRoutes.has(req.url)) && !(admin && adminRoutes.has(req.url)))return reply(404,{error:'NOT_FOUND'});
    if(packageMedia && req.url==='/_staging/catalog/publish')return reply(404,{error:'NOT_FOUND'});
    if(req.method!=='POST')return reply(405,{error:'METHOD_NOT_ALLOWED'});
@@ -66,7 +80,8 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
    const maxBody=packageMedia && req.url==='/_staging/transfer/upload-chunk'
     ? 4*Math.ceil(driveChunkBytes/3)+2048
     : metadataBatchRoutes.has(req.url) ? 256*1024
-    : req.url==='/_staging/course/publish' ? 160*1024 : 32768;
+    : req.url==='/_staging/course/publish' || courseV2 ? 160*1024
+    : contentAction==='upload-plan' ? 2*1024*1024 : 32768;
    const chunks = [];
    let length = 0;
    for await (const chunk of req) {
@@ -83,12 +98,22 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
     const token = sign({iss:sessionIssuer,aud:'protocol22-staging',kind:'session',sub:s.uid,sid:s.sid,iid:s.iid,rv:s.roleVersion,scopes:s.scopes,iat:clock(),exp},sessionKey);
     return reply(200, googleRestore ? {token, uid:s.uid, role:s.role, expiresAt:exp * 1000} : {token});
    }
+   if(contentAction==='capabilities') {
+    if (!fields(q,'scope')) fail('INVALID_HEAD_REQUEST',422);
+    if (q.scope!=='client:public') fail('SCOPE_DENIED',403);
+    checkSession(await repository.session(claims.sid),claims,clock());
+    return reply(200,{capabilities:[capability,...(courses?['p22.courses.v2']:[])]});
+   }
+   if(contentAction==='course-admit' && !courses) return reply(404,{error:'NOT_FOUND'});
+   if(v2Actions.has(contentAction)) return reply(200,await contentV2.handle(claims,contentAction,q));
+   if(proofActions.has(proofAction)) return reply(200,await capsuleJobs.handle(claims,proofAction,q));
+   if(courseV2) return reply(200,await courses.handle(claims,'publish-v2',q));
    if(courses && courseRoutes.has(req.url)) return reply(200,await courses.handle(claims,req.url.split('/').at(-1),q));
    if(metadataBatchRoutes.has(req.url)) return reply(200,await editMetadataBatch(repository,claims,q,{
     apply:req.url.endsWith('/metadata-batch-apply'),previewKey:sessionKey,
    }));
    if(metadataRoutes.has(req.url)) return reply(200,await repository.editPublicMetadata(claims,q,{apply:req.url.endsWith('/metadata-apply'),previewKey:sessionKey}));
-   if(req.url==='/_staging/catalog/publish-committed') return reply(200,await repository.publish(claims,q,{committedMedia:true,capsuleProofs}));
+   if(req.url==='/_staging/catalog/publish-committed') return reply(200,await repository.publish(claims,q,{committedMedia:true,capsuleProofs:capsuleJobs??capsuleProofs}));
    if(req.url==='/_staging/catalog/sql-head'){
     if(Object.keys(q).some(key=>key!=='scope'))fail('INVALID_HEAD_REQUEST',422);
     const head=await repository.readPublicCatalog(claims,{scope:q.scope});
@@ -114,7 +139,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
    return reply(200,await repository.publish(claims,q));
   }catch(e){
    const status = Number.isInteger(e.status) && e.status >= 400 && e.status <= 599 ? e.status : 503;
-   return reply(status,{error:/^[A-Z][A-Z_]{2,70}$/.test(e.code??'') ? e.code : 'STAGING_UNAVAILABLE'});
+   return reply(status,{error:/^[A-Z][A-Z0-9_]{2,70}$/.test(e.code??'') ? e.code : 'STAGING_UNAVAILABLE'});
   }
  };
 }
@@ -160,6 +185,7 @@ export async function start(env=process.env) {
     driveVault:env.P22_DRIVE_VAULT_MIGRATION==='enabled',
     packageAdmission:env.P22_PACKAGE_MIGRATION==='enabled',
     packageMedia:env.P22_PACKAGE_MEDIA_MIGRATION==='enabled',
+    capsulesV2:env.P22_CAPSULE_V2_MIGRATION==='enabled',
   })
   : null;
  if (pinWindow) {
@@ -195,7 +221,9 @@ export async function start(env=process.env) {
    }});
  }
  const packageGate=enabled && env.P22_PACKAGE_ADMISSION==='enabled' ? new PackageAdmission(repository,{requireCommittedMedia:env.P22_PACKAGE_MEDIA==='enabled'}) : null;
- let packageMedia,driveQuota;
+ let packageMedia,driveQuota,capsuleJobs,contentV2;
+ const filesV2=env.P22_CAPSULE_V2==='enabled';
+ if (filesV2 && (!packageGate || env.P22_PACKAGE_MEDIA!=='enabled')) fail('CAPSULE_CAPABILITY_REQUIRES_MEDIA');
  if (packageGate && env.P22_PACKAGE_MEDIA==='enabled') {
   const key=secret(env.P22_DRIVE_VAULT_KEY),clientId=env.P22_DRIVE_CLIENT_ID,folderId=env.P22_DRIVE_PROBE_FOLDER_ID;
   if (clientId===env.P22_GOOGLE_WEB_AUDIENCE || !/^48133443133-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId ?? '') ||
@@ -208,6 +236,15 @@ export async function start(env=process.env) {
     .catch(error=>{store=undefined;throw error;});
   }
   packageMedia=new PackageMedia(packageGate,getStore,key);
+  if (filesV2) {
+   // Probe the additive profile without applying a migration during startup.
+   const {rows:[schema]}=await pool.query(`SELECT to_regclass('p22_stage26.capsule_proof_jobs') jobs,
+    to_regclass('p22_stage26.v2_plans') plans,to_regclass('p22_stage26.v2_meta') meta,
+    to_regclass('p22_stage26.v2_blob_refs') refs,to_regclass('p22_stage26.v2_blobs') blobs`);
+   if (Object.values(schema).some(value=>!value)) fail('CAPSULE_V2_MIGRATION_REQUIRED');
+   capsuleJobs=new CapsuleJobs(repository,getStore);
+   contentV2=new ContentV2(repository,packageGate,getStore);
+  }
   driveQuota=async()=> (await getStore()).storageQuota();
  }
  let backup;
@@ -218,8 +255,8 @@ export async function start(env=process.env) {
  const server=createServer(handler({
   repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,rotationPin,driveProbe:driveProbeControl(env),enabled,
   admin:enabled && env.P22_STAGING_ADMIN==='enabled' ? new StagingAdmin(repository,{driveQuota}) : null,
-  packageGate,packageMedia,backup,
-  courses:packageMedia && env.P22_COURSES==='enabled' ? new CourseApi(repository,packageGate) : null,
+  packageGate,packageMedia,backup,capsuleJobs,contentV2,
+  courses:packageMedia && env.P22_COURSES==='enabled' ? new CourseApi(repository,packageGate,{capsuleJobs,contentV2}) : null,
   syntheticUntil:synthetic ? Number(env.P22_MIGRATION_UNTIL) : null,
  }));
  const port=Number(env.PORT||3000);if(!Number.isSafeInteger(port)||port<1||port>65535)fail('INVALID_PORT');
