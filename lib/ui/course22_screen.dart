@@ -21,19 +21,25 @@ class Course22Screen extends StatefulWidget {
     super.key,
     required this.controller,
     required this.contentId,
+    this.personal = false,
+    this.transportFactory,
   });
   final SessionController controller;
   final String contentId;
+  final bool personal;
+  final SessionTransport Function()? transportFactory;
   @override
   State<Course22Screen> createState() => _Course22ScreenState();
 }
 
 class _Course22ScreenState extends State<Course22Screen> {
   SessionController get c => widget.controller;
-  late final owner = c.transferOwner;
+  late final String? owner;
+  late final int identityGeneration;
   late final store = Course22Store(
     c.capsules!.database,
     owner: () => c.transferOwner,
+    personal: widget.personal,
   );
   Map<String, dynamic>? course;
   Map<String, Map<String, dynamic>> access = {}, ready = {};
@@ -44,13 +50,17 @@ class _Course22ScreenState extends State<Course22Screen> {
   @override
   void initState() {
     super.initState();
-    c.cloudQueue.addListener(changed);
+    owner = c.transferOwner;
+    identityGeneration = c.diary?.api?.identityGeneration ?? 0;
+    c.addListener(accountChanged);
+    if (!widget.personal) c.cloudQueue.addListener(changed);
     load();
   }
 
   @override
   void dispose() {
-    c.cloudQueue.removeListener(changed);
+    if (!widget.personal) c.cloudQueue.removeListener(changed);
+    c.removeListener(accountChanged);
     super.dispose();
   }
 
@@ -58,16 +68,105 @@ class _Course22ScreenState extends State<Course22Screen> {
     if (mounted) setState(() {});
   }
 
+  bool get sameAccount =>
+      owner == c.transferOwner &&
+      identityGeneration == (c.diary?.api?.identityGeneration ?? 0);
+
+  void accountChanged() {
+    if (mounted && !sameAccount) setState(() {});
+  }
+
   void check() {
-    if (owner != c.transferOwner) {
-      throw const FormatException('ACCOUNT_CHANGED');
+    if (!sameAccount) throw const FormatException('ACCOUNT_CHANGED');
+  }
+
+  /// Personal courses do not grant rights to protected catalog material.
+  /// Until the P22 installed-entitlement gate is integrated, only verified
+  /// local personal programs and their local dependencies may run here.
+  Future<bool> localReady(SessionTemplate t, Map ref) async {
+    if (t.origin != 'personal' ||
+        t.parentRevision != null ||
+        c.policy.isCatalogOriginal('template', t.id) ||
+        ref['revisionId'] != 'local:${t.version}' ||
+        ref['sha256'] != digest22(t.plan.toMap()) ||
+        t.plan.steps.isEmpty) {
+      return false;
     }
+    for (final phase in t.plan.phases ?? []) {
+      for (final child in phase.children) {
+        final id = child.definitionId;
+        if (id == null) continue;
+        final module = c.modules.source(
+          id,
+          child.definitionVersion ?? 0,
+          revision: child.sourceRevision,
+        );
+        if (module == null ||
+            module.origin != 'personal' ||
+            module.parentRevision != null ||
+            c.policy.isCatalogOriginal('module', id)) {
+          return false;
+        }
+      }
+    }
+    for (final step in t.plan.steps) {
+      if (step.kind == StepKind.voiceRecording) return false;
+      if (step.kind != StepKind.audio) continue;
+      final asset = c.asset(step.audioAssetId);
+      if (asset == null ||
+          !asset.isPersonal ||
+          c.policy.isCatalogOriginal('track', asset.id)) {
+        return false;
+      }
+      final file = c.library.fileFor(asset);
+      if (!await file.exists()) return false;
+      if (asset.contentHash != null &&
+          (await sha256.bind(file.openRead()).first).toString() !=
+              asset.contentHash) {
+        return false;
+      }
+      check();
+    }
+    check();
+    return true;
+  }
+
+  Future<void> loadPersonal() async {
+    await c.reload();
+    check();
+    await c.policy.reloadCatalogOrigins();
+    check();
+    await store.syncPersonalDraft(widget.contentId, c.templates, c.runs);
+    check();
+    course = await store.load(widget.contentId);
+    check();
+    ready = {};
+    access = {};
+    for (final raw in course?['definition']['programs'] as List? ?? []) {
+      final ref = raw as Map;
+      final id = ref['contentId'] as String;
+      final t = c.templates.where((t) => t.id == id).firstOrNull;
+      final available = t != null && await localReady(t, ref);
+      check();
+      ready[id] = {
+        'entitled': available,
+        'verified': available,
+        'revisionId': ref['revisionId'],
+        'downloading': false,
+      };
+      access[id] = {'title': t?.name ?? id};
+    }
+    error = null;
   }
 
   Future<void> load() async {
     setState(() => busy = true);
     try {
       check();
+      if (widget.personal) {
+        await loadPersonal();
+        return;
+      }
       course = await store.load(widget.contentId);
       try {
         final remote = await c.project22!.call('project.course', {
@@ -167,10 +266,13 @@ class _Course22ScreenState extends State<Course22Screen> {
           ),
         };
       }
-    } catch (_) {
+    } catch (failure) {
       course = null;
       ready = {};
-      error = 'Готовность курса не подтверждена. Исходные программы и история сохранены.';
+      error = failure is FormatException &&
+              failure.message == 'COURSE_COMPLETED_PREFIX_CHANGED'
+          ? 'Изменён уже пройденный состав. Восстановите порядок завершённых программ; история сохранена.'
+          : 'Готовность курса не подтверждена. Исходные программы и история сохранены.';
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -225,7 +327,11 @@ class _Course22ScreenState extends State<Course22Screen> {
   }
 
   Future<void> start() async {
-    check();
+    if (busy || course == null || !sameAccount) return;
+    if (sessionAudioHandler?.engine?.active == true) {
+      setState(() => error = 'Сначала завершите активную сессию.');
+      return;
+    }
     final ref = store.current(course!, ready);
     if (ref == null) return;
     final t = c.templates.where((t) => t.id == ref['contentId']).firstOrNull;
@@ -254,27 +360,48 @@ class _Course22ScreenState extends State<Course22Screen> {
     SessionEngine? engine;
     try {
       check();
+      if (widget.personal) {
+        // Re-read after the confirmation dialog, never launch a stale choice.
+        await loadPersonal();
+        final current = course == null ? null : store.current(course!, ready);
+        if (current == null ||
+            digest22(current) != digest22(ref) ||
+            c.runs.any((r) => r.active)) {
+          throw const FormatException('COURSE_READY_CHANGED');
+        }
+      }
+      if (!mounted) return;
       await (SessionScope.maybeOf(context)?.player ?? c.preview)?.stop();
-      await c.loadTemplate(t);
+      final selected = c.templates.where((v) => v.id == t.id).firstOrNull;
+      if (selected == null ||
+          (widget.personal && !await localReady(selected, ref))) {
+        throw const FormatException('COURSE_READY_CHANGED');
+      }
       check();
-      engine = sessionAudioHandler != null
-          ? await sessionAudioHandler!.startSession()
-          : SessionEngine(
-              controller: c,
-              transport: JustAudioSessionTransport(),
-            );
-      if (sessionAudioHandler == null) await engine.start();
-      await store.bindExecution(
-        widget.contentId,
-        ref['contentId'],
-        engine.run!,
-      );
+      await c.loadTemplate(selected);
+      check();
+      Future<void> bind(SessionRun run) async {
+        check();
+        await store.bindExecution(widget.contentId, ref['contentId'], run);
+        check();
+      }
+      final handler = sessionAudioHandler;
+      if (handler != null) {
+        engine = await handler.startSession(beforePlayback: bind);
+      } else {
+        engine = SessionEngine(
+          controller: c,
+          transport: widget.transportFactory?.call() ?? JustAudioSessionTransport(),
+        );
+        await engine.start(beforePlayback: bind);
+      }
       if (!mounted) return;
       await Navigator.push<String>(
         context,
         MaterialPageRoute(builder: (_) => RunScreen(engine: engine!)),
       );
       check();
+      await engine.flush();
       final run = engine.run;
       if (run != null) {
         await store.complete(widget.contentId, ref['contentId'], run);
@@ -403,7 +530,7 @@ class _Course22ScreenState extends State<Course22Screen> {
 
   @override
   Widget build(BuildContext context) {
-    if (owner != c.transferOwner) {
+    if (!sameAccount) {
       return const Scaffold(body: Center(child: Text('Аккаунт изменён')));
     }
     final state = course == null ? Rubedo22.gray : store.state(course!, ready),
@@ -428,6 +555,10 @@ class _Course22ScreenState extends State<Course22Screen> {
         padding: const EdgeInsets.all(16),
         children: [
           if (error != null) Text(error!),
+          if (course != null)
+            Text('${course!['cursor']} из ${(course!['definition']['programs'] as List).length} завершено'),
+          if (widget.personal && state == Rubedo22.gray)
+            const Text('Проверьте локальные программы и файлы. Официальные материалы требуют отдельной проверки доступа.'),
           Text(switch (state) {
             Rubedo22.gray => 'Следующая программа не готова',
             Rubedo22.red => 'Следующая программа передаётся или проверяется',
@@ -437,7 +568,8 @@ class _Course22ScreenState extends State<Course22Screen> {
           for (final ref in course?['definition']?['programs'] as List? ?? [])
             ListTile(
               title: Text(
-                access[ref['contentId']]?['card']?['card']?['title'] ??
+                access[ref['contentId']]?['title'] ??
+                    access[ref['contentId']]?['card']?['card']?['title'] ??
                     ref['contentId'],
               ),
               subtitle: Text(
@@ -448,14 +580,16 @@ class _Course22ScreenState extends State<Course22Screen> {
             onPressed: busy || state != Rubedo22.fuchsia ? null : start,
             child: const Text('Начать программу'),
           ),
-          OutlinedButton(
-            onPressed: busy || course == null ? null : download,
-            child: const Text('Установить следующую программу'),
-          ),
-          TextButton(
-            onPressed: busy || course == null ? null : review,
-            child: const Text('Оценить курс — необязательно'),
-          ),
+          if (!widget.personal) ...[
+            OutlinedButton(
+              onPressed: busy || course == null ? null : download,
+              child: const Text('Установить следующую программу'),
+            ),
+            TextButton(
+              onPressed: busy || course == null ? null : review,
+              child: const Text('Оценить курс — необязательно'),
+            ),
+          ],
         ],
       ),
     );
