@@ -1,5 +1,6 @@
 import {createCipheriv,createDecipheriv,createHmac,randomBytes,createHash} from 'node:crypto';
 import {driveChunkBytes} from './drive_binary.mjs';
+import {packageMediaReceiptKey} from '../core/package_manifest.mjs';
 import {digest} from '../core/contracts.mjs';
 import {fail} from '../core/security.mjs';
 
@@ -137,7 +138,7 @@ export class PackageMedia {
  async #finish(claims,body) {
   if (!exact(body,['operationId','manifestHash'])) fail('PACKAGE_OPERATION_INVALID',422);
   return this.admission.withPackage(claims,body,null,async(db,actor,admit,files)=>{
-   const key='package-media:'+digest([actor.uid,actor.iid,admit.operationId]);
+   const key=packageMediaReceiptKey(actor,admit.operationId);
    const prior=(await db.query('SELECT payload FROM p22_stage26.receipts WHERE key=$1',[key])).rows[0];
    if (prior) return prior.payload;
    const states=new Map();

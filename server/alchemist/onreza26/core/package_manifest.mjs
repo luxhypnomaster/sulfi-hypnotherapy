@@ -13,6 +13,7 @@ export const transferDescriptor = file =>
  Number.isSafeInteger(file.byteLength) && file.byteLength>0 && file.byteLength<=maxTotalBytes &&
  typeof file.mime==='string' && mime.test(file.mime);
 export const packageScope = 'client:public';
+export const packageMediaReceiptKey=(actor,operationId)=>'package-media:'+digest([actor.uid,actor.iid,operationId]);
 export const revisionId = value =>
  typeof value === 'string' && /^sha256-[a-f0-9]{64}$/.test(value);
 const exact = (object, keys) =>

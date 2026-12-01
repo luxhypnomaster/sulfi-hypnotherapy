@@ -1,6 +1,6 @@
 import {checkSession,fail} from '../core/security.mjs';
 import {digest} from '../core/contracts.mjs';
-import {identifier,packageManifest,packageScope} from '../core/package_manifest.mjs';
+import {identifier,packageManifest,packageMediaReceiptKey,packageScope} from '../core/package_manifest.mjs';
 
 const authorRoles=new Set(['OWNER','ADMIN','AUTHOR']);
 const ttlSec=900;
@@ -61,6 +61,7 @@ export class PackageAdmission {
    if (seen.has(key(requested))) continue;
    const item=entries.get(key(requested));
    if (item?.sha256!==requested.sha256) fail('PACKAGE_FILE_NOT_PUBLISHED',403);
+   if (item.course) fail('COURSE_STEP_ADMISSION_REQUIRED',409);
    if (!Array.isArray(item.dependencies)) fail('PACKAGE_SNAPSHOT_INTEGRITY');
    seen.add(key(item));
    if (item.mime!==undefined) binaries.set(key(item),item);
@@ -78,7 +79,7 @@ export class PackageAdmission {
    }
   }
  }
- async admit(claims,body) {
+ async admit(claims,body,{course=false}={}) {
   const {files,bytes,fingerprint}=packageManifest(body);
   if (body.renew && !this.requireCommittedMedia) fail('PACKAGE_RENEWAL_UNAVAILABLE',409);
   return this.repository.transaction(async db=>{
@@ -98,6 +99,7 @@ export class PackageAdmission {
     }
     return {...this.#admission(saved),files,bytes};
    }
+   if (body.operationId.startsWith('p22-course-') && !course) fail('COURSE_STEP_ADMISSION_REQUIRED',409);
    if (body.renew) fail('PACKAGE_NOT_FOUND',404);
    if (body.direction==='download') await this.#published(db,body);
    const expires=this.repository.clock()+ttlSec;
@@ -119,7 +121,7 @@ export class PackageAdmission {
    if (!saved) fail('PACKAGE_NOT_FOUND',404);
    this.#check(saved,actor);
    if (this.requireCommittedMedia) {
-    const key='package-media:'+digest([actor.uid,actor.iid,saved.operation_id]);
+    const key=packageMediaReceiptKey(actor,saved.operation_id);
     const receipt=(await db.query('SELECT payload FROM p22_stage26.receipts WHERE key=$1 AND fingerprint=$2',
      [key,saved.manifest_hash])).rows[0]?.payload;
     if (receipt) return {...this.#admission(saved),state:'completed',receipt};

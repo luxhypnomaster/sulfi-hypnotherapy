@@ -49,3 +49,6 @@ P22_BACKUP_PRIVATE_FOLDER_ID=
 P22_BACKUP_LEDGER_DIR=
 P22_BACKUP_LEDGER_KEY=
 P22_BACKUP_ENCRYPTION_KEY=
+
+# P1 staging courses stay disabled until contract review. Requires package media.
+P22_COURSES=off

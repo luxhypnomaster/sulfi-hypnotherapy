@@ -35,10 +35,10 @@ export function parseMetadataEdit(q,apply) {
  return q;
 }
 
+export const metadataRevision=(scope,item,metadata)=>digest({scope,contentId:item.contentId,revisionId:item.revisionId,metadata});
+
 export function projectMetadataEdit(q,actor,item,key) {
- const metadataRevisionId=digest({
-  scope:q.scope,contentId:item.contentId,revisionId:item.revisionId,metadata:q.metadata,
- });
+ const metadataRevisionId=metadataRevision(q.scope,item,q.metadata);
  const preview={
   scope:q.scope,contentId:item.contentId,revisionId:item.revisionId,sha256:item.sha256,
   expectedCatalogRevision:q.expectedCatalogRevision,expectedMetadataRevisionId:q.expectedMetadataRevisionId,

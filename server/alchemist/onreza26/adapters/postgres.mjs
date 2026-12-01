@@ -152,7 +152,7 @@ export class PostgresRepository {
  }
  async publish(claims,{requestId,snapshot,expectedRevision,ratingsRevision=null,ratingsSnapshotHash=null},{committedMedia=false}={}) {
   validateSnapshot(snapshot);
-  const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title','byteLength','mime',...(committedMedia?['capsuleRoots',...catalogMetadataFields]:[])]);
+  const top=new Set(['schemaVersion','scope','catalogRevision','createdAt','items']),itemKeys=new Set(['contentId','revisionId','sha256','dependencies','title','byteLength','mime',...(committedMedia?['capsuleRoots','course',...catalogMetadataFields]:[])]);
   if(Object.keys(snapshot).some(k=>!top.has(k))||snapshot.items.some(r=>(!committedMedia&&!r.contentId.startsWith('synthetic-'))||Object.keys(r).some(k=>!itemKeys.has(k))||((r.mime!==undefined||r.byteLength!==undefined)&&!transferDescriptor(r))||r.dependencies.some(d=>Object.keys(d).some(k=>!['contentId','revisionId','sha256'].includes(k)))))fail(committedMedia?'INVALID_PUBLICATION':'SYNTHETIC_PUBLIC_SCHEMA_REQUIRED',422);
   if (committedMedia && snapshot.items.some(item => item.capsuleRoots !== undefined &&
       (!identifier(item.contentId) || item.mime !== 'application/zip' || item.revisionId !== item.sha256 ||
@@ -196,6 +196,13 @@ export class PostgresRepository {
     const byId=new Map(previous.map(item=>[item.contentId,item]));
     for (const item of snapshot.items) {
      const prior=byId.get(item.contentId);
+     if ((item.course!==undefined || prior?.course!==undefined) &&
+         (!item.course || !prior?.course || prior.revisionId!==item.revisionId ||
+          digest(prior.course)!==digest(item.course) ||
+          digest(prior.dependencies)!==digest(item.dependencies) || prior.sha256!==item.sha256 ||
+          prior.title!==item.title || item.mime!==undefined || item.capsuleRoots!==undefined)) {
+      fail('COURSE_PUBLICATION_REQUIRED',409);
+     }
      if (digest(metadataProjection(item))!==digest(metadataProjection(prior?.revisionId===item.revisionId ? prior : null))) {
       fail('METADATA_CAS_REQUIRED',409);
      }

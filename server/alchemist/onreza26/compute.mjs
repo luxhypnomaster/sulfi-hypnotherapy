@@ -6,6 +6,7 @@ import {driveOAuthBootstrap,driveSetupPath,driveBootstrapWindowMs} from './core/
 import {driveRotationPinPath,driveRotationPinWindow,driveRotationPin} from './core/drive_rotation_pin.mjs';
 import {googleDriveOwner} from './adapters/drive_oauth_owner.mjs';
 import {StagingAdmin} from './adapters/staging_admin.mjs';
+import {CourseApi} from './adapters/course.mjs';
 import {PackageAdmission} from './adapters/package_admission.mjs';
 import {driveProbeControl,driveProbePath} from './core/drive_probe_control.mjs';
 import {DriveBinaryStore,driveChunkBytes} from './adapters/drive_binary.mjs';
@@ -16,9 +17,10 @@ import {driveOAuthVault,vaultDriveCredential} from './adapters/drive_oauth_vault
 const backupPrefix='/_staging/admin/backup/';
 const adminRoutes = new Set(['/_staging/admin/overview','/_staging/admin/installation']);
 const metadataRoutes=new Set(['/_staging/catalog/metadata-preview','/_staging/catalog/metadata-apply']);
+const courseRoutes=new Set(['/_staging/course/get','/_staging/course/publish','/_staging/course/admit','/_staging/course/install']);
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
-export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,backup=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,backup=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
  return async function(req,res) {
   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
   try {
@@ -29,7 +31,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
    const backupAction=backup && req.url?.startsWith(backupPrefix) && req.url.slice(backupPrefix.length);
    if(!(backupAction && backupActions.has(backupAction)) && !['/_staging/session/restore','/_staging/session/google','/_staging/catalog/publish',
     '/_staging/catalog/sql-head','/_staging/catalog/snapshot','/_staging/ops/migrate'].includes(req.url)
-    && !(packageMedia && (packageMediaPath(req.url)||metadataRoutes.has(req.url)||req.url==='/_staging/catalog/publish-committed')) && !(packageGate && transferRoutes.has(req.url)) && !(admin && adminRoutes.has(req.url)))return reply(404,{error:'NOT_FOUND'});
+    && !(courses && courseRoutes.has(req.url)) && !(packageMedia && (packageMediaPath(req.url)||metadataRoutes.has(req.url)||req.url==='/_staging/catalog/publish-committed')) && !(packageGate && transferRoutes.has(req.url)) && !(admin && adminRoutes.has(req.url)))return reply(404,{error:'NOT_FOUND'});
    if(packageMedia && req.url==='/_staging/catalog/publish')return reply(404,{error:'NOT_FOUND'});
    if(req.method!=='POST')return reply(405,{error:'METHOD_NOT_ALLOWED'});
    if(!enabled||!repository)fail('STAGING_SYNTHETIC_DISABLED');
@@ -59,7 +61,8 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
       audience:syntheticRestore?'staging26-bootstrap':'protocol22-staging',
       kind:syntheticRestore?'identity':'session',clock});
    const maxBody=packageMedia && req.url==='/_staging/transfer/upload-chunk'
-    ? 4*Math.ceil(driveChunkBytes/3)+2048 : 32768;
+    ? 4*Math.ceil(driveChunkBytes/3)+2048
+    : req.url==='/_staging/course/publish' ? 160*1024 : 32768;
    const chunks = [];
    let length = 0;
    for await (const chunk of req) {
@@ -76,6 +79,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
     const token = sign({iss:sessionIssuer,aud:'protocol22-staging',kind:'session',sub:s.uid,sid:s.sid,iid:s.iid,rv:s.roleVersion,scopes:s.scopes,iat:clock(),exp},sessionKey);
     return reply(200, googleRestore ? {token, uid:s.uid, role:s.role, expiresAt:exp * 1000} : {token});
    }
+   if(courses && courseRoutes.has(req.url)) return reply(200,await courses.handle(claims,req.url.split('/').at(-1),q));
    if(metadataRoutes.has(req.url)) return reply(200,await repository.editPublicMetadata(claims,q,{apply:req.url.endsWith('/metadata-apply'),previewKey:sessionKey}));
    if(req.url==='/_staging/catalog/publish-committed') return reply(200,await repository.publish(claims,q,{committedMedia:true}));
    if(req.url==='/_staging/catalog/sql-head'){
@@ -208,6 +212,7 @@ export async function start(env=process.env) {
   repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,rotationPin,driveProbe:driveProbeControl(env),enabled,
   admin:enabled && env.P22_STAGING_ADMIN==='enabled' ? new StagingAdmin(repository,{driveQuota}) : null,
   packageGate,packageMedia,backup,
+  courses:packageMedia && env.P22_COURSES==='enabled' ? new CourseApi(repository,packageGate) : null,
   syntheticUntil:synthetic ? Number(env.P22_MIGRATION_UNTIL) : null,
  }));
  const port=Number(env.PORT||3000);if(!Number.isSafeInteger(port)||port<1||port>65535)fail('INVALID_PORT');
