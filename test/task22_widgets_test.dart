@@ -28,6 +28,7 @@ void main() {
           await app.c.project22!.refresh(app.c.cloudQueue);
           await app.drain();
         });
+        final before = (await t.runAsync(() => s.call('control.state', {})))!;
         await show15(
           t,
           app.f,
@@ -35,11 +36,24 @@ void main() {
           size: const Size(360, 640),
         );
         await io15(t);
+        // The approved overview no longer relabels the legacy count of all
+        // published items as a program count. All seven cards are scrollable.
         for (final section in admin22Sections) {
-          expect(find.byKey(Key('admin22-${section.$1}')), findsOneWidget);
+          final row = find.byKey(Key('admin22-${section.$1}'));
+          await t.scrollUntilVisible(row, 180,
+              scrollable: find.byType(Scrollable).first);
+          expect(row, findsOneWidget);
+          if (section.$1 == 'catalog') {
+            expect(find.text('Программы: Нет данных'), findsOneWidget);
+            expect(find.text('Опубликовано: 1'), findsNothing);
+          }
+          if (section.$1 == 'server') {
+            expect(find.text('KV: Нет данных'), findsOneWidget);
+            expect(find.text('Storage: Нет данных'), findsOneWidget);
+          }
         }
-        expect(find.textContaining('Опубликовано: 1'), findsWidgets);
-        expect(find.textContaining('Storage: нет данных'), findsOneWidget);
+        final after = (await t.runAsync(() => s.call('control.state', {})))!;
+        expect(after['counts']['project.overview'], before['counts']['project.overview']);
         expect(find.byType(TabBar), findsNothing);
         expect(
           adminState22({
@@ -52,6 +66,8 @@ void main() {
         );
         expect(t.takeException(), null);
         await capture15(t, 'task22-admin-seven-sections');
+        await t.scrollUntilVisible(find.byKey(const Key('admin22-statistics')), -180,
+          scrollable: find.byType(Scrollable).first);
         await t.ensureVisible(find.byKey(const Key('admin22-statistics')));
         await t.tap(find.byKey(const Key('admin22-statistics')));
         await t.pumpAndSettle();
