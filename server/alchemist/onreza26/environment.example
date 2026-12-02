@@ -42,6 +42,14 @@ P22_PACKAGE_MEDIA_MIGRATION=disabled
 
 P22_STAGING_ADMIN=disabled
 
+# C7 profile. Additive migration and activation are explicit, separately from IAM writes and events.
+P22_ADMIN_V1=disabled
+P22_ADMIN_V1_MIGRATION=disabled
+P22_ADMIN_EVENTS=disabled
+P22_ADMIN_IAM_WRITES=disabled
+# Optional separate protected HMAC key for exact verified-email lookup.
+P22_IAM_LOOKUP_KEY=
+
 # G27-10. Explicit STAGING-only activation after checking private destination
 # and a persistent 0700 ledger mount outside the database recovery scope.
 P22_BACKUP=disabled

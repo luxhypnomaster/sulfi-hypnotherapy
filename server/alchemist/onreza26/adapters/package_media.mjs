@@ -4,6 +4,7 @@ import {packageMediaReceiptKey} from '../core/package_manifest.mjs';
 import {digest} from '../core/contracts.mjs';
 import {fail} from '../core/security.mjs';
 import {v2Operation} from './package_admission.mjs';
+import {recordTransfer,recordTransferFailure,transferFailureCodes} from './admin_facts.mjs';
 
 export const packageMediaRoutes=new Set(['open-upload','upload-offset','upload-chunk','commit-upload','read-chunk','finish-download','finish-package']);
 const prefix='/_staging/transfer/';
@@ -131,7 +132,18 @@ export class PackageMedia {
   const fields=dataFields[action];
   if (!fields || !exact(body,[...refFields,...fields])) fail('PACKAGE_OPERATION_INVALID',422);
   const ref=Object.fromEntries(refFields.map(key=>[key,body[key]]));
-  const result=await (action==='open-upload'?this.#open(claims,ref):this.#transfer(claims,action,ref,body));
+  let result;
+  try {result=await (action==='open-upload'?this.#open(claims,ref):this.#transfer(claims,action,ref,body));}
+  catch(error) {
+   const repository=this.admission.repository;
+   if(repository.adminV1&&transferFailureCodes.has(error.code)) {
+    // The failed transport transaction has rolled back. Record only a fresh,
+    // authorized observation of the exact admitted operation, never request bytes.
+    await this.admission.withFile(claims,ref,null,(db,actor,admit)=>
+     recordTransferFailure(repository,db,actor,admit,error.code));
+   }
+   throw error;
+  }
   // Recheck authoritative state after I/O, before disclosing bytes or provider capability.
   await this.admission.authorizeFile(claims,ref);
   return result;
@@ -166,6 +178,7 @@ export class PackageMedia {
    const receipt={receiptId:key,operationId:admit.operationId,manifestHash:admit.manifestHash,
     direction:admit.direction,files:files.length,verified:true};
    await db.query('INSERT INTO p22_stage26.receipts(key,fingerprint,payload) VALUES ($1,$2,$3)',[key,admit.manifestHash,receipt]);
+   await recordTransfer(this.admission.repository,db,actor,receipt);
    return receipt;
   });
  }

@@ -24,6 +24,7 @@ import {capturePostgres,restorePostgres} from '../adapters/backup_postgres.mjs';
 import {digest} from '../core/contracts.mjs';
 import {inspectMeta} from '../core/capsule_meta_v2.mjs';
 import {sign} from '../core/security.mjs';
+import {AdminV1} from '../adapters/admin_v1.mjs';
 
 const scope='client:public',load=name=>readFile(new URL('fixtures/'+name,import.meta.url));
 const postContent='/content/v2/',postProof='/capsules/v2/',transfer='/transfer/';
@@ -52,9 +53,10 @@ function metaFixture(title,index,items) {
 const X=metaFixture('Программа X',0,[media[0]]),Y=metaFixture('Программа Y',1,[media[0],media[1]]);
 const Aac=metaFixture('Личная запись',0,[media[2]]);
 
-async function setup(t,{enabled=true,inject}={}) {
+async function setup(t,{enabled=true,inject,adminV1=false}={}) {
  const f=await fixture({inject});t.after(f.close);await f.owner();
- await f.repo.migrate(enabled?{capsulesV2:true}:{packageMedia:true});
+ await f.repo.migrate({...enabled?{capsulesV2:true}:{packageMedia:true},adminV1});
+ f.repo.adminV1=adminV1;
  const second=f.claims(await f.repo.restore(f.proof(),'owner-other-iid','owner-other-login',{allowNew:true}));
  const client=f.claims(await f.repo.restore(f.proof('synthetic-client'),'client-iid','client-login',{allowNew:true}));
  const drive=driveFixture(f.clock),store=async()=>drive.store;
@@ -63,7 +65,8 @@ async function setup(t,{enabled=true,inject}={}) {
  const contentV2=enabled?new ContentV2(f.repo,packageGate,store):null;
  const courses=new CourseApi(f.repo,packageGate,{capsuleJobs,contentV2});
  const server=createServer(handler({repository:f.repo,sessionKey:f.key,enabled:true,clock:f.clock,
-  packageGate,packageMedia,capsuleJobs,contentV2,courses})).listen(0,'127.0.0.1');
+  packageGate,packageMedia,capsuleJobs,contentV2,courses,
+  adminV1:adminV1?new AdminV1(f.repo,{key:f.key,eventsEnabled:true}):null})).listen(0,'127.0.0.1');
  await once(server,'listening');t.after(()=>server.close());
  let owner=f.claims(f.session);
  async function post(url,body,actor=owner,status=200) {
@@ -197,6 +200,12 @@ test('HTTP and SQL reuse exact valid MP3 X/Y and AAC-LC without ZIP, with stale/
  const checked=await backup.handle(f.actor,'restore-test',{backupId:backupReceipt.backupId,requestId:'v2-restore'});
  assert.equal(checked.restore.mediaVerified,3);assert.equal(checked.restore.rows.v2_blob_refs,4);
  assert.equal(checked.restore.activeSessions,0);
+ const summary=await backup.adminSummary(f.actor);
+ assert.equal(summary.lastBackup.backupId,backupReceipt.backupId);
+ assert.equal(summary.integrity.backupId,backupReceipt.backupId);
+ assert.equal(summary.lastRestoreTest.status,'PASS');
+ assert.equal(summary.lastRestoreTest.lastPass.backupId,backupReceipt.backupId);
+ assert.equal(summary.lastRealRecovery,null);
 
  const restored=new PGlite();t.after(()=>restored.close());
  const result=await restorePostgres(state,{query:async(sql,args)=>args===undefined?(await restored.exec(sql)).at(-1):restored.query(sql,args),exec:sql=>restored.exec(sql)});
@@ -322,4 +331,104 @@ test('META exact track/module/template roots match verified ZIP, and unchanged c
  const db={query(){throw Error('must not query proof for an unchanged archive');}};
  await processor.assertCatalogChange(db,{scope,items:items.map(x=>({...x,title:'Changed metadata'}))},new Map(items.map(x=>[x.contentId,x])),session);
  assert.equal(read,0);
+});
+
+test('C7 ratings and statistics use actual V2 publication, transfer and installation receipts',async t=>{
+ const f=await setup(t,{adminV1:true}),common=media[0].file;
+ const p=await f.post(postContent+'upload-plan',planRequest('X',X));
+ const pub=await publish(f,p,await f.packet(p,X.content),0);
+ const programId=p.meta.roots[0].logicalId;
+ const pin={programId,contentId:pub.pin.contentId,revisionId:pub.pin.revisionId};
+ const target={...pin,ratingEpochId:'initial'};
+ const plan=(id,pin,snapshotId,present,actor)=>f.post(postContent+'download-plan',{scope,requestId:id,snapshotId,pin,present},actor);
+ const ratings=(path,body,actor,status)=>f.post('/ratings/v1/'+path,body,actor,status);
+ const answer=(id,overall,completedAt=f.clock()*1000,tgt=target)=>({eventId:id,target:tgt,completedAt,
+  outcome:'COMPLETED',answers:{immersion:null,comfort:3,result:null,overall}});
+ const stats=()=>f.post('/admin/statistics',{from:null,to:null});
+ const binary=await plan('first-install',pub.pin,pub.head.snapshotId,[],f.client);
+ const exactFile=binary.transfer.manifest.files[0];
+ const ref={operationId:binary.operationId,manifestHash:binary.transfer.manifestHash,
+  contentId:exactFile.contentId,revisionId:exactFile.revisionId};
+ const locator=[...f.drive.objects.keys()][0];
+ const original=f.drive.objects.get(locator);
+ f.drive.objects.delete(locator);
+ for(let i=0;i<2;i++) assert.equal((await f.post(transfer+'read-chunk',{...ref,offset:0,length:common.byteLength},f.client,404)).error,
+  'DRIVE_FILE_NOT_FOUND');
+ assert.equal((await stats()).activeTransferErrors,1);
+ f.drive.objects.set(locator,original);
+ const transferReceipt=await f.packet(binary,{},f.client);
+ assert.equal((await stats()).activeTransferErrors,0);
+ assert.equal((await stats()).downloads,1);
+ assert.equal((await stats()).confirmedProgramInstalls,0);
+ assert.equal((await ratings('ingest',answer('before-install',4),f.client,409)).error,'RATING_INSTALL_EVIDENCE_REQUIRED');
+ const install=await f.post(postContent+'install',installRequest(binary,transferReceipt),f.client);
+ assert.equal((await f.post(postContent+'install',installRequest(binary,transferReceipt),f.client)).receiptId,install.receiptId);
+ assert.equal((await ratings('read',pin,f.client)).rating.state,'NO_RATINGS');
+ assert.equal((await ratings('ingest',answer('author-self-test',5),f.actor,403)).error,'RATING_NOT_INDEPENDENT');
+ assert.equal((await ratings('ingest',{...answer('bad',5),outcome:'INTERRUPTED'},f.client,422)).error,'RATING_EVENT_INVALID');
+ const first=await ratings('ingest',answer('first',2),f.client);
+ assert.deepEqual(await ratings('ingest',answer('first',2),f.client),first);
+ const sparse=await ratings('read',pin,f.client);
+ assert.equal(sparse.rating.state,'INSUFFICIENT');
+ assert.equal(sparse.rating.count,undefined);
+ assert.equal(sparse.rating.scoreSum,undefined);
+ for(let i=1;i<=4;i++) {
+  const who=f.claims(await f.repo.restore(f.proof('synthetic-rating-'+i),'reader-'+i,'login-'+i,{allowNew:true}));
+  const all=await plan('install-'+i,pub.pin,pub.head.snapshotId,[common],who);
+  assert.equal(all.transfer,null);
+  await f.post(postContent+'install',installRequest(all,null),who);
+  await ratings('ingest',answer('vote-'+i,3+i%2),who);
+  if(i<4) assert.deepEqual(await ratings('read',pin,who),sparse);
+ }
+ const rated=await ratings('read',pin,f.client);
+ assert.equal(rated.rating.state,'VISIBLE');
+ assert.equal(rated.rating.count,5);
+ assert.equal(rated.rating.scoreSum,16);
+ assert.equal(rated.ratingHash,digest(rated.rating));
+ f.advance(1);
+ const later={...answer('later',null),answers:{immersion:5,comfort:null,result:4,overall:null}};
+ await ratings('ingest',later,f.client);
+ await ratings('ingest',answer('older',1,f.clock()*1000-2000),f.client);
+ assert.deepEqual(await ratings('read',pin,f.client),rated);
+ const detail=await f.post('/admin/ratings-detail',{programId,ratingEpochId:'initial'});
+ assert.equal(detail.scales.immersion.count,1);
+ assert.equal(detail.scales.overall.count,5);
+ assert.equal(detail.scales.overall.average,3.2);
+ assert.equal(detail.releases[0].revisionId,pin.revisionId);
+
+ const alt=await f.post(postContent+'upload-plan',planRequest('X-alias',X,pub.head.snapshotId));
+ const changed=await publish(f,alt,null,1);
+ const secondDevice=f.claims(await f.repo.restore(f.proof('synthetic-client'),'client-new-device','login2',{allowNew:true}));
+ const again=await plan('same-program',changed.pin,changed.head.snapshotId,[common],secondDevice);
+ await f.post(postContent+'install',installRequest(again,null),secondDevice);
+ const totals=await stats();
+ assert.deepEqual([totals.uploads,totals.downloads,totals.confirmedProgramInstalls,totals.receivedRatings],[1,1,5,7]);
+ assert.equal((await f.post('/admin/catalog-detail',{})).published.programs,1);
+ const checked=await f.post('/admin/catalog-integrity',{requestId:'v2-integrity',expectedSnapshotId:changed.head.snapshotId});
+ assert.equal(checked.status,'PASS');assert.equal(checked.checkedMediaBindings,2);
+ const advance={requestId:'major-change',target};
+ const epoch=await ratings('epoch',advance,f.actor);
+ assert.deepEqual(await ratings('epoch',advance,f.actor),epoch);
+ const republish=await f.post(postContent+'upload-plan',planRequest('X-alias',X,changed.head.snapshotId,'old-alias-republish'));
+ assert.equal((await publish(f,republish,null,2)).head.snapshotId,changed.head.snapshotId);
+ assert.equal((await ratings('read',{programId,contentId:'X-alias',revisionId:changed.pin.revisionId},f.client)).rating.ratingEpochId,'initial');
+ const fresh=await ratings('read',pin,f.client);
+ assert.equal(fresh.rating.ratingEpochId,epoch.ratingEpochId);
+ assert.equal(fresh.rating.state,'NO_RATINGS');
+ assert.ok(fresh.rating.ratingRevision>rated.rating.ratingRevision);
+ await ratings('ingest',answer('late-old-epoch',5),secondDevice);
+ assert.equal((await ratings('read',pin,f.client)).rating.state,'NO_RATINGS');
+ assert.equal((await f.post('/admin/ratings-detail',{programId,ratingEpochId:'initial'})).scales.overall.count,5);
+ await ratings('ingest',answer('new-epoch',4,f.clock()*1000,{...target,ratingEpochId:epoch.ratingEpochId}),f.client);
+ assert.equal((await ratings('read',pin,f.client)).rating.state,'INSUFFICIENT');
+ const sameHead=await f.post('/catalog/sql-head',{scope},f.client);
+ assert.equal(sameHead.head.snapshotId,changed.head.snapshotId);
+ const archive=await capturePostgres(f.repo,async()=>{});
+ assert.equal(archive.tables.admin_rating_events.length,9);
+ assert.equal(archive.tables.admin_program_installs.length,5);
+ const isolated=new PGlite();t.after(()=>isolated.close());
+ const restored=await restorePostgres(archive,isolated);
+ assert.equal(restored.rows.admin_rating_events,9);
+ assert.equal(restored.rows.admin_rating_votes,14);
+ assert.equal(restored.activeSessions,0);
 });

@@ -3,6 +3,7 @@ import {courseEntry,courseRequest,courseProgramManifest,publicationRoles} from '
 import {metadataProjection,metadataRevision} from '../core/catalog_metadata.mjs';
 import {packageMediaReceiptKey} from '../core/package_manifest.mjs';
 import {checkSession,fail} from '../core/security.mjs';
+import {recordProgramInstall} from './admin_facts.mjs';
 
 const authorityKey=actor=>[actor.uid,actor.iid,actor.roleVersion,actor.installationGeneration];
 const programKey=step=>({
@@ -193,6 +194,7 @@ export class CourseApi {
   if (!installed[index]) {
    // Keep the canonical account for future distinct program counts without exposing it.
    await insertReceipt(db,installedId,digest(program),{accountUid:actor.uid,receipt});
+   await recordProgramInstall(this.repository,db,actor,receipt,{legacyProgramId:program.programId});
   } else if (q.transferReceiptId!==previousTransfer) {
    // Preserve the installation event and advance only the deterministic transfer
    // slot, so a later report of local loss starts a fresh job.

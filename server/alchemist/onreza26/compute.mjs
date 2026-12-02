@@ -1,11 +1,13 @@
 import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
 import {sign,verify,secret,fail,checkSession} from './core/security.mjs';
+import {digest} from './core/contracts.mjs';
 import {migrationOperation} from './core/staging_migration.mjs';
 import {driveOAuthBootstrap,driveSetupPath,driveBootstrapWindowMs} from './core/drive_oauth_bootstrap.mjs';
 import {driveRotationPinPath,driveRotationPinWindow,driveRotationPin} from './core/drive_rotation_pin.mjs';
 import {googleDriveOwner} from './adapters/drive_oauth_owner.mjs';
 import {StagingAdmin} from './adapters/staging_admin.mjs';
+import {AdminV1,adminV1Routes} from './adapters/admin_v1.mjs';
 import {editMetadataBatch} from './adapters/catalog_metadata_batch.mjs';
 import {CapsuleJobs} from './adapters/capsule_jobs.mjs';
 import {ContentV2} from './adapters/content_v2.mjs';
@@ -30,7 +32,7 @@ const proofActions=new Set(['submit','status','run']);
 const publishCourseV2='/_staging/course/publish-v2';
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
-export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,capsuleProofs=null,contentV2=null,capsuleJobs=null,backup=null,admin=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,capsuleProofs=null,contentV2=null,capsuleJobs=null,backup=null,admin=null,adminV1=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
  if ((capsuleProofs || contentV2 || capsuleJobs) && !packageMedia) fail('CAPSULE_CAPABILITY_REQUIRES_MEDIA');
  if (contentV2 && (!capsuleJobs || !packageGate)) fail('CAPSULE_V2_CONFIG_REQUIRED');
  if (contentV2) packageGate.v2=contentV2;
@@ -45,9 +47,10 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
    const proofAction=capsuleJobs && req.url?.startsWith(proofPrefix) && req.url.slice(proofPrefix.length);
    const courseV2=courses && contentV2 && req.url===publishCourseV2;
    const backupAction=backup && req.url?.startsWith(backupPrefix) && req.url.slice(backupPrefix.length);
+   const adminAction=adminV1 && adminV1Routes.get(req.url);
    if(!(backupAction && backupActions.has(backupAction)) && !['/_staging/session/restore','/_staging/session/google','/_staging/catalog/publish',
     '/_staging/catalog/sql-head','/_staging/catalog/snapshot','/_staging/ops/migrate'].includes(req.url)
-    && !v2Actions.has(contentAction) && !proofActions.has(proofAction) && !courseV2
+    && !v2Actions.has(contentAction) && !proofActions.has(proofAction) && !courseV2 && !adminAction
     && !(courses && courseRoutes.has(req.url)) && !(packageMedia && (packageMediaPath(req.url)||metadataRoutes.has(req.url)||metadataBatchRoutes.has(req.url)||req.url==='/_staging/catalog/publish-committed')) && !(packageGate && transferRoutes.has(req.url)) && !(admin && adminRoutes.has(req.url)))return reply(404,{error:'NOT_FOUND'});
    if(packageMedia && req.url==='/_staging/catalog/publish')return reply(404,{error:'NOT_FOUND'});
    if(req.method!=='POST')return reply(405,{error:'METHOD_NOT_ALLOWED'});
@@ -79,6 +82,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
       kind:syntheticRestore?'identity':'session',clock});
    const maxBody=packageMedia && req.url==='/_staging/transfer/upload-chunk'
     ? 4*Math.ceil(driveChunkBytes/3)+2048
+    : adminAction ? 8192
     : metadataBatchRoutes.has(req.url) ? 256*1024
     : req.url==='/_staging/course/publish' || courseV2 ? 160*1024
     : contentAction==='upload-plan' ? 2*1024*1024 : 32768;
@@ -125,6 +129,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
     return reply(200,{snapshot});
    }
    if(backupAction && backupActions.has(backupAction)) return reply(200,await backup.handle(claims,backupAction,q));
+   if(adminAction) return reply(200,await adminV1.handle(claims,adminAction,q));
    if(adminRoutes.has(req.url)){
     return reply(200,req.url.endsWith('/overview') ? await admin.overview(claims,q)
      : await admin.setInstallation(claims,q));
@@ -149,6 +154,7 @@ export async function start(env=process.env) {
  const google=env.P22_STAGING_GOOGLE==='enabled';
  if (synthetic && google) fail('IDENTITY_MODE_CONFLICT');
  const enabled=synthetic || google;
+ const adminV1Enabled=enabled && env.P22_STAGING_ADMIN==='enabled' && env.P22_ADMIN_V1==='enabled';
  const driveDeadline=Number(env.P22_DRIVE_BOOTSTRAP_UNTIL_MS);
  const startupTime=Date.now();
  const configureDrive=env.P22_DRIVE_BOOTSTRAP==='enabled' &&
@@ -161,10 +167,11 @@ export async function start(env=process.env) {
  }
  if(enabled){
   let ownerSubjects;
+  const iamLookupKey=adminV1Enabled && env.P22_IAM_LOOKUP_KEY ? secret(env.P22_IAM_LOOKUP_KEY) : null;
   if (google) {
    const {createGoogleIdentityVerifier,parseOwnerSubjects} = await import('./adapters/google_identity.mjs');
    ownerSubjects = parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS);
-   verifyGoogleIdentity = createGoogleIdentityVerifier({audience:env.P22_GOOGLE_WEB_AUDIENCE});
+   verifyGoogleIdentity = createGoogleIdentityVerifier({audience:env.P22_GOOGLE_WEB_AUDIENCE,includeVerifiedEmail:!!iamLookupKey});
    sessionKey = secret(env.P22_GOOGLE_SESSION_KEY);
   } else {
    identityKey=secret(env.P22_SYNTHETIC_IDENTITY_KEY);sessionKey=secret(env.P22_SYNTHETIC_SESSION_KEY);
@@ -175,7 +182,12 @@ export async function start(env=process.env) {
   const {PostgresRepository}=await import('./adapters/postgres.mjs');
   repository=new PostgresRepository(pool,{
    googleAudience:google ? env.P22_GOOGLE_WEB_AUDIENCE : null, ownerSubjects,
-   syntheticOwner:synthetic ? env.P22_SYNTHETIC_OWNER_SUBJECT : null});
+   syntheticOwner:synthetic ? env.P22_SYNTHETIC_OWNER_SUBJECT : null,adminV1:adminV1Enabled,iamLookupKey});
+  if(iamLookupKey?.equals(sessionKey)||iamLookupKey&&identityKey?.equals(iamLookupKey)) fail('DISTINCT_KEYS_REQUIRED');
+  if(adminV1Enabled) {
+   const {rows:[schema]}=await pool.query("SELECT to_regclass('p22_stage26.admin_tracking') AS tracking");
+   if(!schema?.tracking) fail('ADMIN_V1_MIGRATION_REQUIRED');
+  }
   // Migrations are explicit, never run on startup or against a generic DATABASE_URL.
  }
  const applyMigration = synthetic && env.P22_MIGRATION_MODE === 'window'
@@ -186,6 +198,7 @@ export async function start(env=process.env) {
     packageAdmission:env.P22_PACKAGE_MIGRATION==='enabled',
     packageMedia:env.P22_PACKAGE_MEDIA_MIGRATION==='enabled',
     capsulesV2:env.P22_CAPSULE_V2_MIGRATION==='enabled',
+    adminV1:env.P22_ADMIN_V1_MIGRATION==='enabled',
   })
   : null;
  if (pinWindow) {
@@ -255,6 +268,9 @@ export async function start(env=process.env) {
  const server=createServer(handler({
   repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,rotationPin,driveProbe:driveProbeControl(env),enabled,
   admin:enabled && env.P22_STAGING_ADMIN==='enabled' ? new StagingAdmin(repository,{driveQuota}) : null,
+  adminV1:adminV1Enabled ? new AdminV1(repository,{key:sessionKey,backup,driveQuota,
+   driveBinding:driveQuota?digest(['storage-quota',env.P22_DRIVE_CLIENT_ID,env.P22_DRIVE_PROBE_FOLDER_ID]):null,
+   eventsEnabled:env.P22_ADMIN_EVENTS==='enabled',iamWritesEnabled:env.P22_ADMIN_IAM_WRITES==='enabled'}) : null,
   packageGate,packageMedia,backup,capsuleJobs,contentV2,
   courses:packageMedia && env.P22_COURSES==='enabled' ? new CourseApi(repository,packageGate,{capsuleJobs,contentV2}) : null,
   syntheticUntil:synthetic ? Number(env.P22_MIGRATION_UNTIL) : null,

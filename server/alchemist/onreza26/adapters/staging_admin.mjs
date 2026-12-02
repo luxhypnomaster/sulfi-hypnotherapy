@@ -8,7 +8,7 @@ export class StagingAdmin {
   this.driveQuota=driveQuota;
  }
  async #authority(claims, db, ownerOnly=false) {
-  const actor=await this.repository.session(claims.sid,db);
+  const actor=ownerOnly ? await this.repository.lockedSession(claims.sid,db) : await this.repository.session(claims.sid,db);
   checkSession(actor,claims,this.repository.clock());
   if (actor.role!=='OWNER' && (ownerOnly || actor.role!=='ADMIN')) fail('ADMIN_SCOPE_DENIED',403);
   return actor;

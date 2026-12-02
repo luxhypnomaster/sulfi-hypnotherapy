@@ -11,6 +11,9 @@ const migrations = {
  '005': ['005_package_admission.sql',['package_admissions']],
  '006': ['006_package_media.sql',['package_media','published_media','catalog_media_revisions']],
  '007': ['007_capsules_v2.sql',['capsule_proof_jobs','v2_blobs','v2_meta','v2_blob_refs','v2_plans']],
+ '008': ['008_admin_v1.sql',['admin_tracking','admin_drive_observations','admin_accounts','admin_account_rollups','admin_transfer_facts','admin_programs',
+  'admin_program_releases','admin_rating_epochs','admin_install_releases','admin_program_installs','admin_rating_events',
+  'admin_rating_votes','admin_contact_events','admin_contact_ack','admin_rate','admin_incidents','admin_incident_ack']],
 };
 const excluded = new Set(['drive_oauth_vault']);
 const mandatory = new Set(['001','003']);
@@ -152,6 +155,8 @@ export async function restorePostgres(snapshot,db) {
    UPDATE ${schema}.capsule_proof_jobs SET state='rejected',error='CAPSULE_RESTORE_REAUTHORIZE',
     lease_id=NULL,lease_until=0 WHERE state IN ('pending','retry','running');`);
   if(ids.includes('002')) await db.exec(`UPDATE ${schema}.billing_cache SET lease_id=NULL,lease_until=0`);
+  if(ids.includes('008')) await db.exec(`UPDATE ${schema}.admin_account_rollups SET dirty=true;
+   UPDATE ${schema}.admin_drive_observations SET lease_id=NULL,lease_until_ms=0`);
   const counts=(await db.query(`SELECT
    (SELECT count(*)::int FROM ${schema}.authority WHERE role<>'CLIENT' OR can_manage_subordinate_roles) AS "activePrivileges",
    (SELECT count(*)::int FROM ${schema}.sessions WHERE NOT revoked) AS "activeSessions",

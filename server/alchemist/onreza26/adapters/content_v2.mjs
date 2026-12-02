@@ -4,6 +4,7 @@ import {identifier,packageMediaReceiptKey,packageScope,revisionId} from '../core
 import {metadataProjection,metadataRevision} from '../core/catalog_metadata.mjs';
 import {checkSession,fail} from '../core/security.mjs';
 import {packageTtlSec,v2Operation} from './package_admission.mjs';
+import {recordProgramInstall,recordProgramRelease} from './admin_facts.mjs';
 
 const publisher=role=>['OWNER','ADMIN'].includes(role);
 const receipt=async(db,key)=>(await db.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[key])).rows[0];
@@ -282,6 +283,8 @@ export class ContentV2 {
     await db.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[installation,digest(current),payload]);
    }
    await insertReceipt(db,key,digest(q),payload);
+   if (publish) await recordProgramRelease(this.repository,db,actor,p.pin,p.meta);
+   if (install) await recordProgramInstall(this.repository,db,actor,payload,{pin:p.pin});
    return payload;
   });
  }

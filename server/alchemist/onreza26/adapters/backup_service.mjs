@@ -364,6 +364,33 @@ export class BackupService {
    dirty:state.dirty,policy:state.policy??{...defaults,criticalIntervalMs:this.criticalIntervalMs}};
  }
 
+ async adminSummary(claims) {
+  // Use only the independently protected ledger. Do not query or wake Drive here.
+  await this.#authority(claims);
+  return this.ledger.run(async state=>{
+   const actor=await this.#authority(claims);
+   const records=Object.values(state.records);
+   const latest=(field,at)=>records.filter(record=>record[field]).reduce((last,record)=>
+    !last||record[field][at]>last[field][at]?record:last,null);
+   const current=records.reduce((last,record)=>!last||record.createdAt>last.createdAt?record:last,null);
+   const integrity=latest('integrity','at'),restore=latest('restore','at');
+   const recovery=state.events.findLast(event=>event.action==='emergency-recovery');
+   const acknowledged=new Set(state.events.filter(event=>event.action==='ack'&&event.actor===actor.uid).map(event=>event.ackFor));
+   const unseen=state.events.some(event=>event.action==='emergency-recovery'&&!acknowledged.has(event.eventId));
+   const check=(record,field)=>{
+    if(!record) return null;
+    const lastPass=state.events.findLast(event=>event.status==='PASS'&&(field==='restore'?
+     event.receipt?.stage==='restore-test': ['verify','integrity','restore-test'].includes(event.receipt?.stage)));
+    return {backupId:record.backupId,status:record[field].status,at:record[field].at,
+     lastPass:lastPass?{backupId:lastPass.backupId,at:lastPass.receipt?.restore?.at??lastPass.at}:null};
+   };
+   return {lastBackup:current?{backupId:current.backupId,status:'VERIFIED_COPY',at:current.createdAt}:null,
+    integrity:check(integrity,'integrity'),lastRestoreTest:check(restore,'restore'),
+    lastRealRecovery:recovery?{backupId:recovery.backupId,status:recovery.status,at:recovery.at,unseen}:
+     state.historyKnown?{status:'NOT_PERFORMED',at:null,unseen:false}:null};
+  });
+ }
+
  async handle(claims,action,body) {
   if(!backupActions.has(action)) fail('BACKUP_ACTION_INVALID',404);
   const fields={list:[],create:['requestId'],tick:['requestId'],ack:['requestId','eventId'],

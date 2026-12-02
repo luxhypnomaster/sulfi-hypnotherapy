@@ -5,7 +5,7 @@ export const googleIssuer = 'https://accounts.google.com';
 export const googleSubject = /^[A-Za-z0-9_-]{1,200}$/;
 
 export function createGoogleIdentityVerifier({
- audience, clock = () => Math.floor(Date.now() / 1000), client = new OAuth2Client(),
+ audience, clock = () => Math.floor(Date.now() / 1000), client = new OAuth2Client(),includeVerifiedEmail=false,
 }) {
  if (typeof audience !== 'string' || !/^[\w-]+\.apps\.googleusercontent\.com$/.test(audience)) {
   fail('GOOGLE_AUDIENCE_REQUIRED');
@@ -32,7 +32,8 @@ export function createGoogleIdentityVerifier({
       (identity.nbf !== undefined && (!Number.isSafeInteger(identity.nbf) || identity.nbf > now))) {
    fail('AUTH_REQUIRED',401);
   }
-  return {kind: 'google-identity', iss: googleIssuer, aud: audience, sub: identity.sub, exp: identity.exp};
+  return {kind: 'google-identity', iss: googleIssuer, aud: audience, sub: identity.sub, exp: identity.exp,
+   ...(includeVerifiedEmail ? {email:identity.email} : {})};
  };
 }
 

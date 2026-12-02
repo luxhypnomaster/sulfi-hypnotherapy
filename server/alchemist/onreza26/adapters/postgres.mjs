@@ -4,23 +4,27 @@ import {digest,validateSnapshot} from '../core/contracts.mjs';
 import {fail,checkSession} from '../core/security.mjs';
 import {identifier,transferDescriptor} from '../core/package_manifest.mjs';
 import {catalogMetadataFields,matchesMetadataPreview,metadataProjection,parseMetadataEdit,projectMetadataEdit} from '../core/catalog_metadata.mjs';
+import {recordAccount} from './admin_facts.mjs';
 const number=v=>Number(v);
 const catalogContentHash=({schemaVersion,scope,items})=>digest({schemaVersion,scope,items});
 export class PostgresRepository {
- constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{},googleAudience=null,ownerSubjects=[],syntheticOwner=null}={}) {
-  Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner});
+ constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{},googleAudience=null,ownerSubjects=[],syntheticOwner=null,adminV1=false,iamLookupKey=null}={}) {
+  Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner,adminV1,iamLookupKey});
   this.ownerSubjects = new Set(ownerSubjects);
  }
- async migrate({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false} = {}) {
+ async migrate({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false,adminV1=false} = {}) {
   const files = ['001_staging.sql','003_installation_authority.sql'];
   if (driveVault) files.push('004_drive_oauth_vault.sql');
   if (packageAdmission || packageMedia || capsulesV2) files.push('005_package_admission.sql');
   if (packageMedia || capsulesV2) files.push('006_package_media.sql');
   if (capsulesV2) files.push('007_capsules_v2.sql');
+  if (adminV1) files.push('008_admin_v1.sql');
   const sql = await Promise.all(files.map(file => readFile(new URL('../sql/' + file,import.meta.url),'utf8')));
   await this.transaction(async client => {
    await client.query('SELECT pg_advisory_xact_lock(2726001)');
    for (const migration of sql) await client.query(migration);
+   if (adminV1) await client.query(`INSERT INTO p22_stage26.admin_tracking VALUES('client:public',$1)
+    ON CONFLICT DO NOTHING`,[this.clock()*1000]);
   }, {applyFailureInjection: false});
  }
  async transaction(fn, {applyFailureInjection = true} = {}) {
@@ -38,9 +42,11 @@ export class PostgresRepository {
      typeof requestId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))fail('AUTH_REQUIRED',401);
   return this.transaction(async c=>{
    let u=(await c.query('SELECT uid FROM p22_stage26.identities WHERE issuer=$1 AND subject=$2',[verified.iss,verified.sub])).rows[0];
+   let isNew=false;
    if(!u) {
     if(!allowNew)fail('REGISTRATION_DISABLED',403);
-    await c.query('INSERT INTO p22_stage26.identities VALUES($1,$2,$3) ON CONFLICT(issuer,subject) DO NOTHING',[randomUUID(),verified.iss,verified.sub]);
+    const row=await c.query('INSERT INTO p22_stage26.identities VALUES($1,$2,$3) ON CONFLICT(issuer,subject) DO NOTHING RETURNING uid',[randomUUID(),verified.iss,verified.sub]);
+    isNew=row.rows.length===1;
     u=(await c.query('SELECT uid FROM p22_stage26.identities WHERE issuer=$1 AND subject=$2',[verified.iss,verified.sub])).rows[0];
     await c.query('INSERT INTO p22_stage26.authority(uid) VALUES($1) ON CONFLICT DO NOTHING',[u.uid]);
    }
@@ -54,6 +60,7 @@ export class PostgresRepository {
    await c.query('INSERT INTO p22_stage26.sessions(sid,uid,iid,request_id,expires_at,role_version,scopes,installation_generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(uid,iid,request_id) DO NOTHING',[randomUUID(),u.uid,iid,requestId,Math.min(this.clock()+300,verified.exp),role.role_version,JSON.stringify(['client:public']),generation]);
    const r=(await c.query('SELECT sid FROM p22_stage26.sessions WHERE uid=$1 AND iid=$2 AND request_id=$3',[u.uid,iid,requestId])).rows[0];
    const session=await this.session(r.sid,c);if(session.revoked||session.expiresAt<=this.clock())fail('NEW_REQUEST_REQUIRED',409);
+   await recordAccount(this,c,u.uid,{isNew,verified});
    await this.event(c,'session:'+session.sid,session.version,session);return session;
   });
  }
