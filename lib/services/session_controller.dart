@@ -372,8 +372,9 @@ class SessionController extends ChangeNotifier {
         !rating.events.current(b)) {
       return;
     }
-    if (!await transport.installed(pin.pin, root) || !rating.events.current(b))
+    if (!await transport.installed(pin.pin, root) || !rating.events.current(b)) {
       return;
+    }
     final exact = await ContentRevisionStore(capsules!.database).get(root);
     if (exact == null || !rating.events.current(b)) return;
     final factory = SessionTemplate.fromMap(exact.payload).plan;
@@ -397,8 +398,9 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<void> recoverP22ClientEvents({bool immediate = false}) {
-    if (backgroundWorker || !(_clientEventsEnabled && _eventPolicyApproved))
+    if (backgroundWorker || !(_clientEventsEnabled && _eventPolicyApproved)) {
       return Future.value();
+    }
     final pending = _eventRecovery;
     if (pending != null) {
       // A HANDOFF committed during a concurrent cold/resume wake must still get
