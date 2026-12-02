@@ -6,18 +6,49 @@ import 'package:sqflite/sqflite.dart';
 import '../models/ratings22.dart';
 import '../models/session_plan.dart' show newId;
 import '../services/session_controller.dart';
+import '../services/p22_staging_client.dart';
+import 'p22_catalog_metadata_panel.dart';
 
 /// Metadata-only batches on the existing catalog/jobs contract. Selection
 /// pins the displayed revision; pending requests are immutable and account
 /// scoped. Never install, delete or rewrite local audio here.
-class Catalog22BatchScreen extends StatefulWidget {
-  const Catalog22BatchScreen({super.key, required this.controller});
+class Catalog22BatchScreen extends StatelessWidget {
+  const Catalog22BatchScreen({super.key, required this.controller, this.initialContentId});
   final SessionController controller;
+  final String? initialContentId;
+
   @override
-  State<Catalog22BatchScreen> createState() => _Catalog22BatchScreenState();
+  Widget build(BuildContext context) {
+    if (!P22StagingClient.transferEnabled) {
+      return _LegacyCatalog22BatchScreen(controller: controller);
+    }
+    final client = controller.p22Media;
+    if (client == null) {
+      return const Scaffold(body: Center(child: Text('P22 не подключён')));
+    }
+    return P22CatalogMetadataPanel(
+      client: client, initialContentId: initialContentId,
+      allowed: () => !controller.policy.clientEdition &&
+          (controller.policy.isAuthor || controller.project22?.admin == true),
+      identityChanges: controller,
+      onCommitted: () async {
+        final sync = controller.p22Catalog;
+        if (sync != null) {
+          await sync.request(P22StagingClient.scope, controller.cloudQueue);
+        }
+      },
+    );
+  }
 }
 
-class _Catalog22BatchScreenState extends State<Catalog22BatchScreen> {
+class _LegacyCatalog22BatchScreen extends StatefulWidget {
+  const _LegacyCatalog22BatchScreen({required this.controller});
+  final SessionController controller;
+  @override
+  State<_LegacyCatalog22BatchScreen> createState() => _Catalog22BatchScreenState();
+}
+
+class _Catalog22BatchScreenState extends State<_LegacyCatalog22BatchScreen> {
   final query = TextEditingController(),
       author = TextEditingController(),
       categories = TextEditingController(),

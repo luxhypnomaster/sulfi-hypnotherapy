@@ -347,6 +347,7 @@ void main() {
       var requests = 0, allow = true, acked = false;
       final ackRequests = <Map>[];
       final copy = {
+        'backupId': 'backup-${'b' * 64}',
         'createdAt': now.millisecondsSinceEpoch,
         'manifestHash': 'c' * 64,
         'bytes': 4096,
@@ -490,8 +491,11 @@ void main() {
         );
         expect(alert, findsOneWidget);
         expect(acked, isFalse);
-        await t.tap(find.text('Я ознакомился'));
-        await t.pumpAndSettle();
+        await t.runAsync(() async {
+          await t.tap(find.text('Я ознакомился'));
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+        });
+        await t.pumpAndSettle(const Duration(milliseconds: 100), EnginePhase.sendSemanticsUpdate, const Duration(seconds: 10));
         expect(acked, isTrue);
         expect(alert, findsNothing);
         expect(find.text('Подтверждено оператором'), findsOneWidget);

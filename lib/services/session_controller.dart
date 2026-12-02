@@ -20,6 +20,7 @@ import 'metadata_runtime.dart';
 import 'metadata_gateway.dart';
 import 'project22_runtime.dart';
 import 'p22_staging_client.dart';
+import 'p22_admin_signals.dart';
 import 'p22_package_transfer.dart';
 import 'drive_direct_transfer.dart';
 import 'feedback22_store.dart';
@@ -185,6 +186,31 @@ class SessionController extends ChangeNotifier {
 
   P22StagingClient? get p22Admin =>
       P22StagingClient.adminEnabled && !policy.clientEdition ? _p22 : null;
+
+  P22AdminSignals? _p22AdminSignals;
+  P22AdminSignals? get p22AdminSignals {
+    if (backgroundWorker || isEditor) return null;
+    final client = p22Admin;
+    if (client == null) return null;
+    if (_p22AdminSignals case final existing?) return existing;
+    final signals = P22AdminSignals(client, allowed: () =>
+        !policy.clientEdition && (policy.isAuthor || project22?.admin == true));
+    _p22AdminSignals = signals;
+    signals.addListener(_notify);
+    diary?.addListener(_refreshAdminIdentity);
+    policy.addListener(_refreshAdminIdentity);
+    _project22?.addListener(_refreshAdminIdentity);
+    return signals;
+  }
+
+  void _refreshAdminIdentity() {
+    final signals = _p22AdminSignals;
+    if (signals == null) return;
+    final changed = signals.updateIdentity();
+    if (changed && signals.available) {
+      unawaited(signals.refresh().catchError((Object _) {}));
+    }
+  }
 
   P22StagingClient? get p22Media =>
       P22StagingClient.transferEnabled ? _p22 : null;
@@ -917,6 +943,10 @@ class SessionController extends ChangeNotifier {
       await extension.restore();
       unawaited(extension.refresh(cloudQueue).catchError((Object _) {}));
     }
+    final signals = p22AdminSignals;
+    if (signals != null) {
+      unawaited(signals.refresh().catchError((Object _) {}));
+    }
     final runtime = metadata;
     if (runtime != null) {
       await runtime.restoreConfig();
@@ -1564,6 +1594,11 @@ class SessionController extends ChangeNotifier {
     _cloudQueue?.dispose();
     _snapshotSync?.dispose();
     _p22Catalog?.dispose();
+    diary?.removeListener(_refreshAdminIdentity);
+    policy.removeListener(_refreshAdminIdentity);
+    _project22?.removeListener(_refreshAdminIdentity);
+    _p22AdminSignals?.removeListener(_notify);
+    _p22AdminSignals?.dispose();
     if (_project22 != null) diary?.removeListener(_project22!.identityChanged);
     _project22?.removeListener(_notify);
     _project22?.dispose();
