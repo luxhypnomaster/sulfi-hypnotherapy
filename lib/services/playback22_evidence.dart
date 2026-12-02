@@ -5,6 +5,9 @@ import 'package:sqflite/sqflite.dart';
 import '../models/session_plan.dart';
 import '../models/session_timeline.dart';
 import '../models/ratings22.dart';
+import '../models/content_revision.dart';
+import 'p22_client_events.dart';
+import 'p22_v2_transfer.dart';
 
 /// Device playback intervals, never attention/efficacy. A seek discontinuity is
 /// not listening. Gaps/unknown samples are retained conservatively.
@@ -210,4 +213,83 @@ Future<Map<String, dynamic>?> playbackFeedback22(
     }
   }
   return {'target': src['root'], 'occurrences': occurrences};
+}
+
+
+String _p22FrozenKey(P22ClientEvents events, P22EventBinding b, SessionRun run) =>
+    'p22-rating-run:${events.namespace(b.owner)}:${contentDigest(run.id)}';
+
+/// Called at the start of the actual run, with the exact selected installed
+/// pin. C8 must prove the selected run is the factory execution (including
+/// approved execution-only pauses) rather than a personal fork. No HEAD
+/// lookup or inferred epoch occurs at completion. Failure leaves local rating
+/// available without a server target.
+Future<bool> freezeP22Rating22(
+  P22ClientEvents events, P22RatingCache ratings, P22EventBinding b,
+  SessionRun run, P22RatingPin pin, {
+  required bool Function(SessionRun, P22RatingPin) isVerifiedFactoryExecution,
+}) async {
+  if (!events.current(b) || !events.canCapture() ||
+      run.status != RunStatus.running ||
+      run.snapshot.baseTemplateId != pin.programId ||
+      !isVerifiedFactoryExecution(run,pin)) {
+    return false;
+  }
+  final overlay = await ratings.cached(b,pin);
+  if (overlay == null || !events.current(b) || !events.canCapture()) return false;
+  return events.db.transaction((tx) async {
+    events.check(b,delivery:false);
+    final installs = await tx.query('app_settings',where:'name=?',
+      whereArgs:[P22V2Transfer.installedKey(b.owner,pin.pin)]);
+    if (installs.length != 1) return false;
+    final installed = jsonDecode(installs.single['value'] as String);
+    final receipt = installed['receipt'];
+    if (installed is! Map || contentDigest(installed['pin']) != contentDigest(pin.pin) ||
+        installed['root']?['type'] != 'template' ||
+        installed['root']?['logicalId'] != pin.programId ||
+        receipt is! Map || receipt['source'] != 'authoritative-sql' ||
+        receipt['status'] != 'INSTALLED' ||
+        receipt['localEvidence'] != 'client-reported-atomic-commit' ||
+        receipt['receiptId'] is! String ||
+        !RegExp(r'^v2-install:[a-f0-9]{64}$').hasMatch(receipt['receiptId'] as String) ||
+        contentDigest(receipt['pin']) != contentDigest(pin.pin)) {
+      return false;
+    }
+    final key = _p22FrozenKey(events,b,run);
+    final value = {
+      'ownerBinding':b.owner,
+      'runId':run.id,
+      'startedAt':run.startedAt.millisecondsSinceEpoch,
+      'manifestHash':digest22(run.snapshot.plan.toMap()),
+      'target':P22RatingTarget({...pin.readBody,'ratingEpochId':overlay.epoch}).toMap(),
+      'installReceiptId':receipt['receiptId'],
+      'pin':pin.pin,
+    };
+    final old = await tx.query('app_settings',where:'name=?',whereArgs:[key]);
+    if (old.isNotEmpty) {
+      // A repeated start callback may not silently move this run to a
+      // different slot or rating epoch.
+      return contentDigest(jsonDecode(old.single['value'] as String)) == contentDigest(value);
+    }
+    await tx.insert('app_settings',{'name':key,'value':jsonEncode(value)});
+    events.check(b,delivery:false);
+    return true;
+  });
+}
+
+Future<P22RatingTarget?> loadFrozenP22Rating22(
+    DatabaseExecutor tx, P22ClientEvents events, P22EventBinding b, SessionRun run) async {
+  events.check(b,delivery:false);
+  final rows = await tx.query('app_settings',where:'name=?',whereArgs:[_p22FrozenKey(events,b,run)]);
+  if (rows.isEmpty) return null;
+  final value = jsonDecode(rows.single['value'] as String);
+  if (value is! Map || value['ownerBinding'] != b.owner ||
+      value['runId'] != run.id || value['startedAt'] != run.startedAt.millisecondsSinceEpoch ||
+      value['manifestHash'] != digest22(run.snapshot.plan.toMap())) {
+    return null;
+  }
+  final target = P22RatingTarget(Map<String,dynamic>.from(value['target'] as Map));
+  if (target.programId != run.snapshot.baseTemplateId) return null;
+  events.check(b,delivery:false);
+  return target;
 }
