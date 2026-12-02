@@ -20,13 +20,12 @@ Future<SessionRun> completed(Fixture15 f) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('public rating distinguishes unknown, zero, N1-2 and N3', () {
+  test('public rating distinguishes unknown, zero, N1-4 and N5', () {
     expect(publicOverallLabel22(null), 'Нет данных');
     expect(publicOverallLabel22({'n': 0, 'mean': null}), 'Нет оценок');
-    for (var n = 1; n < 3; n++) {
+    for (var n = 1; n < 5; n++) {
       expect(publicOverallLabel22({'n': n, 'mean': 5}), 'Недостаточно оценок');
     }
-    expect(publicOverallLabel22({'n': 3, 'mean': 4.2}), '4,2 · N=3');
     expect(publicOverallLabel22({'n': 5, 'mean': 4.2}), '4,2 · N=5');
     expect(publicOverallLabel22({'n': 5, 'mean': null}), 'Нет данных');
   });

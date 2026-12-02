@@ -95,17 +95,22 @@ object TransferPlatform {
         val stage = (progress["label"] as? String)?.take(100) ?: "Подготовка передачи"
         val n = (progress["bytes"] as? Number)?.toLong() ?: 0L
         val total = (progress["totalBytes"] as? Number)?.toLong() ?: 0L
+        val display = transferNoticeProgress(ongoing, progress["phase"] as? String, progress["stage"] as? String, n, total)
         val open = Intent(c, Class.forName("ru.sulfi.sulfi_hypnotherapy.MainActivity")).putExtra("sulfi_transfer_queue", true)
         val pending = PendingIntent.getActivity(c, 1800, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         @Suppress("DEPRECATION")
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(c, "sulfi_transfers18") else Notification.Builder(c)
         b.setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle(title)
-            .setContentText(if (total > 0) "$stage · $n / $total байт" else stage)
-            .setContentIntent(pending).setOnlyAlertOnce(true).setOngoing(ongoing).setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setProgress(1000, if (total > 0) ((n.coerceAtMost(total).toDouble() / total) * 1000).toInt() else 0, total <= 0)
+            .setContentText(if (display.mode == TransferProgressMode.DETERMINATE) "$stage · ${display.bytes} / ${display.total} байт" else stage)
+            .setContentIntent(pending).setOnlyAlertOnce(true).setOngoing(ongoing).setAutoCancel(!ongoing).setVisibility(Notification.VISIBILITY_PRIVATE)
+        when (display.mode) {
+            TransferProgressMode.NONE -> b.setProgress(0, 0, false)
+            TransferProgressMode.DETERMINATE -> b.setProgress(1000, display.position, false)
+            TransferProgressMode.INDETERMINATE -> b.setProgress(0, 0, true)
+        }
         val name = progress["name"] as? String
         val owner = lease(c)?.optString("ownerBinding")
-        if (name != null && owner != null) for ((action, label) in listOf("pause" to "Пауза", "cancel" to "Отменить")) {
+        if (ongoing && name != null && owner != null) for ((action, label) in listOf("pause" to "Пауза", "cancel" to "Отменить")) {
             val intent = Intent(c, TransferActionReceiver::class.java).putExtra("name", name).putExtra("owner", owner).putExtra("action", action)
             val control = PendingIntent.getBroadcast(c, (name + action).hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             @Suppress("DEPRECATION") b.addAction(0, label, control)
@@ -155,6 +160,7 @@ object TransferPlatform {
         val c = source.applicationContext
         val activity = java.lang.ref.WeakReference(source as? Activity)
         val channel = MethodChannel(messenger, CHANNEL)
+        val workerRun = if (worker) TransferRuntime.runId else -1
         if (worker) TransferRuntime.channel = channel
         channel.setMethodCallHandler { call, result ->
             try {
@@ -172,8 +178,8 @@ object TransferPlatform {
                         if (v == null || v.optLong("expiresAt") <= System.currentTimeMillis() || m["epoch"] != null && m["epoch"] != v.optString("epoch")) result.error("WAITING_AUTH", "Подтвердите исходный Google-аккаунт", null)
                         else result.success(v.keys().asSequence().associateWith { if (v.isNull(it)) null else v.get(it) } + mapOf("dispatchSeq" to prefs(c).getLong("dispatchSeq", 0)))
                     }
-                    "progress" -> { require(worker); TransferRuntime.progress(m); result.success(null) }
-                    "done" -> { require(worker); result.success(null); Handler(Looper.getMainLooper()).post { TransferRuntime.finish((m["retryAfterMs"] as? Number)?.toLong(), (m["observedDispatch"] as? Number)?.toLong() ?: -1, m["state"] as? String, m["startupFailure"] == true) } }
+                    "progress" -> { require(worker); if (transferCallbackCurrent(TransferRuntime.running, TransferRuntime.runId, workerRun)) TransferRuntime.progress(m); result.success(null) }
+                    "done" -> { require(worker); result.success(null); Handler(Looper.getMainLooper()).post { if (transferCallbackCurrent(TransferRuntime.running, TransferRuntime.runId, workerRun)) TransferRuntime.finish((m["retryAfterMs"] as? Number)?.toLong(), (m["observedDispatch"] as? Number)?.toLong() ?: -1, m["state"] as? String, m["startupFailure"] == true) } }
                     "status" -> result.success(mapOf("running" to TransferRuntime.running, "needsUserStart" to prefs(c).getBoolean("needsUserStart", false), "stopReason" to TransferRuntime.stopReason, "openQueue" to TransferRuntime.consumeOpen()))
                     "paths" -> result.success(mapOf("support" to c.filesDir.absolutePath, "foregroundService" to TransferRuntime.foregroundService))
                     "network" -> {
@@ -216,7 +222,7 @@ object TransferRuntime {
     fun consumeOpen(): Boolean { val v = openQueue; openQueue = false; return v }
     fun start(c: Context, finished: () -> Unit): Boolean {
         if (running) { channel?.invokeMethod("wake", null); return false }
-        context = c.applicationContext; complete = finished; stopReason = null; runId++
+        context = c.applicationContext; complete = finished; stopReason = null; runId++; lastNotice = 0L
         foregroundService = Build.VERSION.SDK_INT < 34 && c is TransferForegroundService
         // Recovery is a new executor too: remove the obsolete WAITING notice
         // before posting active progress, not just on an explicit UI start.
@@ -234,6 +240,7 @@ object TransferRuntime {
     }
     fun stop(reason: String) { stopReason = reason; channel?.invokeMethod("stop", mapOf("reason" to reason)) }
     fun progress(m: Map<*, *>) {
+        if (!running) return
         val c = context ?: return
         if (SystemClock.elapsedRealtime() - lastNotice < 1000) return
         lastNotice = SystemClock.elapsedRealtime()
@@ -241,6 +248,7 @@ object TransferRuntime {
         (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(TransferPlatform.NOTIFICATION, TransferPlatform.notify(c, m))
     }
     fun finish(retryAfter: Long?, observedDispatch: Long = -1, state: String? = null, startupFailure: Boolean = false) {
+        if (!running) return
         val c = context ?: return
         val done = complete; complete = null
         val old = engine; engine = null; channel = null; foregroundService = false
@@ -252,12 +260,15 @@ object TransferRuntime {
         preferences.edit().putInt("initFailures", failures).commit()
         val newlyEnqueued = observedDispatch >= 0 && preferences.getLong("dispatchSeq", 0) > observedDispatch
         if ((retryAfter != null || newlyEnqueued) && failures < 5 && !preferences.getBoolean("needsUserStart", false)) TransferPlatform.recoverLater(c, if (newlyEnqueued) 30000L else retryAfter!!)
-        if (state in listOf("WAITING_AUTH", "WAITING_POLICY", "WAITING_NETWORK", "COMPLETED", "FAILED_PERMANENT")) {
-            val manager = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val pending = TransferPlatform.notify(c, mapOf("title" to if (state == "COMPLETED") "Передачи завершены" else "Передача сохранена", "label" to when (state) { "WAITING_AUTH" -> "Откройте Сульфи и подтвердите Google-вход"; "WAITING_NETWORK" -> "Ожидает сеть; задача и подтверждённые байты сохранены"; "COMPLETED" -> "Результат передач проверен — откройте очередь"; "FAILED_PERMANENT" -> "Передача остановлена — проверьте причину в очереди"; else -> "Android отложил работу — откройте очередь" }), false)
-            manager.notify(TransferPlatform.NOTIFICATION + 1, pending)
+        val manager = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(TransferPlatform.NOTIFICATION)
+        val outcome = transferOutcomeNotice(state, stopReason, retryAfter != null || newlyEnqueued)
+        if (outcome != null) {
+            manager.notify(TransferPlatform.NOTIFICATION + 1,
+                TransferPlatform.notify(c, mapOf("title" to outcome.title, "label" to outcome.label), false))
+        } else {
+            manager.cancel(TransferPlatform.NOTIFICATION + 1)
         }
-        (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(TransferPlatform.NOTIFICATION)
         done?.invoke()
     }
 }

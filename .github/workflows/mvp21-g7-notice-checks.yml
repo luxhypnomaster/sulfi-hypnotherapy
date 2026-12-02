@@ -1,0 +1,59 @@
+name: MVP21 G7 notification and rating threshold checks
+on:
+  pull_request:
+    branches: [feat/task27-mvp21-integration, feat/task27-p22-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  notices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: flutter/flutter
+          ref: '3.47.9'
+          path: .tooling/flutter
+          persist-credentials: false
+      - name: Verify pinned Flutter SDK
+        run: |
+          test "$(git -C .tooling/flutter rev-parse HEAD)" = c197ca5199e9ee5661e865596c9c07294dfab51c
+          git -C .tooling/flutter switch --create stable
+          echo "$GITHUB_WORKSPACE/.tooling/flutter/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            .tooling/flutter/bin/cache
+          key: flutter-3.47.9-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+      - run: flutter config --no-analytics
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --fatal-infos lib/services/transfer_worker.dart lib/models/ratings22.dart test/mvp20_program_ratings_test.dart
+      - run: flutter test test/mvp20_program_ratings_test.dart test/task27_ratings_high_water_test.dart
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Configure pinned Flutter SDK for Gradle
+        run: |
+          test -n "$ANDROID_HOME"
+          printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$GITHUB_WORKSPACE/.tooling/flutter" "$ANDROID_HOME" > android/local.properties
+      # The repository intentionally has no checked-in wrapper script/JAR.
+      # Use the same exact distribution version as gradle-wrapper.properties.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+          cache-read-only: true
+      - name: Verify Gradle distribution
+        working-directory: android
+        run: |
+          grep -F 'gradle-9.3.1-all.zip' gradle/wrapper/gradle-wrapper.properties
+          gradle --version
+      - name: Compile Android sources and test notification policy and job ownership
+        working-directory: android
+        run: gradle --no-daemon :app:testDebugUnitTest --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.TransferNoticePolicyTest' --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.JobOwnershipTest'
