@@ -16,8 +16,13 @@ enum ManagementSignal {
   final Color color;
   final String label;
 
-  static ManagementSignal fromOverview(Map? overview, DateTime now, {bool stale = false, bool p22Problem = false}) {
+  static ManagementSignal fromOverview(Map? overview, DateTime now, {bool stale = false,
+      bool p22Problem = false, bool? p22OverviewFresh}) {
     if (p22Problem) return problem;
+    // P22 has its own authorized, persisted success timestamp. Do not mix it
+    // with an unrelated experimental/legacy overview or require all providers
+    // to return data before showing that the common overview was refreshed.
+    if (p22OverviewFresh != null) return p22OverviewFresh ? healthy : unknown;
     final sections = overview?['sections'];
     if (sections is! List) return unknown;
     if (sections.any((section) => section is Map && adminKnownProblem22(section))) {

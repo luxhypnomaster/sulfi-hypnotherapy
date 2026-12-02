@@ -170,3 +170,138 @@ bool adminResourceAlert22(num? used, num? limit) {
   final state = adminResourceColor22(used, limit);
   return state == 'problem' || state == 'warning';
 }
+
+
+/// Local, validated presentation observation, not an RPC or SQL schema.
+/// The central authorized adapter is responsible for matching each slot's
+/// approved meaning and coverage before constructing an observation.
+class AdminObservation22 {
+  AdminObservation22({
+    required this.state,
+    required this.value,
+    required this.source,
+    required this.scope,
+    required this.observedAt,
+    this.period,
+    this.unit,
+    this.reason,
+  });
+
+  final String state, source, scope;
+  final Object? value;
+  final DateTime observedAt;
+  final String? period, unit, reason;
+
+  static const countSlots = {
+    'activePublications', 'scheduledPublications', 'drafts', 'publicationErrors',
+    'showcaseErrors', 'programs', 'catalogErrors', 'confirmedProgramInstalls',
+    'receivedRatings', 'unseenContactTransitions', 'queued', 'running',
+    'activeIncidents', 'registeredAccounts', 'newAccounts48h', 'vip', 'vipNew',
+    'iamErrors',
+  };
+  static const alertSlots = {
+    'publicationErrors', 'showcaseErrors', 'catalogErrors',
+    'unseenContactTransitions', 'activeIncidents', 'iamErrors',
+  };
+  static const quotaSlots = {'kv', 'drive', 'resourceLimits', 'costs'};
+
+  static BigInt? amount(Object? raw) {
+    if (raw is int && raw >= 0) return BigInt.from(raw);
+    if (raw is String && RegExp(r'^(0|[1-9][0-9]{0,39})$').hasMatch(raw)) {
+      return BigInt.tryParse(raw);
+    }
+    return null;
+  }
+
+  bool validFor(String section, String slot, DateTime now) {
+    if (!(adminSlots22[section]?.any((v) => v.id == slot) ?? false) ||
+        !const {'verified', 'unknown', 'estimated', 'problem'}.contains(state) ||
+        source.trim().isEmpty || source.length > 120 ||
+        scope.trim().isEmpty || scope.length > 160 ||
+        observedAt.isAfter(now.add(const Duration(minutes: 1)))) {
+      return false;
+    }
+    if (value == null) return state != 'verified';
+    if (countSlots.contains(slot)) return value is int && (value as int) >= 0;
+    if (quotaSlots.contains(slot)) {
+      final raw = value;
+      if (raw is! Map || amount(raw['used']) == null || unit == null ||
+          unit!.trim().isEmpty || !raw.containsKey('limit')) {
+        return false;
+      }
+      final limit = amount(raw['limit']);
+      return raw['limit'] == null || (limit != null && limit > BigInt.zero);
+    }
+    return value is String && (value as String).trim().isNotEmpty &&
+        (value as String).length <= 320;
+  }
+
+  bool fresh(String slot, DateTime now) {
+    final window = slot == 'costs' ? const Duration(hours: 24) : const Duration(hours: 1);
+    return !observedAt.isAfter(now) && now.difference(observedAt) < window;
+  }
+
+  String? resourceColor(String slot) {
+    final raw = value;
+    if (!quotaSlots.contains(slot) || state != 'verified' || raw is! Map) return null;
+    final used = amount(raw['used']), limit = amount(raw['limit']);
+    if (used == null || limit == null || limit <= BigInt.zero) return 'unknown';
+    if (used * BigInt.from(100) >= limit * BigInt.from(95)) return 'problem';
+    if (used * BigInt.from(100) >= limit * BigInt.from(80)) return 'warning';
+    return 'healthy';
+  }
+
+  bool problem(String slot) => state == 'problem' ||
+      (state == 'verified' && alertSlots.contains(slot) &&
+          value is int && (value as int) > 0) ||
+      const {'warning', 'problem'}.contains(resourceColor(slot));
+
+  bool complete(String slot, DateTime now) =>
+      state == 'verified' && value != null && fresh(slot, now) &&
+      (!quotaSlots.contains(slot) || resourceColor(slot) != 'unknown');
+
+  String display(String slot, DateTime now, {bool uncertain = false}) {
+    final raw = value;
+    String label;
+    if (raw is Map && quotaSlots.contains(slot)) {
+      final used = amount(raw['used']), limit = amount(raw['limit']);
+      label = limit == null || limit <= BigInt.zero
+          ? '$used ${unit ?? ''} · лимит неизвестен'
+          : '${used! * BigInt.from(100) ~/ limit}% · $used / $limit ${unit ?? ''}';
+    } else {
+      label = raw?.toString() ?? 'Нет данных';
+    }
+    final prefix = uncertain || !fresh(slot, now) ? 'Устарело · ' :
+        state == 'estimated' ? 'Оценка · ' :
+        state == 'unknown' && raw != null ? 'Не подтверждено · ' : '';
+    return '$prefix$label';
+  }
+
+  String provenance() => [
+    source, scope, ?period,
+    observedAt.toLocal().toString(), ?reason,
+  ].join(' · ');
+
+  Map<String, dynamic> toCache() => {
+    'state': state, 'value': value, 'source': source, 'scope': scope,
+    'observedAt': observedAt.toUtc().toIso8601String(),
+    'period': period, 'unit': unit, 'reason': reason,
+  };
+
+  static AdminObservation22? fromCache(Object? raw, String section, String slot, DateTime now) {
+    if (raw is! Map || raw['state'] is! String || raw['source'] is! String ||
+        raw['scope'] is! String || raw['observedAt'] is! String ||
+        ['period', 'unit', 'reason'].any((k) => raw[k] != null && raw[k] is! String)) {
+      return null;
+    }
+    final at = DateTime.tryParse(raw['observedAt'] as String);
+    if (at == null) return null;
+    final result = AdminObservation22(state: raw['state'] as String,
+      value: raw['value'], source: raw['source'] as String, scope: raw['scope'] as String,
+      observedAt: at, period: raw['period'] as String?, unit: raw['unit'] as String?,
+      reason: raw['reason'] as String?);
+    return result.validFor(section, slot, now) ? result : null;
+  }
+}
+
+typedef AdminObservationMap22 = Map<String, Map<String, AdminObservation22>>;

@@ -285,7 +285,8 @@ class HomeComposition extends StatelessWidget {
                         controller.project22?.overview,
                         DateTime.now(),
                         stale: controller.project22?.stale ?? true,
-                         p22Problem: controller.p22AdminSignals?.hasProblem ?? false,
+                        p22Problem: controller.p22AdminSignals?.hasProblem ?? false,
+                        p22OverviewFresh: controller.p22AdminSignals?.overviewFresh,
                       ),
                       child: LayoutBuilder(
                         builder: (context, content) {
