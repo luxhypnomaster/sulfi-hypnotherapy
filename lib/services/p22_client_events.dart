@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
@@ -27,8 +28,8 @@ typedef P22EventRpc = Future<Map<String, dynamic>> Function(
 typedef P22EventWake = Future<void> Function(bool urgent);
 
 class P22RatingPin {
-  P22RatingPin(String programId, Map<String, dynamic> pin)
-    : programId = programId, pin = Map.unmodifiable(pin) {
+  P22RatingPin(this.programId, Map<String, dynamic> pin)
+    : pin = Map.unmodifiable(pin) {
     if (!_id(programId) || !_fields(pin, {'contentId', 'revisionId', 'sha256', 'closureHash'}) ||
         !_id(pin['contentId']) || !_sha(pin['revisionId']) ||
         !_sha(pin['sha256']) || !_sha(pin['closureHash'])) {
@@ -57,7 +58,7 @@ class P22RatingTarget {
 }
 
 class P22ClientEvent {
-  P22ClientEvent(String kind, Map body) : kind = kind, _body = canonicalContent(body) {
+  P22ClientEvent(this.kind, Map body) : _body = canonicalContent(body) {
     if (!_id(body['eventId'])) throw const FormatException('P22_EVENT_ID');
     switch (kind) {
       case 'rating':
@@ -153,6 +154,11 @@ class P22ClientEvents {
   String namespace(String account) => contentDigest([deployment, 'client:public', account]);
   String _prefix(String account) => 'p22-event:${namespace(account)}:';
   String _key(String account, String eventId) => '${_prefix(account)}${contentDigest(eventId)}';
+  String _pendingPrefix(String account) => 'p22-event-pending:${namespace(account)}:';
+  String _pendingKey(String account, P22ClientEvent event) {
+    final stamp = (event.body['occurredAt'] ?? event.body['completedAt']).toString().padLeft(16,'0');
+    return '${_pendingPrefix(account)}${event.urgent ? 0 : 1}:$stamp:${contentDigest(event.eventId)}';
+  }
 
   /// Call within the same transaction that writes a NEW assessment. Existing
   /// localOnly/awaitingContract assessments are deliberately not scanned.
@@ -180,6 +186,9 @@ class P22ClientEvents {
           'assessmentKey': assessmentKey, 'state': 'pending',
         }),
       });
+      await tx.insert('app_settings', {
+        'name':_pendingKey(b.owner,event), 'value':event.eventId,
+      });
     }
     check(b, delivery: false);
   }
@@ -199,23 +208,36 @@ class P22ClientEvents {
     if (b == null || !current(b) || !canCapture()) return;
     final event = P22ClientEvent.contact(eventId: newId(), at: clock(), channel: channel);
     await db.transaction((tx) => stage(tx, b, event));
-    await signal(b, urgent: event.urgent);
+    unawaited(signal(b, urgent: event.urgent));
   }
 
   Future<List<P22ClientEvent>> pending(P22EventBinding b, {int limit = 50}) async {
     check(b, delivery: true);
     if (limit < 1 || limit > 100) throw const FormatException('P22_EVENT_LIMIT');
-    // Prefix contains only fixed text and a hex digest. Read pending rows
-    // without scanning any other account. Use SQLite JSON extraction already
-    // available on supported Android and sqflite fixture databases.
-    final rows = await db.query('app_settings',
-      where: "name LIKE ? AND json_extract(value, '\$.state')='pending'",
-      whereArgs: ['${_prefix(b.owner)}%'],
-      orderBy: "CASE WHEN json_extract(value, '\$.event.body.kind')='HANDOFF' THEN 0 ELSE 1 END, "
-          "COALESCE(json_extract(value, '\$.event.body.occurredAt'), json_extract(value, '\$.event.body.completedAt')), name",
-      limit: limit);
-    check(b, delivery: true);
-    return rows.map((row) => _event(row['value'], b)).toList(growable: false);
+    // A small transactional index avoids assuming JSON1 on older Android
+    // SQLite builds. Confirmed rows do not consume pending-page capacity.
+    final values = await db.transaction((tx) async {
+      final index = await tx.query('app_settings', where:'name LIKE ?',
+        whereArgs:['${_pendingPrefix(b.owner)}%'],orderBy:'name',limit:limit);
+      final result = <P22ClientEvent>[];
+      for (final entry in index) {
+        final id = entry['value'];
+        if (!_id(id)) throw const FormatException('P22_EVENT_INDEX');
+        final rows = await tx.query('app_settings',where:'name=?',whereArgs:[_key(b.owner,id as String)]);
+        if (rows.length != 1) throw const FormatException('P22_EVENT_INDEX');
+        final row = _decode(rows.single['value']);
+        final event = _event(rows.single['value'],b);
+        if (row['state'] != 'pending' || event.eventId != id ||
+            entry['name'] != _pendingKey(b.owner,event)) {
+          throw const FormatException('P22_EVENT_INDEX');
+        }
+        result.add(event);
+      }
+      check(b,delivery:true);
+      return result;
+    });
+    check(b,delivery:true);
+    return values;
   }
 
   P22ClientEvent _event(Object? raw, P22EventBinding b) {
@@ -275,7 +297,8 @@ class P22ClientEvents {
         final assessment = _map(record['programAssessment']);
         if (record['ownerBinding'] != b.owner || assessment['eventId'] != event.eventId ||
             assessment['state'] != 'pending' ||
-            contentDigest(assessment['answers']) != contentDigest(event.body['answers'])) {
+            contentDigest(assessment['answers']) != contentDigest(event.body['answers']) ||
+            contentDigest(assessment['target']) != contentDigest(event.body['target'])) {
           throw const FormatException('P22_EVENT_LOCAL_LINK');
         }
         assessment['state'] = 'confirmed';
@@ -287,6 +310,7 @@ class P22ClientEvents {
       await tx.update('app_settings', {'value': jsonEncode({
         ...row, 'state': 'confirmed', 'receipt': receipt,
       })}, where: 'name=?', whereArgs: [key]);
+      await tx.delete('app_settings',where:'name=?',whereArgs:[_pendingKey(b.owner,event)]);
       guard();
     });
     guard();
