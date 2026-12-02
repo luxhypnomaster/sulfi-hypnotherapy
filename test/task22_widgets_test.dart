@@ -141,6 +141,9 @@ void main() {
         await t.runAsync(
           () => s.call('control.seed', {'version': 1, 'type': 'template'}),
         );
+        await t.runAsync(
+          () => s.call('control.mode', {'mode': 'slowCourseReceipt'}),
+        );
         await show15(t, app.f, Course22Editor(controller: app.c));
         await io15(t);
         await t.enterText(
@@ -156,19 +159,36 @@ void main() {
         await t.pumpAndSettle();
         await t.tap(find.text('Синтетический материал').last);
         await t.pumpAndSettle();
+        final publish = find.widgetWithText(FilledButton, 'Опубликовать курс');
         await t.scrollUntilVisible(
-          find.text('Опубликовать курс'),
+          publish,
           180,
           scrollable: find.byType(Scrollable).first,
         );
-        await t.tap(find.text('Опубликовать курс'));
-        await io15(t);
+        Future<void> publishAndWait() async {
+          await t.tap(publish);
+          await t.pump();
+          final elapsed = Stopwatch()..start();
+          while (t.widget<FilledButton>(publish).onPressed == null &&
+              elapsed.elapsed < const Duration(seconds: 10)) {
+            await t.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 12)),
+            );
+            await t.pump();
+          }
+          expect(
+            t.widget<FilledButton>(publish).onPressed,
+            isNotNull,
+            reason: 'Publication must finish before checking its exact receipt and status',
+          );
+        }
+
+        await publishAndWait();
         expect(
           find.textContaining('Опубликовано: подтверждены'),
           findsOneWidget,
         );
-        await t.tap(find.text('Опубликовать курс'));
-        await io15(t);
+        await publishAndWait();
         expect(
           find.text('Эта редакция уже подтверждена сервером'),
           findsOneWidget,

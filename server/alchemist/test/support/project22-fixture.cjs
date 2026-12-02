@@ -23,6 +23,10 @@ const server=http.createServer(async(req,res)=>{let text='';for await(const b of
   else if(op==='catalog.list')result={ok:true,status:200,result:{items:[],revision:0,nextPage:null}};
   else if(mode==='offline')result={ok:false,status:503,error:{code:'SERVER_UNAVAILABLE'}};
   else if(mode==='denied')result={ok:false,status:403,error:{code:'SCOPE_DENIED'}};
+  else if(mode==='slowCourseReceipt'&&op==='project.operationResult'){
+   result=await project.request(q);
+   await new Promise(resolve=>setTimeout(resolve,700));
+  }
   else {result=await project.request(q);if(mode==='corrupt'&&op==='ratings.snapshot'&&result.ok)result.result.items[0].consumerDirect.n=999;if(mode==='wrongPrincipal'&&op==='project.capabilities'&&result.ok)result.result.principalBinding='other';if(mode==='lostFeedbackOnce'&&op==='feedback.ingest'&&result.ok&&!lost){lost=true;result={ok:false,status:503,error:{code:'SERVER_UNAVAILABLE'}};}}
  }catch(_){result={ok:false,status:503,error:{code:'FIXTURE_UNAVAILABLE'}};}
  res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(result));
