@@ -22,6 +22,7 @@ class BatchFixture {
   bool allowed = true, lose = false, corruptPreview = false,
     corruptReceipt = false, switchAccount = false, deny = false;
   final requests = <Map<String, dynamic>>[];
+  final previewRequests = <Map<String, dynamic>>[];
   final receipts = <String, Map<String, dynamic>>{};
   final items = <Map<String, dynamic>>[
     for (final id in ['B', 'A']) {
@@ -85,6 +86,7 @@ class BatchFixture {
 
   Future<Map<String,dynamic>> preview(Map<String,dynamic> q) async {
     previews++;
+    previewRequests.add(q);
     final targets = project(q);
     if (corruptPreview) targets.last['sha256'] = 'f' * 64;
     return {'source': 'authoritative-sql', 'previewId': 'c' * 64,
@@ -230,6 +232,8 @@ void main() {
   });
 
   testWidgets('batch UI requires selected fields, materials and explicit confirmation', (t) async {
+    await t.binding.setSurfaceSize(const Size(800, 1200));
+    addTearDown(() => t.binding.setSurfaceSize(null));
     final f = (await t.runAsync(Fixture15.open))!;
     final changes = ValueNotifier<int>(0);
     try {
@@ -245,7 +249,8 @@ void main() {
         }
         final status = find.byKey(const ValueKey('p22-batch-status'));
         final detail = status.evaluate().isEmpty ? 'status unavailable' : t.widget<Text>(status).data;
-        expect(target, findsOneWidget, reason: 'Batch status: $detail; previews=${fixture.previews}; requests=${fixture.requests.length}; commits=${fixture.commits}');
+        final dialogs = find.byType(AlertDialog).evaluate().map((e) => (e.widget as AlertDialog).title).toList();
+        expect(target, findsOneWidget, reason: 'Batch status: $detail; previews=${fixture.previewRequests}; requests=${fixture.requests.length}; commits=${fixture.commits}; dialogs=$dialogs');
       }
       await t.runAsync(() async {
         await t.pumpWidget(MaterialApp(home: P22CatalogMetadataBatchPanel(
@@ -255,18 +260,30 @@ void main() {
       await waitFor(a);
       Future<void> tap(Finder target) async {
         await t.ensureVisible(target);
-        await t.runAsync(() async { await t.tap(target); });
+        await t.pump(const Duration(milliseconds: 300));
+        expect(target.hitTestable(), findsOneWidget);
+        await t.runAsync(() async {
+          await t.tap(target.hitTestable());
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        });
         await t.pump(const Duration(milliseconds: 300));
       }
+      final b = find.byKey(const ValueKey('p22-batch-item-catalog-B'));
       await tap(a);
-      await tap(find.byKey(const ValueKey('p22-batch-item-catalog-B')));
-      await tap(find.byKey(const ValueKey('p22-batch-enable-language')));
+      expect(t.widget<CheckboxListTile>(a).value, isTrue);
+      await tap(b);
+      expect(t.widget<CheckboxListTile>(b).value, isTrue);
+      expect(find.text('Выбрано: 2 / 20'), findsOneWidget);
+      final mask = find.byKey(const ValueKey('p22-batch-enable-language'));
+      await tap(mask);
+      expect(t.widget<CheckboxListTile>(mask).value, isTrue);
       final field = find.byKey(const ValueKey('p22-batch-field-language'));
       await t.ensureVisible(field);
       await t.enterText(field, 'en');
       await tap(find.text('Предпросмотр пакета P22'));
       await waitFor(find.text('Предпросмотр P22 · 2 материалов'));
       expect(fixture.previews, 1);
+      expect((fixture.previewRequests.single['targets'] as List).map((v) => v['contentId']), ['catalog-A', 'catalog-B']);
       expect(fixture.commits, 0);
       await tap(find.text('Применить пакет P22'));
       final success = find.text('Пакет подтверждён квитанцией P22 и текущим снимком.');
