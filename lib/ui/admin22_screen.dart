@@ -89,8 +89,8 @@ class _Admin22ScreenState extends State<Admin22Screen> {
     r?.addListener(changed);
     widget.controller.policy.addListener(changed);
     widget.controller.addListener(changed);
-    // P22 shares the startup refresh and uses the persisted 60-minute cache.
-    widget.controller.p22AdminSignals?.refresh().catchError((Object _) {});
+    // Only entry into Management may automatically request the ADM overview.
+    widget.controller.p22AdminSignals?.enterManagement().catchError((Object _) {});
   }
 
   @override
@@ -104,19 +104,24 @@ class _Admin22ScreenState extends State<Admin22Screen> {
   bool get allowed => !widget.controller.policy.clientEdition &&
       (widget.controller.policy.isAuthor || r?.admin == true);
 
-  bool get stale => (r?.stale ?? true) ||
-      !adminOverviewFresh22(r?.overview, DateTime.now());
+  bool get stale => widget.controller.p22AdminSignals != null
+      ? !widget.controller.p22AdminSignals!.overviewFresh
+      : (r?.stale ?? true) || !adminOverviewFresh22(r?.overview, DateTime.now());
 
   Future<void> refresh() async {
     if (busy || !allowed) return;
     setState(() => busy = true);
     try {
-      await Future.wait([
-        if (widget.controller.p22AdminSignals case final signals?) signals.refresh(force: true),
-        if (r != null) r!.refresh(widget.controller.cloudQueue),
-        if (widget.controller.metadata != null)
-          widget.controller.metadata!.refresh(widget.controller.cloudQueue),
-      ]);
+      final signals = widget.controller.p22AdminSignals;
+      if (signals != null) {
+        await signals.refresh(force: true);
+      } else {
+        await Future.wait([
+          if (r != null) r!.refresh(widget.controller.cloudQueue),
+          if (widget.controller.metadata != null)
+            widget.controller.metadata!.refresh(widget.controller.cloudQueue),
+        ]);
+      }
     } catch (_) {
       /* LastGood status is retained. */
     } finally {
@@ -144,7 +149,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
           CategoryPanel22(runtime: r),
         ],
       ),
-      'statistics' => Statistics22Screen(runtime: r),
+      'statistics' => Statistics22Screen(runtime: r, signals: c.p22AdminSignals),
       'operations' => AdminPair22(
         title: 'Операции и диагностика',
         tabs: const ['Операции', 'Журнал и диагностика'],
@@ -155,6 +160,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
             listKey: 'jobs',
             allowRun: false,
             header: Column(children: [
+              AdminMetricGrid22(id: 'operations', signals: c.p22AdminSignals, detailed: true),
               const Text('Серверные операции (прежний контракт)'),
               TextButton(
                 onPressed: c.capsules != null && c.transferOwner != null
@@ -186,7 +192,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
         title: 'Пользователи и доступ',
         tabs: const ['Пользователи', 'Роли и права'],
         children: [
-          const AdminUsersScaffold22(),
+          AdminUsersScaffold22(signals: c.p22AdminSignals),
           const AdminRolesScaffold22(),
         ],
       ),
@@ -246,7 +252,10 @@ class _Admin22ScreenState extends State<Admin22Screen> {
           Padding(
             padding: const EdgeInsets.all(12),
             child: Text(
-              r?.status ?? 'Серверный протокол №22 выключен. Доступные локальные функции сохранены; серверные показатели не получены.',
+              widget.controller.p22AdminSignals?.overviewLabel ?? r?.status ??
+              'Серверный протокол №22 выключен. Доступные локальные функции сохранены; серверные показатели не получены.',
+              style: TextStyle(color: widget.controller.p22AdminSignals == null ? null :
+                adminColor22(stale ? 'unknown' : 'healthy')),
             ),
           ),
           for (final item in admin22Sections)
@@ -254,7 +263,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
               id: item.$1, title: item.$2, section: section(item.$1),
               stale: stale, onTap: () => open(item.$1), signals: widget.controller.p22AdminSignals,
             ),
-          if (r?.overview != null)
+          if (widget.controller.p22AdminSignals == null && r?.overview != null)
             Padding(
               padding: const EdgeInsets.all(12),
               child: Text(
@@ -311,9 +320,9 @@ class MetricDashboard22 extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       children: [
         const Text('Ресурсные показатели используют общую сводку. Обновление не чаще одного раза в час при входе или вручную.'),
-        AdminMetricGrid22(id: 'server', signals: signals),
+        AdminMetricGrid22(id: 'server', signals: signals, detailed: true),
         const Text('KV: занятый объём / применимый лимит. Порог внимания 80%, критический порог прибора 95%. Без двух измерений процент не рассчитывается.'),
-        if (section == null)
+        if (signals == null && section == null)
           const Text('Источник не предоставил подтверждённых измерений.'),
         if (stale) const Text('Актуальность данных не подтверждена'),
         if (p22Overview != null)
@@ -332,9 +341,9 @@ class MetricDashboard22 extends StatelessWidget {
                   ListTile(
                     title: const Text('P22 STAGING · PostgreSQL'),
                     subtitle: Text(
-                      'Пользователи: ${data.accounts} · '
+                      'Строки идентификации: ${data.accounts} · '
                       'Заблокированные установки: ${data.blockedInstallations}\n'
-                      'События в очереди: ${data.pendingProjectionEvents} · '
+                      'Ожидающие события проекции: ${data.pendingProjectionEvents} · '
                       'Редакция каталога: ${data.catalogRevision ?? 'нет данных'}\n'
                       '${data.observedAt.toLocal()}',
                     ),
@@ -345,9 +354,9 @@ class MetricDashboard22 extends StatelessWidget {
             },
           ),
         if (p22Overview == null) const _DriveQuota22(quota: null),
-        if (section?['metrics'] is Map)
+        if (signals == null && section?['metrics'] is Map)
           const Text('Данные прежнего контракта (не сводка P22)'),
-        for (final e in (section?['metrics'] as Map? ?? {}).entries.where((e) => e.value is Map))
+        for (final e in (signals == null ? (section?['metrics'] as Map? ?? {}).entries.where((e) => e.value is Map) : const <MapEntry<dynamic, dynamic>>[]))
           ListTile(
             title: Text(metricLabels22[e.key] ?? e.key),
             subtitle: Text(
@@ -391,8 +400,9 @@ class _DriveQuota22 extends StatelessWidget {
 }
 
 class Statistics22Screen extends StatelessWidget {
-  const Statistics22Screen({super.key, required this.runtime});
+  const Statistics22Screen({super.key, required this.runtime, this.signals});
   final Project22Runtime? runtime;
+  final P22AdminSignals? signals;
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Статистика и оценки')),
@@ -402,14 +412,14 @@ class Statistics22Screen extends StatelessWidget {
         const Text(
           'Установки программ, загрузки, оценки и переходы к записи учитываются отдельно. Личные записи не запрашиваются.',
         ),
-        AdminMetricGrid22(id: 'statistics', section: adminSection22(runtime?.overview, 'statistics')),
+        AdminMetricGrid22(id: 'statistics', section: adminSection22(runtime?.overview, 'statistics'), signals: signals, detailed: true),
         const Text('Запись к мастеру', style: TextStyle(fontWeight: FontWeight.bold)),
         const Text('Открытия окна: Нет данных · Переходы к контакту: Нет данных'),
         const OutlinedButton(onPressed: null, child: Text('Отметить просмотренные переходы')),
         const Text('Подключение событий и подтверждение просмотра ожидают серверного контракта.'),
-        if (runtime?.ratings == null)
-          const Text('Нет подтверждённой сводки оценок'),
-        for (final s in runtime?.ratings?['snapshot']?['items'] as List? ?? [])
+        if (signals != null || runtime?.ratings == null)
+          const Text('Нет подтверждённой детализации оценок'),
+        for (final s in signals == null ? (runtime?.ratings?['snapshot']?['items'] as List? ?? []) : const [])
           Padding(
             padding: const EdgeInsets.only(top: 12),
             child: Column(
@@ -426,7 +436,7 @@ class Statistics22Screen extends StatelessWidget {
               ],
             ),
           ),
-        OutlinedButton(
+        if (signals == null) OutlinedButton(
           onPressed: runtime?.admin == true
               ? () => Navigator.push<void>(
                   context,
@@ -674,6 +684,7 @@ class AdminCatalogMaterialPanel22 extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = controller;
     final actions = <Widget>[
+      if (c.p22AdminSignals != null) AdminMetricGrid22(id: 'catalog', signals: c.p22AdminSignals, detailed: true),
       if (c.policy.isAuthor && c.capsules != null)
         TextButton(
           onPressed: () => Navigator.push<void>(context, MaterialPageRoute(
@@ -728,18 +739,21 @@ class AdminCatalogMaterialPanel22 extends StatelessWidget {
 /// No full user listing or role mutation until the approved address-search
 /// and verified role hierarchy are connected. This is intentionally inert.
 class AdminUsersScaffold22 extends StatelessWidget {
-  const AdminUsersScaffold22({super.key});
+  const AdminUsersScaffold22({super.key, this.signals});
+  final P22AdminSignals? signals;
   @override
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.all(16),
-    children: const [
-      AdminMetricGrid22(id: 'users'),
+    children: [
+      AdminMetricGrid22(id: 'users', signals: signals, detailed: true),
+      ...const [
       Text('Поиск конкретного аккаунта'),
       TextField(enabled: false, decoration: InputDecoration(labelText: 'Email или ID аккаунта')),
       OutlinedButton(onPressed: null, child: Text('Найти аккаунт')),
       Text('Адресный поиск не подключён. Полный реестр не запрашивается.'),
       OutlinedButton(onPressed: null, child: Text('Отметить просмотренным')),
       Text('VIP: платёжная система не подключена.'),
+      ],
     ],
   );
 }
@@ -983,6 +997,7 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
     padding: const EdgeInsets.all(16),
     children: [
       commandState(),
+      if (widget.signals != null) AdminMetricGrid22(id: 'backups', signals: widget.signals, detailed: true),
       if (data case final overview?) ...[
         if (overview.recoveryAlert)
           ListTile(
@@ -1178,29 +1193,51 @@ IconData adminIcon22(String id) => switch (id) {
 };
 
 class AdminMetricGrid22 extends StatelessWidget {
-  const AdminMetricGrid22({super.key, required this.id, this.section, this.signals});
+  const AdminMetricGrid22({super.key, required this.id, this.section, this.signals,
+    this.detailed = false});
   final P22AdminSignals? signals;
   final String id;
   final Map? section;
-  @override
-  Widget build(BuildContext context) => Wrap(
+  final bool detailed;
+
+  Widget _metric(AdminSlot22 slot) {
+    final value = signals != null ? signals!.metric(id, slot.id) :
+        adminSlotMetric22(id, slot.id, section)?['value']?.toString();
+    final provenance = signals?.metricProvenance(id, slot.id);
+    final state = signals?.metricColor(id, slot.id);
+    final color = state == 'warning' ? adminColor22('unknown') :
+        state == null ? null : adminColor22(state);
+    final tile = Container(
+      key: Key('admin22-metric-$id-${slot.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: BoxDecoration(
+        border: Border.all(color: antiqueGold.withValues(alpha: .5)),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('${slot.label}: ${value ?? (slot.id == 'vip' || slot.id == 'vipNew' ? 'Не подключено' : 'Нет данных')}',
+            style: TextStyle(fontSize: 12, color: color)),
+          if (detailed && provenance != null)
+            Text(provenance, style: const TextStyle(fontSize: 11)),
+        ],
+      ),
+    );
+    return !detailed && provenance != null ? Tooltip(message: provenance, child: tile) : tile;
+  }
+
+  Widget _grid() => Wrap(
     spacing: 8, runSpacing: 4,
-    children: [
-      for (final slot in adminSlots22[id] ?? const <AdminSlot22>[])
-        Container(
-          key: Key('admin22-metric-$id-${slot.id}'),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-          decoration: BoxDecoration(
-            border: Border.all(color: antiqueGold.withValues(alpha: .5)),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Text(
-            '${slot.label}: ${signals?.metric(id, slot.id) ?? adminSlotMetric22(id, slot.id, section)?['value'] ?? (slot.id == 'vip' || slot.id == 'vipNew' ? 'Не подключено' : 'Нет данных')}',
-            style: const TextStyle(fontSize: 12),
-          ),
-        ),
-    ],
+    children: [for (final slot in adminSlots22[id] ?? const <AdminSlot22>[]) _metric(slot)],
   );
+
+  @override
+  Widget build(BuildContext context) {
+    final source = signals;
+    if (source == null) return _grid();
+    return ListenableBuilder(listenable: source, builder: (_, _) => _grid());
+  }
 }
 
 class AdminOverviewRow22 extends StatelessWidget {
@@ -1213,7 +1250,7 @@ class AdminOverviewRow22 extends StatelessWidget {
   final VoidCallback onTap;
   @override
   Widget build(BuildContext context) {
-    final state = signals?.sectionProblem(id) == true ? 'problem' : adminApprovedState22(id, section, stale: stale);
+    final state = signals?.sectionState(id) ?? adminApprovedState22(id, section, stale: stale);
     final color = adminColor22(state);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
