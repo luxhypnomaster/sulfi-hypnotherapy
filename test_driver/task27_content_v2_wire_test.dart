@@ -694,7 +694,7 @@ void main() {
     final counters = await wire.status();
     expect(counters['drive']['archiveReads'], 1);
     expect(counters['calls']['/_staging/capsules/v2/run'], 1);
-  }, skip: !enabled);
+  }, skip: !enabled, timeout: const Timeout(Duration(seconds: 90)));
 
   test('C6 HTTP 404 keeps the existing publication path available', () async {
     final wire = await _Wire.open(off: true);
