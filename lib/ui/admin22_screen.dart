@@ -716,7 +716,7 @@ class AdminCatalogMaterialPanel22 extends StatelessWidget {
     final catalogAvailable = c.capsules != null &&
         (c.catalog.api != null || c.metadata != null || c.p22Catalog != null);
     return LayoutBuilder(builder: (context, constraints) {
-      if (MediaQuery.textScalerOf(context).scale(14) >= 24 || constraints.maxHeight < 400 || !catalogAvailable) {
+      if (c.p22AdminSignals != null || MediaQuery.textScalerOf(context).scale(14) >= 24 || constraints.maxHeight < 400 || !catalogAvailable) {
         return ListView(children: [
           ...actions,
           TextButton(
