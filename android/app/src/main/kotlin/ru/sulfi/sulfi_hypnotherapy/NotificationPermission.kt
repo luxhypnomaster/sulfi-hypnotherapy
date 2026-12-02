@@ -13,6 +13,9 @@ import android.provider.Settings
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
+internal fun notificationOfferNeeded(api: Int, enabled: Boolean, offered: Boolean): Boolean =
+    api >= 33 && !enabled && !offered
+
 /** UI-only permission request. No worker, network, token or account state. */
 internal object NotificationPermission {
     const val CHANNEL = "ru.sulfi/notification_permission"
@@ -45,10 +48,9 @@ internal object NotificationPermission {
     }
 
     private fun offer(activity: Activity): Boolean {
-        if (Build.VERSION.SDK_INT < 33 || enabled(activity) ||
-            activity.isFinishing || activity.isDestroyed) return false
+        if (activity.isFinishing || activity.isDestroyed) return false
         val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(OFFERED, false)) return false
+        if (!notificationOfferNeeded(Build.VERSION.SDK_INT, enabled(activity), prefs.getBoolean(OFFERED, false))) return false
         val dialog = AlertDialog.Builder(activity)
             .setTitle("Уведомления Сульфи")
             .setMessage("Разрешите системные уведомления о состоянии передач файлов. При подключении соответствующих функций они также смогут сообщать о новых публикациях, обращениях и напоминаниях. Отказ не мешает локальной работе приложения. Настройку можно изменить в разделе «Ваше пространство».")
