@@ -24,18 +24,18 @@ bool _keys(Map value, Set<String> keys) =>
 /// Verified canonical principal from current SQL lookup. It is not a local
 /// mode, Google email, installation ID or a grant supplied by the UI.
 class P22IamAccount {
-  P22IamAccount(Map raw)
-    : accountId = raw['accountId'] as String,
-      role = raw['role'] as String,
-      roleVersion = raw['roleVersion'] as int,
-      lead = raw['canManageSubordinateRoles'] as bool {
+  const P22IamAccount._(this.accountId,this.role,this.roleVersion,this.lead);
+  factory P22IamAccount(Map raw) {
+    final id = raw['accountId'], role = raw['role'], version = raw['roleVersion'],
+        lead = raw['canManageSubordinateRoles'];
     if (!_keys(raw, {'accountId','role','roleVersion','canManageSubordinateRoles'}) ||
-        !p22AdminId(accountId) ||
+        !p22AdminId(id) ||
         !const ['OWNER','ADMIN','EDITOR','CLIENT'].contains(role) ||
-        roleVersion < 1 || roleVersion > 9007199254740991 ||
-        lead && role != 'ADMIN') {
+        version is! int || version < 1 || version > 9007199254740991 ||
+        lead is! bool || lead && role != 'ADMIN') {
       throw const FormatException('P22_IAM_ACCOUNT');
     }
+    return P22IamAccount._(id as String,role as String,version,lead);
   }
   final String accountId, role;
   final int roleVersion;
@@ -62,14 +62,18 @@ class P22IamAccount {
       'requestId':requestId,'accountId':target.accountId,
       'expectedRoleVersion':target.roleVersion,'role':nextRole,
       'canManageSubordinateRoles':nextLead,
-    });
+    },actorAccountId:accountId);
   }
 }
 
 class P22AdminIntent {
-  P22AdminIntent(this.command, Map<String, dynamic> body)
-    : _encoded = canonicalContent({'command': command.path, 'body': body}) {
-    if (!p22AdminId(body['requestId']) ||
+  P22AdminIntent(this.command, Map<String, dynamic> body, {this.actorAccountId})
+    : _encoded = canonicalContent({'command': command.path, 'body': body,
+        if (actorAccountId != null) 'actorAccountId':actorAccountId}) {
+    if ((command == P22AdminCommand.iamRole
+          ? !p22AdminId(actorAccountId) || actorAccountId == body['accountId']
+          : actorAccountId != null) ||
+        !p22AdminId(body['requestId']) ||
         !_valid(command, body) ||
         utf8.encode(jsonEncode(body)).length > 8192) {
       throw const FormatException('P22_ADMIN_COMMAND');
@@ -77,6 +81,7 @@ class P22AdminIntent {
   }
 
   final P22AdminCommand command;
+  final String? actorAccountId;
   final String _encoded;
   String encode() => _encoded;
   Map<String, dynamic> get body =>
@@ -92,7 +97,11 @@ class P22AdminIntent {
       (c) => c.path == raw['command'],
       orElse: () => throw const FormatException('P22_ADMIN_COMMAND'),
     );
-    final intent = P22AdminIntent(command, raw['body'] as Map<String, dynamic>);
+    final actor = raw['actorAccountId'];
+    if (actor != null && actor is! String) {
+      throw const FormatException('P22_ADMIN_COMMAND');
+    }
+    final intent = P22AdminIntent(command, raw['body'] as Map<String, dynamic>, actorAccountId:actor as String?);
     if (intent.encode() != encoded) {
       throw const FormatException('P22_ADMIN_COMMAND');
     }
@@ -182,7 +191,8 @@ class P22AdminIntent {
   bool _validIamReceipt(Map receipt, Map input, DateTime now, String? actorAccountId) {
     if (!_keys(receipt, {'source','receiptId','requestId','changed','previous',
           'account','actorAccountId','observedAt'}) ||
-        !p22AdminId(actorAccountId) || receipt['actorAccountId'] != actorAccountId ||
+        !p22AdminId(actorAccountId) || actorAccountId != this.actorAccountId ||
+        receipt['actorAccountId'] != actorAccountId ||
         receipt['actorAccountId'] == input['accountId'] ||
         receipt['changed'] is! bool || receipt['previous'] is! Map ||
         receipt['account'] is! Map) {
