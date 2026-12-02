@@ -43,6 +43,17 @@ jobs:
         run: |
           test -n "$ANDROID_HOME"
           printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$GITHUB_WORKSPACE/.tooling/flutter" "$ANDROID_HOME" > android/local.properties
+      # The repository intentionally has no checked-in wrapper script/JAR.
+      # Use the same exact distribution version as gradle-wrapper.properties.
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+          cache-read-only: true
+      - name: Verify Gradle distribution
+        working-directory: android
+        run: |
+          grep -F 'gradle-9.3.1-all.zip' gradle/wrapper/gradle-wrapper.properties
+          gradle --version
       - name: Compile Android sources and test notification policy and job ownership
         working-directory: android
-        run: bash ./gradlew --no-daemon :app:testDebugUnitTest --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.TransferNoticePolicyTest' --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.JobOwnershipTest'
+        run: gradle --no-daemon :app:testDebugUnitTest --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.TransferNoticePolicyTest' --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.JobOwnershipTest'
