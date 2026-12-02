@@ -1,7 +1,5 @@
 import 'dart:convert';
 
-import 'package:sqflite/sqflite.dart';
-
 import '../models/content_revision.dart';
 import 'alchemist_errors.dart';
 import 'p22_catalog_metadata.dart';
