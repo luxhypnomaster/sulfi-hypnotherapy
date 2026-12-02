@@ -207,9 +207,13 @@ class _P22CatalogMetadataBatchPanelState extends State<P22CatalogMetadataBatchPa
       appBar: AppBar(title: const Text('Пакетные метаданные P22'),
         actions: [IconButton(tooltip: 'Обновить список материалов',
           onPressed: busy ? null : load, icon: const Icon(Icons.refresh))]),
-      body: ListView(padding: const EdgeInsets.all(16), children: [
-        Text(status),
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: Text(status, key: const ValueKey('p22-batch-status')),
+        ),
         if (busy) const LinearProgressIndicator(),
+        Expanded(child: ListView(padding: const EdgeInsets.all(16), children: [
         if (pending case final intent?) ...[
           Text('Неподтверждённый пакет: ${intent.batch.edits.length} материалов'),
           Text('ID запроса: ${intent.requestId}'),
@@ -251,6 +255,7 @@ class _P22CatalogMetadataBatchPanelState extends State<P22CatalogMetadataBatchPa
                 if (value == true) { selected.add(id); } else { selected.remove(id); }
               }) : null,
           ),
+        ])),
       ]),
     );
   }
