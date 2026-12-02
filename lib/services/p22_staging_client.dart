@@ -222,6 +222,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
     String route,
     Map<String, dynamic> parameters, {
     bool retry401 = true,
+    String? requiredUid,
   }) async {
     final account = owner();
     if (account == null || account == 'public') {
@@ -246,6 +247,9 @@ class P22StagingClient implements CatalogSnapshotTransport {
         if (identical(_pending, attempt)) _pending = null;
       }
     }
+    if (requiredUid != null && current.uid != requiredUid) {
+      throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+    }
     try {
       final response = await _post(route, parameters, current.token);
       _check(binding);
@@ -257,7 +261,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
         if (retry401 &&
             failure.status == 401 &&
             failure.code == 'AUTH_REQUIRED') {
-          return _authorized(route, parameters, retry401: false);
+          return _authorized(route, parameters, retry401: false, requiredUid:requiredUid);
         }
       }
       rethrow;
@@ -489,11 +493,11 @@ class P22StagingClient implements CatalogSnapshotTransport {
     if (uid == null) {
       throw const FormatException('P22_IAM_ACTOR');
     }
-    final response = await adminDetail(P22AdminDetail.lookup, {
+    final response = await _authorized('admin/iam-lookup', {
       'by':'accountId','value':uid,
-    });
+    },requiredUid:uid);
     _check(binding);
-    if (_session?.uid != uid || response['account'] is! Map) {
+    if (_session?.uid != uid || response['source'] != 'authoritative-sql' || response['account'] is! Map) {
       throw const FormatException('P22_IAM_ACTOR');
     }
     final account = P22IamAccount(response['account'] as Map);
@@ -530,6 +534,14 @@ class P22StagingClient implements CatalogSnapshotTransport {
     });
     _adminCommandBusy = true;
     try {
+      if (intent.command == P22AdminCommand.iamRole) {
+        final actor = await iamActor();
+        _check(binding);
+        if (actor.accountId != intent.actorAccountId || !actor.canManage ||
+            intent.body['canManageSubordinateRoles'] == true && actor.role != 'OWNER') {
+          throw AlchemistFailure.server(403,'IAM_ROLE_DENIED');
+        }
+      }
       await db.transaction((tx) async {
         _check(binding);
         final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [key]);
@@ -543,7 +555,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
       _check(binding);
       final Map<String, dynamic> receipt;
       try {
-        receipt = await _authorized('admin/${intent.command.path}', intent.body);
+        receipt = await _authorized('admin/${intent.command.path}', intent.body, requiredUid:intent.actorAccountId);
       } on AlchemistFailure catch (failure) {
         if (intent.provenNoncommit(failure.status, failure.code)) await clear();
         rethrow;
