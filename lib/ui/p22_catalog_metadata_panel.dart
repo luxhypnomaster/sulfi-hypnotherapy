@@ -105,10 +105,12 @@ class _P22CatalogMetadataPanelState extends State<P22CatalogMetadataPanel> {
     setState(() => busy = true);
     try {
       if (await widget.batchService?.pending() != null) {
-        if (active) setState(() {
-          batchPending = true;
-          status = 'Сначала завершите сохранённый пакет.';
-        });
+        if (active) {
+          setState(() {
+            batchPending = true;
+            status = 'Сначала завершите сохранённый пакет.';
+          });
+        }
         return;
       }
       if (!active) return;
