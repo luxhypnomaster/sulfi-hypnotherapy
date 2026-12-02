@@ -211,11 +211,8 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
 
   Future<void> _execute(P22AdminIntent intent) => _run(() async {
     if (intent.command == P22AdminCommand.iamRole) {
-      final actor = await _signals.client.iamActor();
-      if (!_active || !actor.canManage || actor.accountId == intent.body['accountId']) {
-        throw const FormatException('P22_IAM_CHANGE_DENIED');
-      }
-      _iamActor = actor;
+      // runAdminCommand checks current canonical actor, role and generation
+      // before writing or retrying the exact durable intent.
       // Do not infer success from the previous lookup while the change is pending.
       _lookup = null;
     }
