@@ -1,7 +1,7 @@
 name: MVP21 P2 metadata batch checks
 on:
   pull_request:
-    branches: [feat/task27-mvp21-integration]
+    branches: [feat/task27-mvp21-integration, feat/task27-p22-integration]
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,3 +35,31 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - run: flutter analyze --fatal-infos lib/services/p22_catalog_metadata_batch.dart lib/ui/p22_catalog_metadata_batch_panel.dart lib/ui/p22_catalog_metadata_panel.dart test/mvp21_p22_metadata_batch_test.dart
       - run: flutter test test/mvp21_p22_metadata_batch_test.dart test/mvp21_p22_metadata_test.dart
+      - name: Analyze K4 application bindings and HTTP tests
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: flutter analyze --fatal-infos lib/services/p22_metadata_journal.dart lib/services/p22_staging_client.dart lib/ui/catalog22_batch_screen.dart test_driver/task27_metadata_k4_wire_test.dart
+      - name: Check G1–G3 after integration
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          flutter test test/mvp21_backup_commands_test.dart test/task27_p22_staging_client_test.dart
+          test/mvp21_admin_signals_test.dart test/mvp21_admin_scaffold_test.dart
+          test/task27_management_test.dart test/task22_widgets_test.dart
+      - uses: actions/setup-node@v4
+        if: github.base_ref == 'feat/task27-p22-integration'
+        with:
+          node-version: '24.19.0'
+      - if: github.base_ref == 'feat/task27-p22-integration'
+        run: npm ci --no-audit --no-fund
+        working-directory: server/alchemist/onreza26
+      - name: Check P22 metadata transactions and V2 contracts
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          node --test --test-concurrency=2 test/catalog_metadata27.test.mjs
+          test/catalog_metadata_batch_p1.test.mjs test/capsule_v2_c5.test.mjs
+          test/course_p1.test.mjs
+        working-directory: server/alchemist/onreza26
+      - name: Check K4 and C6 through local HTTP and SQL
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          flutter test --dart-define=SULFI_P22_PACKAGE_MEDIA=true --dart-define=SULFI_P22_FILES_V2=true
+          test_driver/task27_metadata_k4_wire_test.dart test_driver/task27_content_v2_wire_test.dart

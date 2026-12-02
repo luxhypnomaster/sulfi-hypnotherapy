@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/ratings22.dart';
 import '../models/session_plan.dart' show newId;
+import '../services/p22_catalog_metadata_batch.dart';
 import '../services/session_controller.dart';
 import '../services/p22_staging_client.dart';
 import 'p22_catalog_metadata_panel.dart';
@@ -26,10 +27,14 @@ class Catalog22BatchScreen extends StatelessWidget {
     if (client == null) {
       return const Scaffold(body: Center(child: Text('P22 не подключён')));
     }
+    bool allowed() => !controller.policy.clientEdition &&
+        (controller.policy.isAuthor || controller.project22?.admin == true);
     return P22CatalogMetadataPanel(
       client: client, initialContentId: initialContentId,
-      allowed: () => !controller.policy.clientEdition &&
-          (controller.policy.isAuthor || controller.project22?.admin == true),
+      allowed: allowed,
+      batchService: P22MetadataBatchService(client,
+        previewRpc: client.metadataBatchPreviewRaw,
+        applyRpc: client.metadataBatchApplyRaw, allowed: allowed),
       identityChanges: controller,
       onCommitted: () async {
         final sync = controller.p22Catalog;

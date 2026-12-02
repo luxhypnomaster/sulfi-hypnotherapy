@@ -231,6 +231,21 @@ void main() {
     expect(await s.pending(), isNull);
   });
 
+  test('pending batch blocks single commit through a separate client', () async {
+    final f = await Fixture15.open();
+    addTearDown(f.close);
+    final fixture = BatchFixture(f)..lose = true;
+    final batch = fixture.service();
+    final intent = await fixture.prepare(batch, 'batch');
+    final single = P22MetadataIntent(intent.batch.edits.first, 'a' * 64, 'single');
+
+    await expectLater(batch.apply(intent), throwsA(isA<TimeoutException>()));
+    final otherClient = fixture.client();
+    await expectLater(otherClient.applyMetadataEdit(single), throwsFormatException);
+    expect(await otherClient.pendingMetadataEdit(), isNull);
+    expect((await batch.pending())!.encode(), intent.encode());
+  });
+
   testWidgets('batch UI requires selected fields, materials and explicit confirmation', (t) async {
     await t.binding.setSurfaceSize(const Size(800, 1200));
     addTearDown(() => t.binding.setSurfaceSize(null));

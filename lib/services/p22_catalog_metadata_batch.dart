@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../models/content_revision.dart';
 import 'alchemist_errors.dart';
 import 'p22_catalog_metadata.dart';
+import 'p22_metadata_journal.dart';
 import 'p22_staging_client.dart';
 
 typedef P22BatchRpc = Future<Map<String, dynamic>> Function(Map<String, dynamic>);
@@ -121,9 +122,7 @@ class P22MetadataBatchIntent {
       _same(p22MetadataFields(item, defaults: true), e.metadata)));
 }
 
-/// Uses the existing P22 client's database, identity and authorized RPC.
-/// Callback binding is deliberately reserved for the combined K4 checkpoint.
-/// A durable per-account journal excludes single edits; UI serializes both modes.
+/// Uses the existing P22 client's identity, authorized RPC and mutation journal.
 class P22MetadataBatchService {
   P22MetadataBatchService(this.client, {required this.previewRpc, required this.applyRpc,
     required this.allowed});
@@ -144,21 +143,20 @@ class P22MetadataBatchService {
       throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
     }
   }
-  String _key((String, int) binding) =>
-      'p22-metadata-batch-command:${contentDigest([P22StagingClient.host, binding.$1])}';
-  String _singleKey((String, int) binding) =>
-      'p22-metadata-command:${contentDigest([P22StagingClient.host, binding.$1])}';
+  P22MetadataJournal _journal((String, int) binding) =>
+      P22MetadataJournal(client.db, P22StagingClient.host, binding.$1,
+        () => _check(binding));
 
   Future<P22MetadataBatchIntent?> pending() async {
-    final binding = _binding();
-    final rows = await client.db.query('app_settings', where: 'name=?', whereArgs: [_key(binding)]);
-    _check(binding);
-    return rows.isEmpty ? null : P22MetadataBatchIntent.decode(rows.single['value'] as String);
+    final saved = await _journal(_binding()).read(P22MetadataCommand.batch);
+    return saved == null ? null : P22MetadataBatchIntent.decode(saved);
   }
 
   Future<String> preview(P22MetadataBatch batch) async {
     final binding = _binding();
-    if (await pending() != null || await client.pendingMetadataEdit() != null) {
+    final journal = _journal(binding);
+    if (await journal.read(P22MetadataCommand.batch) != null ||
+        await journal.read(P22MetadataCommand.single) != null) {
       throw const FormatException('P22_METADATA_PENDING');
     }
     _check(binding);
@@ -167,36 +165,13 @@ class P22MetadataBatchService {
     return batch.validatePreview(raw);
   }
 
-  Future<void> _remove((String, int) binding, String encoded) async {
-    await client.db.transaction((tx) async {
-      _check(binding);
-      final count = await tx.delete('app_settings', where: 'name=? AND value=?',
-        whereArgs: [_key(binding), encoded]);
-      if (count != 1) throw const FormatException('P22_METADATA_BATCH_PENDING');
-      _check(binding);
-    });
-    _check(binding);
-  }
-
   Future<P22BatchCompletion> apply(P22MetadataBatchIntent intent) async {
     if (_busy) throw const FormatException('P22_METADATA_BATCH_BUSY');
     final binding = _binding(), encoded = intent.encode();
+    final journal = _journal(binding);
     _busy = true;
     try {
-      await client.db.transaction((tx) async {
-        _check(binding);
-        if ((await tx.query('app_settings', where: 'name=?',
-          whereArgs: [_singleKey(binding)])).isNotEmpty) {
-          throw const FormatException('P22_METADATA_PENDING');
-        }
-        final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [_key(binding)]);
-        if (rows.isEmpty) {
-          await tx.insert('app_settings', {'name': _key(binding), 'value': encoded});
-        } else if (rows.single['value'] != encoded) {
-          throw const FormatException('P22_METADATA_BATCH_PENDING');
-        }
-        _check(binding);
-      });
+      await journal.reserve(P22MetadataCommand.batch, encoded);
       _check(binding);
       final Map<String, dynamic> raw;
       try {
@@ -206,7 +181,7 @@ class P22MetadataBatchService {
           'REVISION_CONFLICT', 'CATALOG_REVISION_NOT_CURRENT',
           'METADATA_REVISION_CONFLICT', 'METADATA_PREVIEW_CHANGED',
         }.contains(failure.code)) {
-          await _remove(binding, encoded);
+          await journal.remove(P22MetadataCommand.batch, encoded);
         }
         rethrow;
       }
@@ -222,7 +197,7 @@ class P22MetadataBatchService {
       }
       final matches = intent.matchesReadback(current);
       if (at == committedAt && !matches) throw const FormatException('P22_METADATA_BATCH_READBACK');
-      await _remove(binding, encoded);
+      await journal.remove(P22MetadataCommand.batch, encoded);
       return (catalog: current, matchesReadback: matches);
     } finally {
       _busy = false;

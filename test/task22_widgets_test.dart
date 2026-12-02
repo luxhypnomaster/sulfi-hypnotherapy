@@ -155,7 +155,17 @@ void main() {
           180,
           scrollable: find.byType(Scrollable).first,
         );
-        await t.tap(find.byType(DropdownButton<String>));
+        final picker = find.byType(DropdownButton<String>);
+        bool programLoaded() => t.widget<DropdownButton<String>>(picker)
+            .items!.any((item) => item.child is Text &&
+                (item.child as Text).data == 'Синтетический материал');
+        final loadTime = Stopwatch()..start();
+        while (!programLoaded() && loadTime.elapsed < const Duration(seconds: 10)) {
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 12)));
+          await t.pump();
+        }
+        expect(programLoaded(), isTrue, reason: 'The exact program must load before opening the picker');
+        await t.tap(picker);
         await t.pumpAndSettle();
         await t.tap(find.text('Синтетический материал').last);
         await t.pumpAndSettle();
