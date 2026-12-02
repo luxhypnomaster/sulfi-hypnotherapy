@@ -150,10 +150,10 @@ class P22AdminSignals extends ChangeNotifier {
         final old = observation(id, slot.id), value = incoming[id]?[slot.id];
         final accepted = value != null && value.validFor(id, slot.id, clock()) &&
             (old == null || !value.observedAt.isBefore(old.observedAt));
-        final decisive = accepted && value != null && (value.state == 'verified' || value.state == 'problem') &&
+        final decisive = accepted && (value.state == 'verified' || value.state == 'problem') &&
             (!AdminObservation22.quotaSlots.contains(slot.id) ||
               value.problem(slot.id) || value.resourceColor(slot.id) == 'healthy');
-        if (accepted && value != null && (old == null || decisive || !old.problem(slot.id))) {
+        if (accepted && (old == null || decisive || !old.problem(slot.id))) {
           group[slot.id] = value.toCache();
         } else if (old != null) {
           group[slot.id] = {...old.toCache(), 'uncertain': true};
@@ -434,7 +434,9 @@ class P22AdminSignals extends ChangeNotifier {
     if (!force && overviewFresh) return;
     final lastAttempt = lastAttemptAt;
     if (!force && lastAttempt != null && !lastAttempt.isAfter(clock()) &&
-        clock().difference(lastAttempt) < failedAttemptInterval) return;
+        clock().difference(lastAttempt) < failedAttemptInterval) {
+      return;
+    }
     final authority = _authorityFence;
     _values['overviewAttemptAt'] = clock().toIso8601String();
     _values['overviewFailed'] = true;
