@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
@@ -7,11 +8,13 @@ import '../models/ratings22.dart';
 import 'alchemist_work_queue.dart';
 import 'project22_runtime.dart';
 import 'playback22_evidence.dart';
+import 'p22_client_events.dart';
 
 /// Personal feedback lives on device. No notes/voice/text/contact goes into the
 /// wire envelope. Consent is a separate action, never session completion.
 class Feedback22Store {
-  Feedback22Store(this.db, {required this.owner, this.runtime, this.queue, this.epoch});
+  Feedback22Store(this.db, {required this.owner, this.runtime, this.queue, this.epoch, this.clientEvents});
+  final P22ClientEvents? clientEvents;
   final Database db;
   final String? Function() owner;
   final int Function()? epoch;
@@ -113,8 +116,8 @@ class Feedback22Store {
   }
 
   /// Task27 §9: four independent, optional ratings for a completed program.
-  /// This is a local durable record, NOT a new server wire contract. The
-  /// existing v1 single-rating endpoint cannot represent these answers.
+  /// Preserve local assessments. Only newly eligible C7 events with a frozen
+  /// exact source enter the durable delivery journal, never the old single-rating RPC.
   static const programDimensions = ['immersion', 'comfort', 'result', 'overall'];
 
   Future<Map<String, dynamic>?> loadProgramAssessment(String runId) async {
@@ -138,6 +141,8 @@ class Feedback22Store {
     final a = owner(), captured = generation;
     final evidence = await playbackFeedback22(db, run, owner: a);
     check(a, captured);
+    final events = clientEvents;
+    final binding = events?.capture();
     final root = evidence?['target'];
     final target = root is Map && root['type'] == 'PROGRAM' &&
         root['contentId'] == run.snapshot.baseTemplateId &&
@@ -149,6 +154,7 @@ class Feedback22Store {
               k: root[k],
           }
         : null;
+    var staged = false;
     await db.transaction((tx) async {
       check(a, captured);
       final durableRows = await tx.query('session_runs',
@@ -176,6 +182,19 @@ class Feedback22Store {
         }
         return;
       }
+      final eventId = newId();
+      P22RatingTarget? frozen;
+      if (events != null && binding != null && binding.owner == a &&
+          binding.generation == captured && durable.endedAt != null &&
+          durable.endedAt!.isAfter(durable.startedAt) && !durable.endEstimated) {
+        frozen = await loadFrozenP22Rating22(tx, events, binding, durable);
+        if (frozen != null) {
+          final event = P22ClientEvent.rating(eventId:eventId,target:frozen,
+            completedAt:durable.endedAt!,answers:values);
+          await events.stage(tx,binding,event,assessmentKey:key);
+          staged = true;
+        }
+      }
       await tx.insert('app_settings', {
         'name': key,
         'value': jsonEncode({
@@ -183,19 +202,22 @@ class Feedback22Store {
           'ownerBinding': a,
           'runId': run.id,
           'programAssessment': {
-            'eventId': newId(),
+            'eventId': eventId,
             'runId': run.id,
             'createdAt': DateTime.now().toUtc().toIso8601String(),
-            'target': target,
+            'target': frozen?.toMap() ?? target,
             'answers': values,
             'manifestHash': digest22(run.snapshot.plan.toMap()),
-            'state': a != null && a != 'public' && target != null
+            'state': staged ? 'pending' : a != null && a != 'public' && target != null
                 ? 'awaitingContract' : 'localOnly',
           },
         }),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       check(a, captured);
     });
+    if (staged && events != null && binding != null) {
+      unawaited(events.signal(binding,urgent:false));
+    }
   }
 
   Future<String> consent(String runId, bool share) async {
