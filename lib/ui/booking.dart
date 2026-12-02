@@ -112,17 +112,17 @@ class _BookingDialogState extends State<_BookingDialog> {
         if (BookingConfig.enabled && BookingConfig.telegram.isNotEmpty)
           SimpleDialogOption(
             key:const Key('booking-telegram'),
-            child:const Text('Telegram'),
             onPressed:busy ? null : () => open('telegram',validTelegram ? telegram : null,BookingConfig.telegram),
+            child:const Text('Telegram'),
           ),
         if (BookingConfig.enabled && BookingConfig.email.isNotEmpty)
           SimpleDialogOption(
             key:const Key('booking-email'),
-            child:const Text('Электронная почта'),
             onPressed:busy ? null : () => open('email',Uri(
               scheme:'mailto',path:BookingConfig.email,
               queryParameters:{'subject':'Запись на консультацию'},
             ),BookingConfig.email),
+            child:const Text('Электронная почта'),
           ),
         if (!BookingConfig.enabled || BookingConfig.telegram.isEmpty && BookingConfig.email.isEmpty)
           const Padding(padding:EdgeInsets.all(16),child:Text('Контакты пока не настроены.')),
