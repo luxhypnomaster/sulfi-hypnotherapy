@@ -226,6 +226,7 @@ class LocalCatalogSource {
     CapsuleService service,
     ContentRevision r, {
     Set<String>? visiting,
+    bool allowRetainedModels = false,
   }) async {
     visiting ??= <String>{};
     if (!visiting.add(r.key.token)) return false;
@@ -236,6 +237,7 @@ class LocalCatalogSource {
             service,
             dependency,
             visiting: {...visiting},
+            allowRetainedModels: allowRetainedModels,
           )) {
         return false;
       }
@@ -263,7 +265,10 @@ class LocalCatalogSource {
       }
       payload['filePath'] = 'capsule://${payload['contentHash']}';
     }
-    return canonicalContent(payload) == canonicalContent(r.payload);
+    if (canonicalContent(payload) == canonicalContent(r.payload)) return true;
+    // V2 retains old exact program/module revisions independently of the current UI projection.
+    return allowRetainedModels && r.key.content.type != ContentType.track &&
+        (await ContentRevisionStore(service.database).get(r.key)) != null;
   }
 
   Future<ContentInstallPlan> plan(RevisionKey root) => planRoots([root]);

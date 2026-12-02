@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'alchemist_errors.dart';
 import 'diary_api.dart';
+import 'p22_capsule_meta.dart';
+import 'p22_v2_transfer.dart';
 import 'alchemist_work_queue.dart';
 import '../models/diary_entry.dart';
 import 'alchemist_content_upload.dart';
@@ -473,6 +475,63 @@ class AlchemistCatalog {
     await save(draft);
     check();
     return (item: item, path: path);
+  }
+
+  Future<Map<String, dynamic>?> prepareP22V2Publication(Map<String, dynamic> draft) async {
+    final v2 = controller.p22V2;
+    final type = draft['type'];
+    if (v2 == null || !const ['track','module','template'].contains(type) || draft['p22Publication'] != null) return null;
+    final account = controller.transferOwner, epoch = v2.client.epoch();
+    if (account == null || account == 'public' || !controller.policy.isAuthor ||
+        (draft['ownerBinding'] != null && draft['ownerBinding'] != account)) {
+      throw AlchemistFailure.server(403,'PUBLISH_DENIED');
+    }
+    if (!(await v2.client.contentCapabilities()).contains(p22FilesCapability)) {
+      if (draft['p22V2Publication'] != null) throw AlchemistFailure.server(409,'V2_CAPABILITY_REQUIRED');
+      return null;
+    }
+    void check() {
+      if (controller.transferOwner != account || v2.client.epoch() != epoch || !controller.policy.isAuthor) {
+        throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+      }
+    }
+    check();
+    final card = p22Map(draft['card']);
+    if (card['visibility'] != 'public') throw AlchemistFailure.server(403,'SCOPE_DENIED');
+    final title = (card['title'] as String).trim(), item = draft['catalogItemId'] as String;
+    final root = ContentRevision.fromMap(p22Map(draft['root'])).key;
+    final staged = draft['p22V2Publication'];
+    if (staged != null) {
+      final frozen = p22Map(staged);
+      final meta = p22Map(frozen['meta']);
+      if (meta['title'] != title || frozen['pin']?['contentId'] != item ||
+          frozen['pin']?['revisionId'] != root.revision) {
+        throw const FormatException('V2_DRAFT_CHANGED');
+      }
+      return frozen;
+    }
+    final id = newId(), source = root.content.id;
+    final directory = P22V2Transfer.publicationDirectory(controller.capsules!, account, id);
+    final manifest = await controller.capsules!.exportDetached(
+      trackId:type == 'track' ? source : null,
+      moduleId:type == 'module' ? source : null,
+      templateId:type == 'template' ? source : null,
+      destination:directory,
+    );
+    try {
+      check();
+      final meta = P22CapsuleMeta(manifest);
+      if (!p22Equal(meta.root.key.toMap(), root.toMap())) throw const FormatException('V2_DRAFT_REVISION_CHANGED');
+      final frozen = {'direction':'upload','stageId':id,'title':title,
+        'pin':meta.pin(item,title),'meta':meta.requestMeta(title)};
+      draft['p22V2Publication'] = frozen;
+      await save(draft);
+      return frozen;
+    } catch (_) {
+      // Keep staged bytes if saving the durable intent had an ambiguous outcome.
+      if (draft['p22V2Publication'] == null && await directory.exists()) await directory.delete(recursive:true);
+      rethrow;
+    }
   }
 
   Future<Map<String, dynamic>> prepareCurrentSession() async {

@@ -90,7 +90,15 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
   ].contains(draft['type']);
   bool get useP22 => p22Supported && widget.service.controller.p22Media != null;
 
+  String? get p22ContentId =>
+      (draft['p22V2Publication']?['pin']?['contentId'] ?? draft['p22Publication']?['item']?['contentId']) as String?;
+
   Map<String, dynamic>? get p22Work {
+    if (draft['p22V2Publication'] case final Map frozen) {
+      final controller = widget.service.controller;
+      return controller.cloudQueue.rows.where((row) => row['ownerBinding'] == controller.transferOwner &&
+        row['download']?['kind'] == 'p22FilesV2' && row['download']?['stageId'] == frozen['stageId']).firstOrNull;
+    }
     final frozen = draft['p22Publication'];
     if (frozen is! Map || frozen['item'] is! Map) return null;
     final item = Map<String, dynamic>.from(frozen['item']);
@@ -108,13 +116,17 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
   String? get p22Status {
     final row = p22Work;
     if (row == null) {
-      return draft['p22Publication'] != null
+      return (draft['p22Publication'] != null || draft['p22V2Publication'] != null)
           ? 'P22: публикация подготовлена; подтверждения нет.'
           : null;
     }
     final work = row['_work'];
     if (work is! Map) return null;
     final receipt = work['receipt'], head = work['p22PublishedHead'];
+    if (row['download']['kind'] == 'p22FilesV2') {
+      return work['phase'] == 'complete' && receipt?['status'] == 'PUBLISHED'
+        ? 'P22: публикация подтверждена сервером.' : 'P22: ${alchemistWorkLabel(work)}';
+    }
     final command = row['download']['command'];
     if (work['phase'] == 'complete' &&
         receipt is Map &&
@@ -256,18 +268,24 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
         if (publishP22) {
           final owner = controller.transferOwner;
           final generation = controller.diary?.api?.identityGeneration ?? 0;
-          final prepared = await widget.service.prepareP22Publication(draft);
-          if (owner != controller.transferOwner ||
-              generation != (controller.diary?.api?.identityGeneration ?? 0)) {
-            throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+          final v2Intent = await widget.service.prepareP22V2Publication(draft);
+          if (v2Intent != null) {
+            focusName = await controller.queueP22V2(v2Intent);
+          } else {
+            final prepared = await widget.service.prepareP22Publication(draft);
+            if (owner != controller.transferOwner ||
+                generation != (controller.diary?.api?.identityGeneration ?? 0)) {
+              throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+            }
+            final item = prepared.item;
+            focusName = await controller.queueP22Package(
+              P22PackageTransfer.capsuleUpload(item),
+              title: item['title'] as String,
+              localFiles: {item['sha256'] as String: prepared.path},
+              publishCapsule: item,
+            );
           }
-          final item = prepared.item;
-          focusName = await controller.queueP22Package(
-            P22PackageTransfer.capsuleUpload(item),
-            title: item['title'] as String,
-            localFiles: {item['sha256'] as String: prepared.path},
-            publishCapsule: item,
-          );
+
         } else {
           await controller.ensurePublicationIdentity();
           await widget.service.save(draft, enqueue: true);
@@ -664,11 +682,11 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
                     onPressed: busy ? null : () => save(),
                     child: const Text('Сохранить черновик'),
                   ),
-                  if (useP22 && draft['p22Publication']?['item']?['contentId'] is String)
+                  if (useP22 && p22ContentId != null)
                     TextButton(
                       onPressed: busy || transferring ? null : () => Navigator.push<void>(context, MaterialPageRoute(
                         builder: (_) => Catalog22BatchScreen(controller: widget.service.controller,
-                          initialContentId: draft['p22Publication']['item']['contentId'] as String),
+                          initialContentId: p22ContentId!),
                       )),
                       child: const Text('Правка опубликованных метаданных P22'),
                     ),

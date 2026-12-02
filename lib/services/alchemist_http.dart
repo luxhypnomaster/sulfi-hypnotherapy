@@ -25,14 +25,16 @@ class AlchemistHttp {
     String method,
     Uri uri,
     Map<String, String> headers,
-    String? body,
-  ) async {
+    String? body, {
+    int maxBytes = 2 * 1024 * 1024,
+  }) async {
     final response = await requestBytes(
       method,
       uri,
       headers,
       bytes: body == null ? null : utf8.encode(body),
       envelope: body,
+      maxBytes: maxBytes,
     );
     return DiaryResponse(
       response.status,

@@ -163,10 +163,46 @@ class CapsuleService {
     return result;
   }
 
-  Future<File> export({
-    String? moduleId,
-    String? trackId,
-    String? templateId,
+  Future<File> export({String? moduleId, String? trackId, String? templateId}) =>
+      _export(moduleId: moduleId, trackId: trackId, templateId: templateId,
+        finish: (manifest, work, stamp, originalTitle) async {
+          final outputDir = await workspace.createTemp('export-');
+          final output = File(p.join(outputDir.path,
+              exportFileName(localDate: stamp.toLocal(), title: originalTitle)));
+          try {
+            await File(p.join(work.path, 'manifest.json'))
+                .writeAsString(jsonEncode(manifest), flush: true);
+            final zip = ZipFileEncoder();
+            zip.create(output.path, level: 0);
+            try {
+              await zip.addDirectory(work, includeDirName: false, followLinks: false);
+            } finally {
+              await zip.close();
+            }
+            return output;
+          } catch (_) {
+            await outputDir.delete(recursive: true);
+            rethrow;
+          }
+        }, cleanup: (file) => file.parent.delete(recursive: true));
+
+  /// Stage the very same portable records and exact media used by ZIP export.
+  /// The immutable files move to the account's existing publication workspace.
+  Future<Map<String, dynamic>> exportDetached({
+    String? moduleId, String? trackId, String? templateId,
+    required Directory destination,
+  }) => _export(moduleId: moduleId, trackId: trackId, templateId: templateId,
+    finish: (manifest, work, _, _) async {
+      await destination.parent.create(recursive: true);
+      if (await destination.exists()) throw StateError('P22_STAGE_ALREADY_EXISTS');
+      await work.rename(destination.path);
+      return manifest;
+    }, cleanup: (_) => destination.delete(recursive: true));
+
+  Future<T> _export<T>({
+    String? moduleId, String? trackId, String? templateId,
+    required Future<T> Function(Map<String, dynamic>, Directory, DateTime, String?) finish,
+    required Future<void> Function(T) cleanup,
   }) async {
     if ([moduleId, trackId, templateId].whereType<String>().length > 1) {
       throw ArgumentError("Выберите один материал");
@@ -182,7 +218,7 @@ class CapsuleService {
 
     await workspace.create(recursive: true);
     final work = await workspace.createTemp('export-');
-    File? generated;
+    T? generated;
     final stamp = clock();
     String? originalTitle;
     try {
@@ -273,14 +309,6 @@ class CapsuleService {
           };
         }
       }
-      final outputDir = await workspace.createTemp('export-');
-      final output = File(
-        p.join(
-          outputDir.path,
-          exportFileName(localDate: stamp.toLocal(), title: originalTitle),
-        ),
-      );
-      generated = output;
       final files = <String, Map<String, dynamic>>{};
       Future<String> add(File file, {String? expected}) async {
         if (!await file.exists()) {
@@ -380,7 +408,7 @@ class CapsuleService {
         final k = v['key'] as Map;
         return exportedMaterials.contains('${k['type']}:${k['logicalId']}');
       }).toList();
-      final dependencies = _dependencies(records);
+      final dependencies = portableDependencies(records);
       final manifest = <String, dynamic>{
         'format': 'sulfi-capsule',
         'originalTitle': ?originalTitle,
@@ -400,33 +428,23 @@ class CapsuleService {
         'dependencies': dependencies,
       };
       manifest['id'] = digest(manifest);
-      await File(p.join(work.path, 'manifest.json'))
-          .writeAsString(jsonEncode(manifest), flush: true);
-      if ((await File(p.join(work.path, 'manifest.json')).length()) >
-          maxManifest) {
+      if (utf8.encode(jsonEncode(manifest)).length > maxManifest) {
         throw const FormatException('Слишком большая копия');
       }
-      final zip = ZipFileEncoder();
-      zip.create(output.path, level: 0);
-      try {
-        await zip.addDirectory(work, includeDirName: false, followLinks: false);
-      } finally {
-        await zip.close();
-      }
       checkExportOwner();
-      return output;
+      final result = await finish(manifest, work, stamp, originalTitle);
+      generated = result;
+      checkExportOwner();
+      return result;
     } catch (_) {
-      if (generated != null) {
-        if (await generated.exists()) await generated.delete();
-        if (await generated.parent.exists()) await generated.parent.delete();
-      }
+      if (generated != null) await cleanup(generated);
       rethrow;
     } finally {
-      await work.delete(recursive: true);
+      if (await work.exists()) await work.delete(recursive: true);
     }
   }
 
-  static List<String> _dependencies(Map<String, dynamic> records) {
+  static List<String> portableDependencies(Map<String, dynamic> records) {
     final ids = <String>{};
     void scan(Object? v) {
       if (v is List) {
@@ -462,8 +480,6 @@ class CapsuleService {
     File zipFile, {
     bool Function()? cancelled,
   }) async {
-    await workspace.create(recursive: true);
-    final stage = await workspace.createTemp('restore-');
     InputFileStream? input;
     try {
       if (cancelled?.call() ?? false) {
@@ -500,6 +516,50 @@ class CapsuleService {
       final manifest = Map<String, dynamic>.from(
         jsonDecode(utf8.decode(mf.content)),
       );
+      return await _inspectDetached(manifest, names.length - 1,
+        (file, target) async {
+          final entry = archive.findFile(file['path']);
+          if (entry == null || entry.size != file['bytes']) {
+            throw const FormatException('Файл отсутствует или повреждён');
+          }
+          final out = OutputFileStream(target.path);
+          try {
+            entry.writeContent(out);
+          } finally {
+            await out.close();
+          }
+        }, cancelled: cancelled);
+    } finally {
+      await input?.close();
+    }
+  }
+
+  Future<CapsulePreview> inspectDetached(
+    Map<String, dynamic> manifest, Map<String, String> localFiles, {
+    bool Function()? cancelled,
+    bool repairExactAudio = false,
+    Map<String, String> replaceCatalogModels = const {},
+  }) => _inspectDetached(
+    jsonDecode(jsonEncode(manifest)) as Map<String, dynamic>, localFiles.length,
+    (file, target) async {
+      final path = localFiles[file['sha256']];
+      if (path == null) throw const FormatException('Файл капсулы отсутствует');
+      await File(path).copy(target.path);
+    }, cancelled: cancelled, repairExactAudio: repairExactAudio,
+    replaceCatalogModels: replaceCatalogModels,
+  );
+
+  Future<CapsulePreview> _inspectDetached(
+    Map<String, dynamic> manifest,
+    int fileCount,
+    Future<void> Function(Map, File) materialize, {
+    bool Function()? cancelled,
+    bool repairExactAudio = false,
+    Map<String, String> replaceCatalogModels = const {},
+  }) async {
+    await workspace.create(recursive: true);
+    final stage = await workspace.createTemp('restore-');
+    try {
       final identity = Map<String, dynamic>.from(manifest)..remove('id');
       if (manifest['format'] != 'sulfi-capsule' ||
           manifest['schema'] != schema ||
@@ -555,30 +615,21 @@ class CapsuleService {
             !hashes.add(hash)) {
           throw const FormatException('Некорректное описание файла');
         }
-        final entry = archive.findFile(f['path']);
-        if (entry == null || entry.size != f['bytes']) {
-          throw const FormatException('Файл отсутствует или повреждён');
-        }
         final target = File(p.join(stage.path, hash));
-        final out = OutputFileStream(target.path);
-        try {
-          entry.writeContent(out);
-        } finally {
-          await out.close();
-        }
+        await materialize(f, target);
         if (await target.length() != f['bytes'] ||
             (await sha256.bind(target.openRead()).first).toString() != hash) {
           throw const FormatException('Контрольная сумма файла не совпадает');
         }
       }
-      if (names.length != hashes.length + 1) {
+      if (fileCount != hashes.length) {
         throw const FormatException('Лишние файлы в копии');
       }
       final local = await _records();
       final available = {
         ...(records['audio_assets'] as List).map((r) => r['id']),
       };
-      final missing = _dependencies(records)
+      final missing = portableDependencies(records)
           .where((id) => !available.contains(id))
           .toList();
       if (missing.isNotEmpty) {
@@ -806,6 +857,7 @@ class CapsuleService {
         whereArgs: [manifest['id']],
       )).isNotEmpty;
       final conflicts = <String>[];
+      var approvedUpdate = false;
       for (final table in tables.where(
         (t) => !['run_events', 'app_counters'].contains(t),
       )) {
@@ -814,6 +866,11 @@ class CapsuleService {
               .where((r) => r['id'] == row['id'])
               .firstOrNull;
           if (existing != null && !await _matches(table, existing, row)) {
+            if ((repairExactAudio && table == 'audio_assets' && _same(table, existing, row)) ||
+                _mayReplaceCatalogModel(table, existing, replaceCatalogModels)) {
+              approvedUpdate = true;
+              continue;
+            }
             final payload = row['payload'] == null
                 ? null
                 : jsonDecode(row['payload']);
@@ -838,14 +895,21 @@ class CapsuleService {
         stage,
         digest(local),
         conflicts,
-        imported && allPresent && conflicts.isEmpty,
+        imported && allPresent && conflicts.isEmpty && !approvedUpdate,
       );
     } catch (_) {
       await stage.delete(recursive: true);
       rethrow;
-    } finally {
-      await input?.close();
     }
+  }
+
+  bool _mayReplaceCatalogModel(String table, Map existing, Map<String, String> approved) {
+    final type = switch (table) {'session_templates' => 'template', 'module_definitions' => 'module', _ => null};
+    if (type == null || approved.isEmpty) return false;
+    final id = existing['id'] as String;
+    final expected = approved['$table:$id'];
+    return expected != null && library.policy.isCatalogOriginal(type,id) &&
+      digest(jsonDecode(existing['payload'] as String)) == expected;
   }
 
   static bool _same(String table, Map a, Map b) {
@@ -952,6 +1016,8 @@ class CapsuleService {
     CapsuleConflictChoice choice = CapsuleConflictChoice.cancel,
     Future<void> Function()? beforeCommit,
     bool Function()? cancelled,
+    bool repairExactAudio = false,
+    Map<String, String> replaceCatalogModels = const {},
   }) async {
     void checkCancelled() {
       if (cancelled?.call() ?? false) {
@@ -1181,10 +1247,10 @@ class CapsuleService {
               );
               if (existing.isNotEmpty) {
                 if (table == 'audio_assets') {
-                  library.policy.requireAudio(
-                    AudioAsset.fromMap(existing.single),
-                  );
-                } else {
+                  if (!repairExactAudio || !_same(table, existing.single, row)) {
+                    library.policy.requireAudio(AudioAsset.fromMap(existing.single));
+                  }
+                } else if (!_mayReplaceCatalogModel(table, existing.single, replaceCatalogModels)) {
                   final previous = jsonDecode(
                     existing.single['payload'] as String,
                   );

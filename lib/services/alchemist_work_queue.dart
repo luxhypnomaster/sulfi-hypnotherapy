@@ -513,6 +513,10 @@ class AlchemistWorkQueue extends ChangeNotifier {
           'autoResume': true,
           'direction': value['download']?['kind'] == 'p22Package'
               ? value['download']['command']['direction']
+              : value['download']?['kind'] == 'p22CoursePublishV2'
+              ? 'upload'
+              : value['download']?['kind'] == 'p22FilesV2'
+              ? value['download']['direction']
               : name.startsWith('alchemist_download:')
               ? 'download'
               : 'upload',
@@ -846,6 +850,9 @@ class AlchemistWorkQueue extends ChangeNotifier {
                       : value['download']?['publishCapsule'] != null
                       ? 'catalog_committed'
                       : 'package_transferred')
+                : (value['download']?['kind'] == 'p22CoursePublishV2' ||
+                    value['download']?['kind'] == 'p22FilesV2' && value['download']['direction'] == 'upload')
+                ? 'catalog_committed'
                 : name.startsWith('alchemist_download:')
                 ? 'installed'
                 : name.startsWith('alchemist_read_sync_queue:')

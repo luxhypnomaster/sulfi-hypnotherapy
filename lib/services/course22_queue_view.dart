@@ -21,7 +21,10 @@ class Course22QueueView {
         // P22 package selection is a wake-up signal only. Its receipt and
         // entitlement must be verified by the actual install/access path.
         final selected = download['capsuleSelection'];
-        final matches = download['kind'] == 'install' &&
+        final course = download['course'];
+        final matches = download['kind'] == 'p22FilesV2' && course is Map &&
+            course['pin']?['revisionId'] == revision && course['pin']?['sha256'] == raw['sha256'] ||
+            download['kind'] == 'install' &&
                 card is Map &&
                 card['logicalContentId'] == id &&
                 card['immutableRevisionId'] == revision ||

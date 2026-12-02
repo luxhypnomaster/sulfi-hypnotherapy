@@ -17,6 +17,7 @@ import '../services/session_controller.dart';
 import '../services/session_engine.dart';
 import '../services/session_transport.dart';
 import '../services/session_audio_handler.dart';
+import '../services/p22_capsule_meta.dart';
 import 'run_screen.dart';
 import 'feedback22_screen.dart';
 import 'program_rating_screen.dart';
@@ -28,11 +29,12 @@ class Course22Screen extends StatefulWidget {
     required this.controller,
     required this.contentId,
     this.personal = false,
+    this.p22 = false,
     this.transportFactory,
   });
   final SessionController controller;
   final String contentId;
-  final bool personal;
+  final bool personal, p22;
   final SessionTransport Function()? transportFactory;
   @override
   State<Course22Screen> createState() => _Course22ScreenState();
@@ -49,6 +51,7 @@ class _Course22ScreenState extends State<Course22Screen> {
     personal: widget.personal,
   );
   Map<String, dynamic>? course;
+  String? pendingP22Revision;
   Map<String, Map<String, dynamic>> access = {}, ready = {};
   String? error;
   bool busy = false;
@@ -214,18 +217,29 @@ class _Course22ScreenState extends State<Course22Screen> {
       }
       course = await store.load(widget.contentId);
       try {
-        final remote = await c.project22!.call('project.course', {
-          'contentId': widget.contentId,
-        });
-        check();
-        await store.installDefinition(
-          Map<String, dynamic>.from(remote['definition']),
-          allowCompletedAppend: true,
-        );
-        access = {
-          for (final p in remote['programs'])
-            p['contentId']: Map<String, dynamic>.from(p),
-        };
+        if (widget.p22) {
+          final api = c.p22CoursesV2;
+          if (api == null) throw const FormatException('V2_CAPABILITY_REQUIRED');
+          final remote = await api.load(widget.contentId);
+          check();
+          try {
+            await store.installDefinition(remote.definition, allowCompletedAppend:true);
+          } on FormatException catch (failure) {
+            if (failure.message != 'COURSE_REVISION_REQUIRES_NEW_RUN') rethrow;
+            pendingP22Revision = remote.definition['revisionId'] as String;
+            await loadCachedAccess();
+            await refreshOfficialReadiness();
+            if (mounted) setState(() => error = 'Доступна новая редакция. Текущий курс и история сохранены.');
+            return;
+          }
+          pendingP22Revision = null;
+          access = remote.access;
+        } else {
+          final remote = await c.project22!.call('project.course', {'contentId':widget.contentId});
+          check();
+          await store.installDefinition(Map<String,dynamic>.from(remote['definition']), allowCompletedAppend:true);
+          access = {for (final p in remote['programs']) p['contentId']:Map<String,dynamic>.from(p)};
+        }
         await c.capsules!.database.insert('app_settings', {
           'name': accessKey,
           'value': jsonEncode(access),
@@ -234,10 +248,12 @@ class _Course22ScreenState extends State<Course22Screen> {
         error = null;
       } on AlchemistFailure catch (failure) {
         check();
-        if (failure.status == 410 ||
+        if (failure.status == 410 || (widget.p22 && failure.code == 'COURSE_NOT_AVAILABLE') ||
             (failure.status == 403 &&
                 const {
                   'COURSE_NOT_AVAILABLE',
+                  'SESSION_REVOKED',
+                  'V2_PLAN_REVOKED',
                   'ENTITLEMENT_REVOKED',
                   'CONTENT_WITHDRAWN',
                   'INSTALLATION_BLOCKED',
@@ -283,6 +299,16 @@ class _Course22ScreenState extends State<Course22Screen> {
       final revision = ref['revisionId'] as String;
       final card = access[id]?['card'];
       var verified = false;
+      if (widget.p22 && access[id]?['entitled'] == true && c.p22V2 != null) {
+        try {
+          final item = p22Map(access[id]?['v2Course']);
+          final root = RevisionKey.fromMap(p22Map(access[id]?['v2Root']));
+          verified = root.revision == revision && root.content.id == id &&
+            await c.p22V2!.installed(p22Map(item['pin']),root,course:item);
+        } catch (_) {
+          // Corrupt local proof or missing media never makes this step ready.
+        }
+      }
       if (access[id]?['entitled'] == true &&
           card is Map &&
           card['logicalContentId'] == id &&
@@ -360,6 +386,13 @@ class _Course22ScreenState extends State<Course22Screen> {
             !await store.mayAutoInstall(id, userCreated: false)) {
           break;
         }
+        if (widget.p22) {
+          final item = p22Map(access[id]?['v2Course']);
+          check();
+          await c.queueP22V2({'direction':'download','pin':p22Map(item['pin']),
+            'course':item,'title':access[id]?['title'] ?? id});
+          break;
+        }
         final card = access[id]?['card'];
         if (card == null) break;
         check();
@@ -376,6 +409,48 @@ class _Course22ScreenState extends State<Course22Screen> {
     }
   }
 
+  Future<void> acceptP22Revision() async {
+    final revision = pendingP22Revision;
+    if (revision == null || busy || !sameAccount) return;
+    final accepted = await showDialog<bool>(context:context,builder:(dialog)=>AlertDialog(
+      title:const Text('Начать новую редакцию курса?'),
+      content:const Text('Прогресс новой редакции начнётся с первого шага. Прежняя редакция и история сессий сохранятся.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(dialog,false),child:const Text('Отмена')),
+        FilledButton(onPressed:()=>Navigator.pop(dialog,true),child:const Text('Перейти'))],
+    ));
+    if (accepted != true || !mounted || !sameAccount || busy) return;
+    setState(() => busy = true);
+    try {
+      final remote = await c.p22CoursesV2!.load(widget.contentId);
+      check();
+      if (remote.definition['revisionId'] != revision) throw const FormatException('V2_COURSE_CHANGED');
+      await store.installDefinition(remote.definition, replaceCurrent:true);
+      check();
+      await c.capsules!.database.insert('app_settings',{'name':accessKey,'value':jsonEncode(remote.access)},
+        conflictAlgorithm:ConflictAlgorithm.replace);
+      check();
+      pendingP22Revision = null;
+      course = await store.load(widget.contentId);
+      access = remote.access;
+      error = null;
+      await refreshOfficialReadiness();
+    } catch (_) {
+      if (mounted) setState(() => error = 'Переход не подтверждён. Завершите активную сессию и обновите курс.');
+    } finally { finishBusy(); }
+  }
+
+  Future<SessionTemplate?> exactV2Template(Map ref) async {
+    final accessEntry = access[ref['contentId']];
+    if (accessEntry == null) return null;
+    final root = RevisionKey.fromMap(p22Map(accessEntry['v2Root']));
+    if (root.content.type != ContentType.template || root.content.id != ref['contentId'] ||
+        root.revision != ref['revisionId']) {
+      return null;
+    }
+    final revision = await ContentRevisionStore(c.capsules!.database).get(root);
+    return revision == null ? null : SessionTemplate.fromMap(revision.payload);
+  }
+
   Future<void> start() async {
     if (busy || course == null || !sameAccount) return;
     if (sessionAudioHandler?.engine?.active == true) {
@@ -384,8 +459,9 @@ class _Course22ScreenState extends State<Course22Screen> {
     }
     final ref = store.current(course!, ready);
     if (ref == null) return;
-    final t = c.templates.where((t) => t.id == ref['contentId']).firstOrNull;
-    if (t == null) return;
+    final t = widget.p22 ? await exactV2Template(ref)
+        : c.templates.where((t) => t.id == ref['contentId']).firstOrNull;
+    if (!mounted || !sameAccount || t == null) return;
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -430,7 +506,8 @@ class _Course22ScreenState extends State<Course22Screen> {
       }
       if (!mounted) return;
       await (SessionScope.maybeOf(context)?.player ?? c.preview)?.stop();
-      final selected = c.templates.where((v) => v.id == t.id).firstOrNull;
+      final selected = widget.p22 ? await exactV2Template(ref)
+          : c.templates.where((v) => v.id == t.id).firstOrNull;
       if (selected == null ||
           (widget.personal && !await localReady(selected, ref))) {
         throw const FormatException('COURSE_READY_CHANGED');
@@ -615,6 +692,9 @@ class _Course22ScreenState extends State<Course22Screen> {
         padding: const EdgeInsets.all(16),
         children: [
           if (error != null) Text(error!),
+          if (pendingP22Revision != null)
+            OutlinedButton(onPressed:busy ? null : acceptP22Revision, child:const Text('Перейти на новую редакцию')),
+
           if (course != null)
             Text('${course!['cursor']} из ${(course!['definition']['programs'] as List).length} завершено'),
           if (widget.personal && state == Rubedo22.gray)

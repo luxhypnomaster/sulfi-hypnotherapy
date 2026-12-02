@@ -54,6 +54,7 @@ typedef P22BackupCompletion = ({P22BackupReceipt receipt, P22BackupOverview over
 enum P22TransferAction {
   admit('admit'),
   cancel('cancel'),
+  status('status'),
   openUpload('open-upload'),
   uploadOffset('upload-offset'),
   uploadChunk('upload-chunk'),
@@ -66,6 +67,15 @@ enum P22TransferAction {
   final String path;
 }
 
+enum P22ContentAction {
+  uploadPlan('upload-plan'), downloadPlan('download-plan'), courseAdmit('course-admit'),
+  prepare('prepare'), publish('publish'), install('install');
+  const P22ContentAction(this.path);
+  final String path;
+}
+
+enum P22ProofAction { submit, status, run }
+
 /// P22 staging control plane. Device Google ID tokens are exchanged once per
 /// session and never persisted. Drive OAuth credentials are server-only.
 class P22StagingClient implements CatalogSnapshotTransport {
@@ -77,9 +87,10 @@ class P22StagingClient implements CatalogSnapshotTransport {
     DiaryRequest? request,
     this.requireNetworkLease,
     DateTime Function()? clock,
-  }) : _request = request ?? const AlchemistHttp().request,
+  }) : _request = request ?? _sendHttp,
        _clock = clock ?? DateTime.now;
 
+  static const filesV2Enabled = bool.fromEnvironment('SULFI_P22_FILES_V2');
   static const enabled = bool.fromEnvironment('SULFI_P22_CATALOG_READ');
   static const adminEnabled = bool.fromEnvironment('SULFI_P22_ADMIN_READ');
   static const transferEnabled = bool.fromEnvironment(
@@ -104,6 +115,19 @@ class P22StagingClient implements CatalogSnapshotTransport {
     }
   }
 
+  static Future<DiaryResponse> _sendHttp(String method, Uri uri,
+      Map<String,String> headers, String? body) {
+    final isPlan = const ['upload-plan','download-plan','course-admit']
+        .any((action) => uri.path == '/_staging/content/v2/$action');
+    return const AlchemistHttp(responseTimeout:Duration(seconds:135)).request(
+      method,uri,headers,body, maxBytes:isPlan ? 4 * 1024 * 1024 : 2 * 1024 * 1024,
+    );
+  }
+
+  static Duration _timeout(String route) => route == 'capsules/v2/run'
+      ? const Duration(seconds: 135)
+      : const Duration(seconds: 20);
+
   Future<Map<String, dynamic>> _post(
     String route,
     Map<String, dynamic> parameters,
@@ -115,13 +139,13 @@ class P22StagingClient implements CatalogSnapshotTransport {
       Uri.https(host, '/_staging/$route'),
       {'Authorization': 'Bearer $bearer', 'Content-Type': 'application/json'},
       jsonEncode(parameters),
-    ).timeout(const Duration(seconds: 20));
+    ).timeout(_timeout(route));
     await requireNetworkLease?.call();
     if (response.status != 200) {
       var code = 'P22_UNAVAILABLE';
       try {
         final value = jsonDecode(response.body)['error'];
-        if (value is String && RegExp(r'^[A-Z][A-Z_]{2,70}$').hasMatch(value)) {
+        if (value is String && RegExp(r'^[A-Z][A-Z0-9_]{2,70}$').hasMatch(value)) {
           code = value;
         }
       } catch (_) {
@@ -190,7 +214,8 @@ class P22StagingClient implements CatalogSnapshotTransport {
     }
     var current = _session;
     if (current == null ||
-        current.expires <= _clock().millisecondsSinceEpoch + 5000) {
+        current.expires <= _clock().millisecondsSinceEpoch +
+            (route == 'capsules/v2/run' ? 140000 : 5000)) {
       final attempt = _pending ??= _restore(binding);
       try {
         current = await attempt;
@@ -262,6 +287,38 @@ class P22StagingClient implements CatalogSnapshotTransport {
     'requestId': requestId,
     'expectedRevision': expectedRevision,
   });
+
+  Future<Map<String, dynamic>> metadataBatchPreviewRaw(Map<String, dynamic> body) =>
+      _authorized('catalog/metadata-batch-preview', body);
+
+  Future<Map<String, dynamic>> metadataBatchApplyRaw(Map<String, dynamic> body) =>
+      _authorized('catalog/metadata-batch-apply', body);
+
+  Future<Set<String>> contentCapabilities() async {
+    try {
+      final result = await _authorized('content/v2/capabilities', {'scope': scope});
+      final flags = result['capabilities'];
+      if (flags is! List || flags.any((value) => value is! String)) {
+        throw const FormatException('V2_CAPABILITIES');
+      }
+      return flags.cast<String>().toSet();
+    } on AlchemistFailure catch (failure) {
+      if (failure.status == 404 && failure.code == 'NOT_FOUND') return {};
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> contentV2(P22ContentAction action, Map<String, dynamic> body) =>
+      _authorized('content/v2/${action.path}', {...body, 'scope': scope});
+
+  Future<Map<String, dynamic>> capsuleProof(P22ProofAction action, Map<String, dynamic> body) =>
+      _authorized('capsules/v2/${action.name}', body);
+
+  Future<Map<String, dynamic>> courseV2Get(String courseId) =>
+      _authorized('course/get', {'scope': scope, 'courseId': courseId});
+
+  Future<Map<String, dynamic>> courseV2Publish(Map<String, dynamic> body) =>
+      _authorized('course/publish-v2', {...body, 'scope': scope});
 
   // Author-initiated read of the current immutable public snapshot. The
   // same verifier is used by the existing queue; no shadow catalog is stored.

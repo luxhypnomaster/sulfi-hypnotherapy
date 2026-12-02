@@ -50,6 +50,7 @@ export function driveFixture(clock) {
    }
    assert.equal(options.headers['Accept-Encoding'],'identity');
    counts.archiveReads++;
+   if (state.archiveDelayMs) await new Promise(resolve=>setTimeout(resolve,state.archiveDelayMs));
    if (state.failArchiveReads) return new Response(null,{status:503});
    return new Response(object.bytes,{headers:{'Content-Length':String(object.bytes.length)}});
   }});

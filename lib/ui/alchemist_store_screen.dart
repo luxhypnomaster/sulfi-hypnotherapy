@@ -1,4 +1,5 @@
 import 'course22_screen.dart';
+import '../services/p22_capsule_meta.dart';
 import '../services/p22_staging_client.dart';
 import '../services/p22_package_transfer.dart';
 import '../services/alchemist_errors.dart';
@@ -81,7 +82,14 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
         setState(() => error = 'Сначала проверьте каталог P22');
         return;
       }
-      final items = (view['snapshot']['items'] as List).cast<Map>();
+      final v2 = widget.controller.p22V2;
+      final capabilities = v2 == null ? <String>{} : await v2.client.contentCapabilities();
+      if (!mounted || !sameIdentity()) return;
+      final items = (view['snapshot']['items'] as List).cast<Map>().where((item) {
+        if (item['course']?['schemaVersion'] == 2) return capabilities.contains(p22CoursesCapability);
+        if (item['capsuleV2'] != null) return capabilities.contains(p22FilesCapability);
+        return item['course'] == null;
+      }).toList();
       if (items.isEmpty) {
         setState(() => error = 'В каталоге P22 пока нет материалов');
         return;
@@ -102,7 +110,25 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
           ],
         ),
       );
-      if (choice == null || !sameIdentity()) return;
+      if (!mounted || choice == null || !sameIdentity()) return;
+      if (choice['course']?['schemaVersion'] == 2) {
+        await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => Course22Screen(
+          controller:widget.controller,contentId:choice['contentId'],p22:true,
+        )));
+        return;
+      }
+      if (choice['capsuleV2'] != null) {
+        final task = await widget.controller.queueP22V2({
+          'direction':'download','pin':p22Pin(choice),
+          'title':choice['title'] as String? ?? choice['contentId'] as String,
+        });
+        if (!sameIdentity() || !mounted) return;
+        await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => AlchemistSyncScreen(
+          controller:widget.controller,focusName:task,
+        )));
+        if (sameIdentity()) await widget.controller.reload();
+        return;
+      }
       final candidates = choice['capsuleRoots'] as List?;
       RevisionKey? selected;
       if (candidates != null) {

@@ -22,6 +22,9 @@ import 'project22_runtime.dart';
 import 'p22_staging_client.dart';
 import 'p22_admin_signals.dart';
 import 'p22_package_transfer.dart';
+import 'p22_capsule_meta.dart';
+import 'p22_v2_transfer.dart';
+import 'p22_v2_course.dart';
 import 'drive_direct_transfer.dart';
 import 'feedback22_store.dart';
 
@@ -61,6 +64,8 @@ class SessionController extends ChangeNotifier {
     this.metadataRpc,
     this.project22Rpc,
     this.requireP22NetworkLease,
+    this.p22Request,
+    this.p22Clock,
     bool? project22Enabled,
     bool? metadataEnabled,
   }) : project22Enabled =
@@ -107,6 +112,8 @@ class SessionController extends ChangeNotifier {
   final bool project22Enabled;
   final MetadataRpc? project22Rpc;
   final Future<void> Function()? requireP22NetworkLease;
+  final DiaryRequest? p22Request;
+  final DateTime Function()? p22Clock;
   Project22Runtime? _project22;
   Feedback22Store? get feedback22 => capsules == null
       ? null
@@ -181,6 +188,8 @@ class SessionController extends ChangeNotifier {
       epoch: () => api.identityGeneration,
       googleCredential: api.verifiedIdentityToken,
       requireNetworkLease: requireP22NetworkLease,
+      request: p22Request,
+      clock: p22Clock,
     );
   }
 
@@ -214,6 +223,18 @@ class SessionController extends ChangeNotifier {
 
   P22StagingClient? get p22Media =>
       P22StagingClient.transferEnabled ? _p22 : null;
+
+  P22V2Transfer? get p22V2 {
+    final transport = p22Media, store = capsules;
+    if (!P22StagingClient.filesV2Enabled || transport == null || store == null) return null;
+    return P22V2Transfer(transport, store, P22PackageTransfer(transport, store,
+      directDrive: DriveDirectTransfer.enabled ? const DriveDirectTransfer() : null));
+  }
+
+  P22V2Course? get p22CoursesV2 {
+    final v2 = p22V2;
+    return v2 == null ? null : P22V2Course(v2);
+  }
 
   CatalogSnapshotSync? _p22Catalog;
   CatalogSnapshotSync? get p22Catalog {
@@ -464,6 +485,59 @@ class SessionController extends ChangeNotifier {
       if (runtime == null) throw const FormatException('PROJECT22_UNAVAILABLE');
       stage('catalog_checking');
       await runtime.execute(value, stop);
+      return;
+    }
+    if (value['download']?['kind'] == 'p22CoursePublishV2') {
+      final courses = p22CoursesV2, account = transferOwner;
+      if (courses == null || !policy.isAuthor || account == null || account != value['ownerBinding']) {
+        throw AlchemistFailure.server(403,'PUBLISH_DENIED');
+      }
+      if (stop()) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+      stage('publishing');
+      final receipt = await courses.publish(p22Map(value['download']['body']));
+      if (stop() || account != transferOwner) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+      await capsules!.database.transaction((tx) async {
+        final rows = await tx.query('app_settings',where:'name=?',whereArgs:[name]);
+        if (rows.isEmpty || stop()) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+        final row = p22Map(jsonDecode(rows.single['value'] as String));
+        final work = p22Map(row['_work']);
+        if (row['ownerBinding'] != account || work['revision'] != value['_work']?['revision']) {
+          throw const FormatException('P22_JOB_CHANGED');
+        }
+        row['_work'] = {...work,'receipt':receipt};
+        await tx.update('app_settings',{'value':jsonEncode(row)},where:'name=?',whereArgs:[name]);
+        if (stop()) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+      });
+      stage('catalog_committed');
+      return;
+    }
+    if (value['download']?['kind'] == 'p22FilesV2') {
+      final transport = p22V2, account = transferOwner;
+      if (transport == null) throw AlchemistFailure.server(409, 'V2_CAPABILITY_REQUIRED');
+      if (account == null || account != value['ownerBinding']) {
+        throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+      }
+      final epoch = transport.client.epoch(), intent = p22Map(value['download']);
+      final state = Map<String, dynamic>.from(value['_work']?['p22V2'] ?? {});
+      bool interrupted() => stop() || transferOwner != account || epoch != transport.client.epoch();
+      Future<void> save(Map<String, dynamic> state, {Map<String,dynamic>? receipt}) async {
+        await capsules!.database.transaction((tx) async {
+          final rows = await tx.query('app_settings', where:'name=?', whereArgs:[name]);
+          if (rows.isEmpty || interrupted()) throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+          final row = p22Map(jsonDecode(rows.single['value'] as String));
+          final work = p22Map(row['_work']);
+          if (row['ownerBinding'] != account || work['revision'] != value['_work']?['revision']) {
+            throw const FormatException('P22_JOB_CHANGED');
+          }
+          row['_work'] = {...work, 'p22V2':state, 'receipt':?receipt};
+          await tx.update('app_settings', {'value':jsonEncode(row)}, where:'name=?', whereArgs:[name]);
+          if (interrupted()) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+        });
+      }
+      final receipt = await transport.execute(intent,state,checkpoint:save,
+        interrupted:interrupted,stage:stage,progress:progress);
+      await save(state,receipt:receipt);
+      stage(intent['direction'] == 'upload' ? 'catalog_committed' : 'installed');
       return;
     }
     if (value['download']?['kind'] == 'p22Package') {
@@ -807,6 +881,41 @@ class SessionController extends ChangeNotifier {
       'publishCapsule': ?publishCapsule,
       'capsuleSelection': ?selected,
     });
+    return name;
+  }
+
+  Future<String> queueP22V2(Map<String, dynamic> intent) async {
+    final v2 = p22V2, account = transferOwner;
+    if (v2 == null || account == null || account == 'public') {
+      throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
+    }
+    if (intent['direction'] == 'upload' && !policy.isAuthor) {
+      throw AlchemistFailure.server(403, 'PUBLISH_DENIED');
+    }
+    final epoch = v2.client.epoch();
+    final fingerprint = contentDigest(intent['direction'] == 'upload'
+        ? intent : [intent['pin'],intent['course']]);
+    final prefix = 'alchemist_download:$account:p22-v2:$fingerprint';
+    await cloudQueue.refresh();
+    final existing = cloudQueue.rows.where((row) => row['ownerBinding'] == account &&
+      (row['_name'] == prefix || (row['_name'] as String).startsWith('$prefix:')) &&
+      !(const ['complete','cancelled','failed_permanent'].contains(row['_work']?['phase']))).firstOrNull;
+    if (account != transferOwner || epoch != v2.client.epoch()) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+    if (existing != null) return existing['_name'] as String;
+    final upload = intent['direction'] == 'upload';
+    final identity = upload ? fingerprint : newId();
+    final name = upload ? prefix : '$prefix:$identity';
+    await cloudQueue.enqueueDownload(name, {'kind':'p22FilesV2',...intent,'requestId':identity});
+    return name;
+  }
+
+  Future<String> queueP22CoursePublication(Map<String,dynamic> body, String title) async {
+    final account = transferOwner;
+    if (p22CoursesV2 == null || account == null || !policy.isAuthor) {
+      throw AlchemistFailure.server(403,'PUBLISH_DENIED');
+    }
+    final name = 'alchemist_download:$account:p22-v2-course:${body['requestId']}';
+    await cloudQueue.enqueueDownload(name, {'kind':'p22CoursePublishV2','title':title,'body':body});
     return name;
   }
 

@@ -54,6 +54,7 @@ class Course22Store {
   Future<void> installDefinition(
     Map<String, dynamic> definition, {
     bool allowCompletedAppend = false,
+    bool replaceCurrent = false,
   }) async {
     if (personal) throw const FormatException('PERSONAL_COURSE_SOURCE');
     final refs = definition['programs'];
@@ -96,11 +97,16 @@ class Course22Store {
         }
 
         final oldRefs = oldDefinition['programs'] as List;
-        if (!allowCompletedAppend ||
-            old['cursor'] != oldRefs.length ||
-            refs.length <= oldRefs.length ||
-            digest22(refs.take(oldRefs.length).toList()) != digest22(oldRefs)) {
+        final append = allowCompletedAppend && old['cursor'] == oldRefs.length &&
+            refs.length > oldRefs.length &&
+            digest22(refs.take(oldRefs.length).toList()) == digest22(oldRefs);
+        if (!append && !replaceCurrent) {
           throw const FormatException('COURSE_REVISION_REQUIRES_NEW_RUN');
+        }
+        if (replaceCurrent) {
+          final active = await tx.query('session_runs', columns:['id'],
+              where:"status IN ('running','paused','exitingEarly')", limit:1);
+          if (active.isNotEmpty) throw const FormatException('COURSE_EXECUTION_ACTIVE');
         }
 
         // A known historical revision must never become current again, even
@@ -125,7 +131,7 @@ class Course22Store {
         await tx.insert('app_settings', {
           'name': key,
           'value': jsonEncode({
-            ...old,
+            if (append && !replaceCurrent) ...old else ...{'cursor':0,'completed':<String>[]},
             'definition': definition,
             'hash': hash,
           }),

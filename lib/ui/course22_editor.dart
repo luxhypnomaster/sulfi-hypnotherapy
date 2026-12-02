@@ -12,6 +12,9 @@ import '../services/session_controller.dart';
 import '../services/course22_plan_store.dart';
 import '../services/course22_store.dart';
 import '../services/cover_lifecycle.dart';
+import '../models/content_revision.dart' show contentDigest;
+import '../services/p22_capsule_meta.dart';
+import 'alchemist_sync_screen.dart';
 import 'course22_screen.dart';
 
 class Course22Cover extends StatelessWidget {
@@ -363,6 +366,8 @@ class _Course22EditorState extends State<Course22Editor> {
   bool get sameAccount => owner == widget.controller.transferOwner && identityGeneration == currentGeneration;
   String? expectedRevision, requestId, confirmedDigest, pendingDigest;
   List<Map<String, dynamic>> refs = [], programs = [];
+  bool useP22V2 = false;
+  Map<String, dynamic>? p22Pending;
   String status = 'Черновик хранится отдельно от опубликованного курса.';
   bool busy = true;
   bool get personal => widget.personal || widget.controller.policy.clientEdition;
@@ -456,6 +461,7 @@ class _Course22EditorState extends State<Course22Editor> {
         requestId = d['requestId'];
         pendingDigest = d['pendingDigest'];
         confirmedDigest = d['confirmedDigest'];
+        p22Pending = d['p22Pending'] as Map<String,dynamic>?;
         {
           annotation.text = d['annotation'] as String? ?? '';
           categories.text = (d['categories'] as List? ?? []).join('\n');
@@ -480,6 +486,20 @@ class _Course22EditorState extends State<Course22Editor> {
             },
         ];
         setState(() {});
+        return;
+      }
+      final v2 = widget.controller.p22CoursesV2;
+      if (v2 != null && (await v2.files.client.contentCapabilities()).contains(p22CoursesCapability)) {
+        final catalogue = await v2.catalogue();
+        if (!mounted || !canEdit) return;
+        useP22V2 = true;
+        programs = [for (final item in catalogue.items)
+          if (item['capsuleV2']?['roots'] is List && item['capsuleV2']['roots'].length == 1 &&
+              item['capsuleV2']['roots'].single['type'] == 'template') {
+            'contentId':item['contentId'], 'programId':item['capsuleV2']['roots'].single['logicalId'],
+            'revisionId':item['revisionId'],'sha256':item['sha256'],'title':item['title'],'pin':p22Pin(item),
+          },
+        ];
         return;
       }
       final r = await widget.controller.project22!.call(
@@ -595,6 +615,7 @@ class _Course22EditorState extends State<Course22Editor> {
       'requestId': requestId,
       'pendingDigest': pendingDigest,
       'confirmedDigest': confirmedDigest,
+      'p22Pending': ?p22Pending,
     });
     final previous = await db.transaction((tx) async {
       final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [key]);
@@ -625,12 +646,55 @@ class _Course22EditorState extends State<Course22Editor> {
     }
   }
 
+  Future<void> publishP22Course() async {
+    final controller = widget.controller, v2 = widget.controller.p22CoursesV2;
+    if (v2 == null || refs.any((ref) => ref['pin'] == null)) throw const FormatException('V2_COURSE_MIXED_FORMAT');
+    final definition = {'title':title.text.trim(),'annotation':annotation.text.trim(),
+      'description':description.text.trim(),'programs': [for (final ref in refs) {
+        'stepId':'step-${contentDigest([id,ref['programId']])}',
+        'programId':ref['programId'],'pin':ref['pin'],
+      }]};
+    var pending = p22Pending;
+    if (!p22Equal(pending?['definition'],definition)) {
+      final catalogue = await v2.catalogue();
+      if (!canEdit) throw const FormatException('ACCOUNT_CHANGED');
+      final previous = catalogue.items.where((item) => item['contentId'] == id).firstOrNull;
+      if (previous != null && previous['course']?['schemaVersion'] != 2) throw const FormatException('V2_COURSE_MIXED_FORMAT');
+      final body = {'courseId':id,'expectedCatalogRevision':catalogue.head['catalogRevision'],
+        'expectedCourseRevisionId':previous?['revisionId'],'definition':definition};
+      pending = {...body,'requestId':'course-${contentDigest(body)}'};
+    }
+    p22Pending = pending;
+    await save();
+    if (!canEdit) throw const FormatException('ACCOUNT_CHANGED');
+    final name = await controller.queueP22CoursePublication(pending!, title.text.trim());
+    if (!mounted || !canEdit) return;
+    final navigation = Navigator.of(context);
+    await navigation.push<void>(MaterialPageRoute(builder: (_) => AlchemistSyncScreen(controller:controller,focusName:name)));
+    await controller.cloudQueue.refresh();
+    if (!mounted || !canEdit) return;
+    final job = controller.cloudQueue.rows.where((row) => row['_name'] == name).firstOrNull?['_work'];
+    if (job?['receipt']?['requestId'] == pending['requestId'] && job?['phase'] == 'complete') {
+      setState(() => status = 'Опубликовано: подтверждены редакция и квитанция сервера.');
+    } else if (const ['REVISION_CONFLICT','COURSE_REVISION_CHANGED','COURSE_PROGRAM_NOT_CURRENT'].contains(job?['code'])) {
+      p22Pending = null;
+      await save();
+      if (mounted) setState(() => status = 'Каталог изменился. Проверьте редакции программ перед повтором.');
+    } else {
+      setState(() => status = 'Запрос публикации сохранён в очереди.');
+    }
+  }
+
   Future<void> publish() async {
     if (busy || personal || !canEdit) return;
     setState(() => busy = true);
     try {
       if (title.text.trim().isEmpty || refs.isEmpty) {
         throw const FormatException('COURSE_INCOMPLETE');
+      }
+      if (useP22V2 || p22Pending != null || refs.any((ref) => ref['pin'] != null)) {
+        await publishP22Course();
+        return;
       }
       // Legacy wire confirms only these fields. Rich metadata remains local
       // until the agreed P22 contract is integrated.
@@ -759,7 +823,7 @@ class _Course22EditorState extends State<Course22Editor> {
             isExpanded: true,
             items: [
               for (final p in programs.where(
-                (p) => !refs.any((r) => r['contentId'] == p['contentId']),
+                (p) => !refs.any((r) => (r['programId'] ?? r['contentId']) == (p['programId'] ?? p['contentId'])),
               ))
                 DropdownMenuItem(
                   value: p['contentId'],
@@ -775,6 +839,7 @@ class _Course22EditorState extends State<Course22Editor> {
                         'contentId': p['contentId'],
                         'revisionId': p['revisionId'],
                         'sha256': p['sha256'],
+                        if (p['pin'] != null) ...{'pin':p['pin'],'programId':p['programId']},
                       }),
                     );
                   },
