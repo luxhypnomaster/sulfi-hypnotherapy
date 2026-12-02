@@ -9,6 +9,7 @@ import '../services/access_policy.dart';
 import 'backup_screen.dart';
 import 'google_account_panel.dart';
 import 'content_catalog_screen.dart';
+import 'notification_permission.dart';
 
 Future<void> showSpaceSheet(
   BuildContext pageContext, {
@@ -144,6 +145,7 @@ Future<void> showSpaceSheet(
             label: const Text('Удалить все данные приложения'),
           ),
           const SizedBox(height: 12),
+          const NotificationPermissionSettings(),
           const InstalledBuildLabel(),
         ],
       ),

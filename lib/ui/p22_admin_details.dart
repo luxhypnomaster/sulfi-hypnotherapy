@@ -8,6 +8,7 @@ import '../services/p22_admin_commands.dart';
 import '../services/p22_admin_overview.dart';
 import '../services/p22_admin_signals.dart';
 import '../services/p22_staging_client.dart';
+import 'p22_iam_editor.dart';
 
 /// Administrative details are explicit, bounded reads of the existing P22 RPCs.
 class P22AdminDetails extends StatefulWidget {
@@ -32,6 +33,7 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
   final _epoch = TextEditingController();
   Map<String, dynamic>? _data, _contact, _lookup, _rating;
   P22AdminIntent? _pending;
+  P22IamAccount? _iamActor;
   String _lookupBy = 'accountId';
   String? _notice;
   bool _busy = false;
@@ -71,6 +73,7 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
           'CONTACT_VIEW_EXPIRED' =>
             'Просмотр истёк. Обновите список перед подтверждением.',
           'HEAD_CHANGED' => 'Редакция изменилась. Обновите данные каталога.',
+          'IAM_ROLE_VERSION_CHANGED' => 'Полномочия изменились на сервере. Найдите аккаунт заново.',
           'IAM_EMAIL_LOOKUP_UNAVAILABLE' =>
             'Серверный поиск по подтверждённому email недоступен.',
           'RESOURCE_REFRESH_NOT_DUE' => 'Повторное измерение пока недоступно.',
@@ -90,6 +93,9 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
 
   Future<void> _read() async {
     final detail = widget.detail;
+    if (detail == P22AdminDetail.iam) {
+      _iamActor = null;
+    }
     final result = await _signals.client.adminDetail(detail, switch (detail) {
       P22AdminDetail.statistics => {'from': null, 'to': null},
       P22AdminDetail.diagnostics => {'limit': 30},
@@ -116,6 +122,12 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
     if (!_active) return;
     _data = result;
     _pending = await _signals.client.pendingAdminCommand();
+    if (detail == P22AdminDetail.iam) {
+      _iamActor = null;
+      if (P22StagingClient.iamWritesEnabled) {
+        _iamActor = await _signals.client.iamActor();
+      }
+    }
   }
 
   DateTime _observedAt(Map result) {
@@ -194,12 +206,19 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
       command == P22AdminCommand.integrity ||
           command == P22AdminCommand.rebuild,
     P22AdminDetail.statistics => command == P22AdminCommand.contactAck,
+    P22AdminDetail.iam => command == P22AdminCommand.iamRole && P22StagingClient.iamWritesEnabled && _iamActor?.canManage == true,
     P22AdminDetail.diagnostics =>
       widget.includeIncidents && command == P22AdminCommand.incidentAck,
     _ => false,
   };
 
   Future<void> _execute(P22AdminIntent intent) => _run(() async {
+    if (intent.command == P22AdminCommand.iamRole) {
+      // runAdminCommand checks current canonical actor, role and generation
+      // before writing or retrying the exact durable intent.
+      // Do not infer success from the previous lookup while the change is pending.
+      _lookup = null;
+    }
     final receipt = await _signals.client.runAdminCommand(intent);
     if (!_active) return;
     _pending = null;
@@ -208,6 +227,29 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
     _data = null;
     try {
       await _read();
+      if (intent.command == P22AdminCommand.iamRole) {
+        final current = await _signals.client.adminDetail(P22AdminDetail.lookup, {
+          'by':'accountId','value':intent.body['accountId'],
+        });
+        if (!_active) {
+          return;
+        }
+        final raw = current['account'];
+        if (raw is! Map) {
+          throw const FormatException('P22_IAM_READBACK');
+        }
+        final readback = P22IamAccount(raw);
+        final applied = P22IamAccount(receipt['account'] as Map);
+        if (readback.accountId != applied.accountId || readback.roleVersion < applied.roleVersion ||
+            readback.roleVersion == applied.roleVersion &&
+              (readback.role != applied.role || readback.lead != applied.lead)) {
+          throw const FormatException('P22_IAM_READBACK');
+        }
+        _lookup = current;
+        _notice = readback.roleVersion == applied.roleVersion && readback.role == applied.role && readback.lead == applied.lead
+            ? '$confirmation Актуальные полномочия сверены.'
+            : '$confirmation После операции полномочия изменились; показано текущее состояние.';
+      }
     } catch (_) {
       if (_active) _notice = '$confirmation Детали пока не обновились.';
       rethrow;
@@ -228,6 +270,7 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
     P22AdminCommand.incidentAck =>
       'Просмотр записи подтверждён. Инцидент этим действием не закрывается.',
     P22AdminCommand.contactAck => 'Просмотр выбранного перехода подтверждён.',
+    P22AdminCommand.iamRole => 'Сервер подтвердил изменение полномочий.',
   };
 
   Future<void> _catalogAction(P22AdminCommand command, String snapshot) async {
@@ -272,6 +315,31 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
     });
     if (_active) _lookup = result;
   });
+
+  P22IamAccount? get _targetIam {
+    final raw = _lookup?['account'];
+    if (raw is! Map) {
+      return null;
+    }
+    try {
+      return P22IamAccount(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _changeIam() async {
+    final actor = _iamActor, target = _targetIam;
+    if (_busy || !_active || _pending != null || actor == null ||
+        target == null || !actor.canEdit(target)) {
+      return;
+    }
+    final intent = await showP22IamEditor(context,actor,target);
+    if (intent == null || !_active) {
+      return;
+    }
+    await _execute(intent);
+  }
 
   static const _dimensionLabels = {
     'immersion': 'Погружение',
@@ -333,11 +401,14 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
           if (_notice != null)
             Padding(padding: const EdgeInsets.all(8), child: Text(_notice!)),
           if (_pending case final pending?)
-            if (_belongs(pending.command))
+            if (_belongs(pending.command)) ...[
+              if (pending.command == P22AdminCommand.iamRole)
+                Text('Не подтверждено: ${pending.body['accountId']} → ${iamRoleLabel(pending.body['role'] as String,pending.body['canManageSubordinateRoles'] as bool)}'),
               OutlinedButton(
                 onPressed: _busy ? null : () => _execute(pending),
                 child: const Text('Повторить неподтверждённую команду'),
               ),
+            ],
           if (_data case final data?)
             ...switch (widget.detail) {
               P22AdminDetail.catalog => _catalog(data),
@@ -606,6 +677,12 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
           subtitle: Text(
             '${account['role']} · редакция прав ${account['roleVersion']}',
           ),
+        ),
+      if (P22StagingClient.iamWritesEnabled && _targetIam != null && _iamActor != null && _iamActor!.canEdit(_targetIam!))
+        OutlinedButton(
+          key: const Key('iam-edit-role'),
+          onPressed: _busy || _pending != null ? null : _changeIam,
+          child: const Text('Изменить полномочия'),
         ),
       if (installs is List && installs.length <= 20)
         for (final installation in installs)

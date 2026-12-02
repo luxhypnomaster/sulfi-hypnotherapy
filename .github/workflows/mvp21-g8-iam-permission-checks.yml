@@ -1,0 +1,68 @@
+name: MVP21 G8 IAM and notification permission checks
+on:
+  pull_request:
+    branches: [feat/task27-mvp21-integration, feat/task27-p22-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  iam-permission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: flutter/flutter
+          ref: '3.47.9'
+          path: .tooling/flutter
+          persist-credentials: false
+      - name: Verify pinned Flutter SDK
+        run: |
+          test "$(git -C .tooling/flutter rev-parse HEAD)" = c197ca5199e9ee5661e865596c9c07294dfab51c
+          git -C .tooling/flutter switch --create stable
+          echo "$GITHUB_WORKSPACE/.tooling/flutter/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            .tooling/flutter/bin/cache
+          key: flutter-3.47.9-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+      - run: flutter config --no-analytics
+      - run: flutter pub get --enforce-lockfile
+      - name: Analyze G8 source and controlled tests
+        run: >-
+          flutter analyze --fatal-infos lib/services/p22_admin_commands.dart lib/services/p22_staging_client.dart
+          lib/ui/p22_admin_details.dart lib/ui/p22_iam_editor.dart lib/ui/notification_permission.dart
+          lib/app.dart lib/ui/space_sheet.dart test/mvp21_g8_iam_permission_test.dart
+          test_driver/task27_iam_g8_wire_test.dart
+      - run: flutter test test/mvp21_g8_iam_permission_test.dart test/task27_p22_staging_client_test.dart
+      - name: Verify CLIENT build denies IAM mutations even with flag enabled
+        run: flutter test --dart-define=SULFI_EDITION=client --dart-define=SULFI_P22_ADMIN_IAM_WRITES=true test/mvp21_g8_iam_permission_test.dart --plain-name 'G8 IAM write default off and CLIENT build cannot send mutation'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+      - run: npm ci --no-audit --no-fund
+        working-directory: server/alchemist/onreza26
+      - name: Real authorized loopback IAM and SQL receipt tests
+        run: flutter test --dart-define=SULFI_P22_ADMIN_IAM_WRITES=true test_driver/task27_iam_g8_wire_test.dart
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+          cache-read-only: true
+      - name: Configure pinned Flutter SDK for Gradle
+        run: |
+          test -n "$ANDROID_HOME"
+          printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$GITHUB_WORKSPACE/.tooling/flutter" "$ANDROID_HOME" > android/local.properties
+          grep -F 'gradle-9.3.1-all.zip' android/gradle/wrapper/gradle-wrapper.properties
+          gradle --version
+      - name: Compile Android and verify notification permission policy
+        working-directory: android
+        run: gradle --no-daemon :app:testDebugUnitTest --tests 'ru.sulfi.sulfi_hypnotherapy.NotificationPermissionTest' --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.JobOwnershipTest'
