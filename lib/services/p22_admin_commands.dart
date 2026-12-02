@@ -6,7 +6,8 @@ enum P22AdminCommand {
   integrity('catalog-integrity'),
   rebuild('catalog-rebuild'),
   incidentAck('incident-ack'),
-  contactAck('contact-ack');
+  contactAck('contact-ack'),
+  iamRole('iam-role');
 
   const P22AdminCommand(this.path);
   final String path;
@@ -19,6 +20,51 @@ bool p22AdminHash(Object? value) => value is String && _sha.hasMatch(value);
 bool _millis(Object? value) => value is int && value > 0;
 bool _keys(Map value, Set<String> keys) =>
     value.length == keys.length && value.keys.every(keys.contains);
+
+/// Verified canonical principal from current SQL lookup. It is not a local
+/// mode, Google email, installation ID or a grant supplied by the UI.
+class P22IamAccount {
+  P22IamAccount(Map raw)
+    : accountId = raw['accountId'] as String,
+      role = raw['role'] as String,
+      roleVersion = raw['roleVersion'] as int,
+      lead = raw['canManageSubordinateRoles'] as bool {
+    if (!_keys(raw, {'accountId','role','roleVersion','canManageSubordinateRoles'}) ||
+        !p22AdminId(accountId) ||
+        !const ['OWNER','ADMIN','EDITOR','CLIENT'].contains(role) ||
+        roleVersion < 1 || roleVersion > 9007199254740991 ||
+        lead && role != 'ADMIN') {
+      throw const FormatException('P22_IAM_ACCOUNT');
+    }
+  }
+  final String accountId, role;
+  final int roleVersion;
+  final bool lead;
+  static const assignable = ['CLIENT', 'EDITOR', 'ADMIN'];
+
+  Map<String, dynamic> toMap() => {
+    'accountId':accountId, 'role':role, 'roleVersion':roleVersion,
+    'canManageSubordinateRoles':lead,
+  };
+  bool get canManage => role == 'OWNER' || role == 'ADMIN' && lead;
+  bool canEdit(P22IamAccount target) =>
+      canManage && accountId != target.accountId && target.role != 'OWNER' &&
+      (role == 'OWNER' || !target.lead);
+
+  P22AdminIntent change(P22IamAccount target, String nextRole, bool nextLead,
+      String requestId) {
+    if (!canEdit(target) || !assignable.contains(nextRole) ||
+        nextLead && (role != 'OWNER' || nextRole != 'ADMIN') ||
+        target.role == nextRole && target.lead == nextLead) {
+      throw const FormatException('P22_IAM_CHANGE_DENIED');
+    }
+    return P22AdminIntent(P22AdminCommand.iamRole, {
+      'requestId':requestId,'accountId':target.accountId,
+      'expectedRoleVersion':target.roleVersion,'role':nextRole,
+      'canManageSubordinateRoles':nextLead,
+    });
+  }
+}
 
 class P22AdminIntent {
   P22AdminIntent(this.command, Map<String, dynamic> body)
@@ -66,6 +112,12 @@ class P22AdminIntent {
     P22AdminCommand.contactAck =>
       _keys(body, {'requestId', 'eventKeys', 'view'}) &&
           _validView(body['view'], body['eventKeys']),
+    P22AdminCommand.iamRole =>
+      _keys(body, {'requestId','accountId','expectedRoleVersion','role','canManageSubordinateRoles'}) &&
+      p22AdminId(body['accountId']) && body['expectedRoleVersion'] is int &&
+      body['expectedRoleVersion'] >= 1 && body['expectedRoleVersion'] <= 9007199254740991 &&
+      P22IamAccount.assignable.contains(body['role']) && body['canManageSubordinateRoles'] is bool &&
+      (body['canManageSubordinateRoles'] == false || body['role'] == 'ADMIN'),
   };
 
   static bool _validView(Object? view, Object? keys) {
@@ -93,9 +145,12 @@ class P22AdminIntent {
       status == 409 && code == 'INCIDENT_OBSERVATION_CHANGED',
     P22AdminCommand.contactAck =>
       status == 409 && code == 'CONTACT_VIEW_EXPIRED',
+    // A prior commit with this requestId would have replayed before the CAS.
+    // A denial/transport failure cannot prove a previously lost reply did not commit.
+    P22AdminCommand.iamRole => status == 409 && code == 'IAM_ROLE_VERSION_CHANGED',
   };
 
-  void verifyReceipt(Map receipt, DateTime now) {
+  void verifyReceipt(Map receipt, DateTime now, {String? actorAccountId}) {
     final input = body, id = receipt['receiptId'];
     bool stamp(Object? value) =>
         value is int &&
@@ -112,6 +167,7 @@ class P22AdminIntent {
             canonicalContent(receipt['eventKeys']) ==
                 canonicalContent(input['eventKeys']) &&
             stamp(receipt['acknowledgedAt']),
+      P22AdminCommand.iamRole => _validIamReceipt(receipt,input,now,actorAccountId),
     };
     if (receipt['source'] != 'authoritative-sql' ||
         receipt['requestId'] != input['requestId'] ||
@@ -121,6 +177,29 @@ class P22AdminIntent {
         !valid) {
       throw const FormatException('P22_ADMIN_RECEIPT');
     }
+  }
+
+  bool _validIamReceipt(Map receipt, Map input, DateTime now, String? actorAccountId) {
+    if (!_keys(receipt, {'source','receiptId','requestId','changed','previous',
+          'account','actorAccountId','observedAt'}) ||
+        !p22AdminId(actorAccountId) || receipt['actorAccountId'] != actorAccountId ||
+        receipt['actorAccountId'] == input['accountId'] ||
+        receipt['changed'] is! bool || receipt['previous'] is! Map ||
+        receipt['account'] is! Map) {
+      return false;
+    }
+    final before = P22IamAccount(receipt['previous'] as Map);
+    final after = P22IamAccount(receipt['account'] as Map);
+    final at = receipt['observedAt'] is String
+        ? DateTime.tryParse(receipt['observedAt'] as String) : null;
+    final changed = before.role != after.role || before.lead != after.lead;
+    return at != null && at.isUtc && at.millisecondsSinceEpoch > 0 &&
+        !at.isAfter(now.add(const Duration(minutes:1))) &&
+        before.accountId == input['accountId'] && after.accountId == before.accountId &&
+        before.role != 'OWNER' && before.roleVersion == input['expectedRoleVersion'] &&
+        after.role == input['role'] && after.lead == input['canManageSubordinateRoles'] &&
+        receipt['changed'] == changed &&
+        after.roleVersion == before.roleVersion + (changed ? 1 : 0);
   }
 
   bool _validCatalogReceipt(Map receipt, Map input, DateTime now) {
