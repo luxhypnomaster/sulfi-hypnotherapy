@@ -285,7 +285,9 @@ Future<P22RatingTarget?> loadFrozenP22Rating22(
   final value = jsonDecode(rows.single['value'] as String);
   if (value is! Map || value['ownerBinding'] != b.owner ||
       value['runId'] != run.id || value['startedAt'] != run.startedAt.millisecondsSinceEpoch ||
-      value['manifestHash'] != digest22(run.snapshot.plan.toMap())) return null;
+      value['manifestHash'] != digest22(run.snapshot.plan.toMap())) {
+    return null;
+  }
   final target = P22RatingTarget(Map<String,dynamic>.from(value['target'] as Map));
   if (target.programId != run.snapshot.baseTemplateId) return null;
   events.check(b,delivery:false);
