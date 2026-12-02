@@ -79,9 +79,9 @@ class P22AdminSignals extends ChangeNotifier {
     return true;
   }
 
-  bool get driveProblem => available && _binding == _current &&
-      _values['driveProblem'] == true;
-  bool get backupProblem => available && _binding == _current &&
+  bool get driveProblem => available && _binding == _current && !_authorityDenied &&
+      (_values['driveProblem'] == true || observation('server', 'drive')?.problem('drive') == true);
+  bool get backupProblem => available && _binding == _current && !_authorityDenied &&
       (_values['recoveryAlert'] == true || _values['backupFailure'] == true);
   bool get hasProblem => available && _binding == _current &&
       (driveProblem || backupProblem || admin22Sections.any((v) => _approvedProblem(v.$1)));
@@ -106,10 +106,23 @@ class P22AdminSignals extends ChangeNotifier {
   // Local timer changes presentation only. It never makes a network request.
   void _scheduleExpiry() {
     _expiryTimer?.cancel();
-    final at = lastSuccessfulOverviewAt;
-    if (at == null || !overviewFresh) return;
-    final remaining = at.add(const Duration(hours: 1)).difference(clock());
-    _expiryTimer = Timer(remaining, () { if (!_closed) _changed(); });
+    final now = clock();
+    final deadlines = <DateTime>[
+      if (lastSuccessfulOverviewAt case final at?) at.add(const Duration(hours: 1)),
+      for (final section in admin22Sections)
+        for (final slot in adminSlots22[section.$1]!)
+          if (observation(section.$1, slot.id) case final value?)
+            value.observedAt.add(slot.id == 'costs' ? const Duration(hours: 24) : const Duration(hours: 1)),
+      if (_date(_values['backupAt']) case final at?) at.add(const Duration(hours: 1)),
+      if (_values['drive'] case final Map quota)
+        if (_date(quota['at']) case final at?) at.add(const Duration(hours: 1)),
+    ].where((at) => at.isAfter(now)).toList()..sort();
+    if (deadlines.isEmpty) return;
+    _expiryTimer = Timer(deadlines.first.difference(now), () {
+      if (_closed) return;
+      _changed();
+      _scheduleExpiry();
+    });
   }
 
   AdminObservation22? observation(String section, String slot) {
@@ -137,10 +150,10 @@ class P22AdminSignals extends ChangeNotifier {
         final old = observation(id, slot.id), value = incoming[id]?[slot.id];
         final accepted = value != null && value.validFor(id, slot.id, clock()) &&
             (old == null || !value.observedAt.isBefore(old.observedAt));
-        final decisive = accepted && (value.state == 'verified' || value.state == 'problem') &&
+        final decisive = accepted && value != null && (value.state == 'verified' || value.state == 'problem') &&
             (!AdminObservation22.quotaSlots.contains(slot.id) ||
               value.problem(slot.id) || value.resourceColor(slot.id) == 'healthy');
-        if (accepted && (old == null || decisive || !old.problem(slot.id))) {
+        if (accepted && value != null && (old == null || decisive || !old.problem(slot.id))) {
           group[slot.id] = value.toCache();
         } else if (old != null) {
           group[slot.id] = {...old.toCache(), 'uncertain': true};
@@ -151,7 +164,17 @@ class P22AdminSignals extends ChangeNotifier {
     _values['approved'] = next;
   }
 
-  String? metricProvenance(String section, String slot) => observation(section, slot)?.provenance();
+  String? metricProvenance(String section, String slot) {
+    final approved = observation(section, slot);
+    if (approved != null) return approved.provenance();
+    if (metric(section, slot) == null) return null;
+    if (section == 'server' && slot == 'drive') {
+      final raw = _values['drive'];
+      return 'Google Drive · квота аккаунта · ${raw is Map ? raw['at'] ?? 'давность неизвестна' : 'давность неизвестна'}';
+    }
+    if (section == 'backups') return 'P22 · независимый журнал копий · ${_values['backupAt'] ?? 'давность неизвестна'}';
+    return null;
+  }
   String? metricColor(String section, String slot) {
     final value = observation(section, slot);
     if (value != null) {
@@ -304,6 +327,11 @@ class P22AdminSignals extends ChangeNotifier {
     _values.remove('authorityDenied');
     if (approved != null) _mergeApproved(approved);
     final quota = value.driveQuota;
+    final approvedDrive = observation('server', 'drive');
+    if (approved != null && approvedDrive != null && approvedDrive.state == 'verified' &&
+        approvedDrive.resourceColor('drive') != 'unknown' && !_uncertain('server', 'drive')) {
+      _values['driveProblem'] = approvedDrive.problem('drive');
+    }
     if (quota != null) {
       final limit = quota.limitBytes;
       _values['drive'] = {'used': quota.usedBytes.toString(),
@@ -366,6 +394,17 @@ class P22AdminSignals extends ChangeNotifier {
       // that the list is the complete recovery history.
       _values['lastRecovery'] = '${_values['lastRecovery'] ?? 'Неизвестно'} · непросмотренное: ${unseen.first.at.toLocal()}';
     }
+    // A verified, newer backup list/command must reconcile the previous
+    // unified summary. Never clear an unresolved integrity failure on unknown.
+    final sections = _values['approved'];
+    if (sections is Map && sections['backups'] is Map) {
+      final group = sections['backups'] as Map;
+      group.remove('lastBackup');
+      if (latest?.integrity == 'PASS' || latest?.integrity == 'FAIL') group.remove('integrity');
+      if (latest?.restore == 'PASS' || latest?.restore == 'FAIL') group.remove('lastRestoreTest');
+      group.remove('lastRealRecovery'); // exact recoveryAlert is authoritative for unseen
+    }
+    _scheduleExpiry();
     _changed();
     await _save(identity);
   }
