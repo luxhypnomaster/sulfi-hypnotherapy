@@ -324,6 +324,8 @@ Future<void> runTransferWorker({DiaryRequest? controlledConnection}) async {
               const ['waiting_network', 'retry_scheduled'].contains(w['phase'])
               ? 'Ожидает сеть или время повторной попытки'
               : alchemistStageLabel(w['stage']),
+          'phase': w['phase'],
+          'stage': w['stage'],
           'bytes': w['bytes'],
           'totalBytes': w['totalBytes'],
         });
@@ -404,11 +406,17 @@ Future<void> runTransferWorker({DiaryRequest? controlledConnection}) async {
       completion = 'FAILED_PERMANENT';
     } else if (queue.rows.any((r) => r['_work']?['phase'] == 'paused')) {
       completion = 'PAUSED_BY_USER';
+    } else if (queue.rows.any((r) => r['_work']?['phase'] == 'retry_scheduled')) {
+      completion = 'RETRY_SCHEDULED';
     } else if (queue.rows.isNotEmpty &&
         queue.rows.every(
           (r) => const ['complete', 'cancelled'].contains(r['_work']?['phase']),
         )) {
-      completion = queue.rows.any((r) => r['_work']?['phase'] == 'complete')
+      final succeeded = queue.rows.any((r) => r['_work']?['phase'] == 'complete');
+      final canceled = queue.rows.any((r) => r['_work']?['phase'] == 'cancelled');
+      completion = succeeded && canceled
+          ? 'FINISHED_MIXED'
+          : succeeded
           ? 'COMPLETED'
           : 'CANCELED';
     }
