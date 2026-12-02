@@ -69,7 +69,7 @@ class P22IamAccount {
 class P22AdminIntent {
   P22AdminIntent(this.command, Map<String, dynamic> body, {this.actorAccountId})
     : _encoded = canonicalContent({'command': command.path, 'body': body,
-        if (actorAccountId != null) 'actorAccountId':actorAccountId}) {
+        'actorAccountId': ?actorAccountId}) {
     if ((command == P22AdminCommand.iamRole
           ? !p22AdminId(actorAccountId) || actorAccountId == body['accountId']
           : actorAccountId != null) ||
