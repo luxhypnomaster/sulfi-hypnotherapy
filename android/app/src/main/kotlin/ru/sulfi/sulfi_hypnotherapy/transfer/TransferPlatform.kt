@@ -118,11 +118,11 @@ object TransferPlatform {
         return b.build()
     }
     private fun scheduleExtras() = PersistableBundle().apply { putString("transferScheduleNonce", java.util.UUID.randomUUID().toString()) }
-    fun recoverLater(c: Context, delay: Long) {
+    fun recoverLater(c: Context, delay: Long, urgentEvent: Boolean = false) {
         val authority = lease(c) ?: return
         val network = c.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val unmetered = authority.optString("networkPolicy") == "unmetered"
-        val policy = recoverySchedule(delay, network.activeNetwork != null, network.isActiveNetworkMetered, unmetered)
+        val policy = recoverySchedule(delay, network.activeNetwork != null, network.isActiveNetworkMetered, unmetered, urgentEvent)
         val builder = JobInfo.Builder(RECOVERY, ComponentName(c, TransferJobService::class.java)).setExtras(scheduleExtras())
             .setRequiredNetworkType(if (unmetered) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
             .setMinimumLatency(policy.minimumMs).setBackoffCriteria(30000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
@@ -131,12 +131,28 @@ object TransferPlatform {
         policy.deadlineMs?.let { builder.setOverrideDeadline(it) }
         (c.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler).schedule(builder.build())
     }
+    @Synchronized fun wakeExisting(c: Context, owner: String, urgent: Boolean) {
+        val authority = lease(c) ?: return
+        if (owner == "public" || authority.optString("ownerBinding") != owner ||
+            authority.optString("role") != "CLIENT" || prefs(c).getBoolean("needsUserStart", false)) return
+        if (TransferRuntime.running) {
+            prefs(c).edit().putLong("dispatchSeq", prefs(c).getLong("dispatchSeq", 0) + 1).commit()
+            TransferRuntime.channel?.invokeMethod("wake", null)
+        } else {
+            // The same persisted JobService as transfers, without asking for another permission.
+            // A repeated ordinary wake must not postpone an already scheduled dispatch.
+            val jobs = c.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
+            if (urgent || jobs.allPendingJobs.none { it.id == RECOVERY }) {
+                recoverLater(c, 30000L, urgentEvent = urgent)
+            }
+        }
+    }
+
     fun startUser(c: Context): String {
         require(lease(c) != null)
         (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIFICATION + 1)
         prefs(c).edit().putBoolean("needsUserStart", false).commit()
         if (Build.VERSION.SDK_INT >= 33 && c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            if (c is Activity) c.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1880)
             return "WAITING_POLICY"
         }
         prefs(c).edit().putLong("dispatchSeq", prefs(c).getLong("dispatchSeq", 0) + 1).putInt("initFailures", 0).commit()
@@ -169,6 +185,11 @@ object TransferPlatform {
                     "authorize" -> { require(!worker); result.success(authorize(c, m)) }
                     "revoke" -> { revoke(c); result.success(null) }
                     "start" -> { require(!worker); result.success(startUser(activity.get() ?: c)) }
+                    "wakeExisting" -> {
+                        require(!worker)
+                        wakeExisting(c, call.argument<String>("ownerBinding") ?: "", call.argument<Boolean>("urgent") == true)
+                        result.success(null)
+                    }
                     "control" -> { command(c, m["name"] as String, m["action"] as String, m["ownerBinding"] as String); result.success(null) }
                     "controls" -> result.success(controls(c, m["ownerBinding"] as String))
                     "authorityHint" -> { require(worker); result.success(mapOf("ownerBinding" to lease(c)?.optString("ownerBinding"))) }

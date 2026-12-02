@@ -36,3 +36,28 @@ jobs:
       - run: flutter analyze --fatal-infos lib/services/p22_client_events.dart lib/services/feedback22_store.dart lib/services/playback22_evidence.dart lib/ui/booking.dart lib/ui/program_rating_screen.dart test/mvp21_p3b_client_events_test.dart
       - run: flutter test test/mvp21_p3b_client_events_test.dart test/mvp20_program_ratings_test.dart test/task27_ratings_high_water_test.dart
       - run: flutter test test/mvp20_local_scope_test.dart test/mvp20_personal_execution_test.dart test/session_engine_test.dart test/task22_models_test.dart
+      - uses: actions/setup-node@v4
+        if: github.base_ref == 'feat/task27-p22-integration'
+        with:
+          node-version: '24.19.0'
+      - if: github.base_ref == 'feat/task27-p22-integration'
+        run: npm ci --no-audit --no-fund
+        working-directory: server/alchemist/onreza26
+      - name: Analyze C8 bindings
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          flutter analyze --fatal-infos lib/services/session_controller.dart lib/services/session_engine.dart
+          lib/services/alchemist_work_queue.dart lib/services/p22_event_dispatch.dart lib/services/native_transfer_bridge.dart
+          lib/ui/home_screen.dart lib/ui/home_composition.dart lib/ui/alchemist_store_screen.dart lib/ui/program_rating_screen.dart
+          test_driver/task27_admin_k6_wire_test.dart
+      - name: Verify C8 actual CLIENT dispatch over HTTP and SQL
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          flutter test --dart-define=SULFI_EDITION=client --dart-define=SULFI_P22_CLIENT_EVENTS=true
+          --dart-define=SULFI_P22_EVENT_POLICY_APPROVED=true
+          test_driver/task27_admin_k6_wire_test.dart --plain-name C8
+      - name: Regress the callable diary authority locally
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          node --test server/alchemist/test/diary.test.mjs server/alchemist/test/task17-short.test.mjs
+          server/alchemist/test/runtime21.test.mjs server/alchemist/test/task22-runtime.test.mjs

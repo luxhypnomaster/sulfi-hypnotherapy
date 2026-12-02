@@ -220,6 +220,11 @@ class SessionEngine extends ChangeNotifier {
         /* Missing exact provenance keeps feedback local-only. */
       }
     }
+    try {
+      await controller.freezeP22ProgramRating(run!);
+    } catch (_) {
+      // An unresolved pin or epoch leaves the assessment local.
+    }
     await controller.preview?.stop();
     _generation++;
     _exiting = false;

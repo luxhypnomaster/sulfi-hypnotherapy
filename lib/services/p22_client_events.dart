@@ -26,6 +26,7 @@ typedef P22EventBinding = ({String owner, int generation});
 typedef P22EventRpc = Future<Map<String, dynamic>> Function(
   String path, Map<String, dynamic> body);
 typedef P22EventWake = Future<void> Function(bool urgent);
+typedef P22EventStage = Future<void> Function(DatabaseExecutor, P22EventBinding, P22ClientEvent);
 
 class P22RatingPin {
   P22RatingPin(this.programId, Map<String, dynamic> pin)
@@ -127,7 +128,7 @@ class P22ClientEvents {
   P22ClientEvents(this.db, {
     required this.deployment, required this.owner, required this.generation,
     required this.canCapture, required this.canDeliver,
-    this.wake, DateTime Function()? clock,
+    this.wake, this.stageDispatch, DateTime Function()? clock,
   }) : clock = clock ?? DateTime.now {
     if (deployment.trim().isEmpty) throw const FormatException('P22_EVENT_DEPLOYMENT');
   }
@@ -137,6 +138,7 @@ class P22ClientEvents {
   final int Function() generation;
   final bool Function() canCapture, canDeliver;
   final P22EventWake? wake;
+  final P22EventStage? stageDispatch;
   final DateTime Function() clock;
 
   P22EventBinding? binding() {
@@ -189,6 +191,7 @@ class P22ClientEvents {
       await tx.insert('app_settings', {
         'name':_pendingKey(b.owner,event), 'value':event.eventId,
       });
+      await stageDispatch?.call(tx, b, event);
     }
     check(b, delivery: false);
   }
@@ -248,6 +251,58 @@ class P22ClientEvents {
       throw const FormatException('P22_EVENT_JOURNAL');
     }
     return event;
+  }
+
+  Future<({P22ClientEvent event, String? rejected})> byId(P22EventBinding b, String eventId) async {
+    check(b, delivery: true);
+    if (!_id(eventId)) throw const FormatException('P22_EVENT_ID');
+    final rows = await db.query('app_settings', where: 'name=?', whereArgs: [_key(b.owner,eventId)]);
+    check(b, delivery: true);
+    if (rows.length != 1) throw const FormatException('P22_EVENT_NOT_PENDING');
+    final row = _decode(rows.single['value']);
+    final event = _event(rows.single['value'], b);
+    final code = row['state'] == 'rejected' ? row['rejectionCode'] : null;
+    if (event.eventId != eventId || (row['state'] == 'rejected' &&
+        (code is! String || !RegExp(r'^[A-Z][A-Z0-9_]{2,70}$').hasMatch(code)))) {
+      throw const FormatException('P22_EVENT_JOURNAL');
+    }
+    return (event:event, rejected:code as String?);
+  }
+
+  /// A definitive refusal preserves the original event, local rating and code.
+  Future<void> refuse(P22EventBinding b, P22ClientEvent event, String code) async {
+    if (!RegExp(r'^[A-Z][A-Z0-9_]{2,70}$').hasMatch(code)) {
+      throw const FormatException('P22_EVENT_REJECTION');
+    }
+    await db.transaction((tx) async {
+      check(b, delivery: true);
+      final key = _key(b.owner, event.eventId);
+      final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [key]);
+      if (rows.length != 1 || _event(rows.single['value'], b).fingerprint != event.fingerprint) {
+        throw const FormatException('P22_EVENT_JOURNAL');
+      }
+      final row = _decode(rows.single['value']);
+      if (row['state'] != 'pending') return;
+      final link = row['assessmentKey'];
+      if (link is String) {
+        final records = await tx.query('app_settings', where: 'name=?', whereArgs: [link]);
+        if (records.length != 1) throw const FormatException('P22_EVENT_LOCAL_LINK');
+        final record = _decode(records.single['value']);
+        final assessment = _map(record['programAssessment']);
+        if (record['ownerBinding'] != b.owner || assessment['eventId'] != event.eventId ||
+            assessment['state'] != 'pending' ||
+            contentDigest(assessment['answers']) != contentDigest(event.body['answers']) ||
+            contentDigest(assessment['target']) != contentDigest(event.body['target'])) {
+          throw const FormatException('P22_EVENT_LOCAL_LINK');
+        }
+        record['programAssessment'] = {...assessment, 'state': 'rejected', 'rejectionCode': code};
+        await tx.update('app_settings', {'value': jsonEncode(record)}, where: 'name=?', whereArgs: [link]);
+      }
+      await tx.update('app_settings', {'value': jsonEncode({...row, 'state':'rejected', 'rejectionCode':code})},
+        where: 'name=?', whereArgs: [key]);
+      await tx.delete('app_settings', where: 'name=?', whereArgs: [_pendingKey(b.owner, event)]);
+      check(b, delivery: true);
+    });
   }
 
   /// Only the central worker calls this with its current authorized RPC and

@@ -1,6 +1,7 @@
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {Readable} from 'node:stream';
+import {AdminV1} from '../../adapters/admin_v1.mjs';
 import {handler} from '../../compute.mjs';
 import {PostgresRepository} from '../../adapters/postgres.mjs';
 import {CapsuleJobs} from '../../adapters/capsule_jobs.mjs';
@@ -15,9 +16,11 @@ import {driveFixture} from './drive_capsule_v2.mjs';
 if (process.env.P22_TEST_FLUTTER !== 'loopback-only') process.exit(2);
 const sample=await fixture();
 const audience='fixture-p22-app';
-const repository=new PostgresRepository(sample.pool,{clock:sample.clock,googleAudience:audience,ownerSubjects:['c6-master']});
+const ratings=process.env.P22_TEST_CLIENT_RATINGS==='1' && process.env.P22_TEST_V2_OFF!=='1';
+if(ratings) sample.advance(Math.floor(Date.now()/1000)-sample.clock());
+const repository=new PostgresRepository(sample.pool,{clock:sample.clock,googleAudience:audience,ownerSubjects:['c6-master'],adminV1:ratings});
 const v2Enabled=process.env.P22_TEST_V2_OFF!=='1';
-await repository.migrate(v2Enabled?{capsulesV2:true}:{packageMedia:true});
+await repository.migrate(v2Enabled?{capsulesV2:true,adminV1:ratings}:{packageMedia:true});
 const drive=driveFixture(sample.clock);
 const store=async()=>drive.store;
 const gate=new PackageAdmission(repository,{requireCommittedMedia:true});
@@ -27,6 +30,7 @@ const content=v2Enabled?new ContentV2(repository,gate,store):null;
 const courses=new CourseApi(repository,gate,{capsuleJobs:jobs,contentV2:content});
 const application=handler({repository,enabled:true,clock:sample.clock,sessionKey:sample.key,packageGate:gate,
  packageMedia:media,capsuleJobs:jobs,contentV2:content,courses,
+ adminV1:ratings?new AdminV1(repository,{key:sample.key,eventsEnabled:true}):null,
  verifyGoogleIdentity:async token=>{
   if (!['c6-master','c6-client','c6-other'].includes(token)) fail('AUTH_REQUIRED',401);
   return {iss:'https://accounts.google.com',aud:audience,kind:'google-identity',sub:token,exp:sample.clock()+260};

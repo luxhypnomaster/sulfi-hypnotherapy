@@ -103,7 +103,8 @@ const server=createServer(async(req,res)=>{
    }
    const {rows:[row]}=await sample.pool.query(`SELECT
     (SELECT count(*)::int FROM p22_stage26.receipts WHERE key LIKE 'catalog-integrity:%') AS "integrityReceipts",
-    (SELECT count(*)::int FROM p22_stage26.admin_contact_ack) AS "contactAcks"`);
+    (SELECT count(*)::int FROM p22_stage26.admin_contact_ack) AS "contactAcks",
+    (SELECT count(*)::int FROM p22_stage26.admin_contact_events) AS "contactEvents"`);
    res.end(JSON.stringify({now:now(),providerCalls,...row}));return;
   } catch(error) {
    res.statusCode=500;res.end(JSON.stringify({error:error.code??'FIXTURE_FAILURE'}));return;

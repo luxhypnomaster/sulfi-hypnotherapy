@@ -18,4 +18,9 @@ class RecoveryScheduleTest {
         assertEquals(RecoverySchedule(900000L, 910000L), recoverySchedule(Long.MAX_VALUE, true, true, false))
         assertEquals(RecoverySchedule(30000L, 40000L), recoverySchedule(-1L, true, false, false))
     }
+    @Test fun urgentContactUsesExistingSchedulingWindowAndKeepsNetworkPolicy() {
+        assertEquals(RecoverySchedule(0L, 10000L), recoverySchedule(30000L, true, false, false, urgentEvent = true))
+        assertEquals(RecoverySchedule(0L, null), recoverySchedule(30000L, false, false, false, urgentEvent = true))
+        assertEquals(RecoverySchedule(0L, null), recoverySchedule(30000L, true, true, true, urgentEvent = true))
+    }
 }

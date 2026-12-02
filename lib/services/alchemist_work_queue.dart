@@ -29,6 +29,8 @@ String alchemistStageLabel(Object? phase) =>
       'reader_synced': 'Состояние чтения подтверждено сервером',
       'catalog_checking': 'Сверка редакции каталога',
       'catalog_checked': 'Каталог проверен; локальная копия сохранена',
+      'p22_event_sending': 'Отправка события',
+      'p22_event_confirmed': 'Событие принято сервером',
       'feedback_sending': 'Передача добровольного отзыва',
       'feedback_confirmed': 'Согласие и отзыв подтверждены сервером',
       'manifest_registering': 'Проверка состава',
@@ -513,7 +515,8 @@ class AlchemistWorkQueue extends ChangeNotifier {
           'autoResume': true,
           'direction': value['download']?['kind'] == 'p22Package'
               ? value['download']['command']['direction']
-              : value['download']?['kind'] == 'p22CoursePublishV2'
+              : value['download']?['kind'] == 'p22CoursePublishV2' ||
+                value['download']?['kind'] == 'p22ClientEvent'
               ? 'upload'
               : value['download']?['kind'] == 'p22FilesV2'
               ? value['download']['direction']
@@ -692,6 +695,8 @@ class AlchemistWorkQueue extends ChangeNotifier {
         // Control-plane wins only at a dispatch boundary. Never stop/requeue
         // the active file, change owner/network policy, or create a new runner.
         final row =
+            eligible.where((r) => r['download']?['kind'] == 'p22ClientEvent' &&
+                r['download']['urgent'] == true).firstOrNull ??
             eligible
                 .where(
                   (r) =>
@@ -836,6 +841,8 @@ class AlchemistWorkQueue extends ChangeNotifier {
                 ? 'paused'
                 : name.startsWith('alchemist_diary_queue:')
                 ? 'diary_committed'
+                : value['download']?['kind'] == 'p22ClientEvent'
+                ? 'p22_event_confirmed'
                 : value['download']?['kind'] == 'feedback22'
                 ? 'feedback_confirmed'
                 : const [
@@ -889,6 +896,8 @@ class AlchemistWorkQueue extends ChangeNotifier {
                 ? 'waiting_policy'
                 : failure.status == 401
                 ? 'waiting_auth'
+                : failure.code == 'P22_EVENT_REJECTED'
+                ? 'failed_permanent'
                 : failure.status == 403
                 ? 'waiting_permission'
                 : failure.retryable && failure.status >= 429

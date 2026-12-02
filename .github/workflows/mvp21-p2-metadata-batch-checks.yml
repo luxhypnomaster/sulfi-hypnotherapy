@@ -61,5 +61,7 @@ jobs:
       - name: Check K4 and C6 through local HTTP and SQL
         if: github.base_ref == 'feat/task27-p22-integration'
         run: >-
-          flutter test --dart-define=SULFI_P22_PACKAGE_MEDIA=true --dart-define=SULFI_P22_FILES_V2=true
+          flutter test --concurrency=1 --timeout 90s --dart-define=SULFI_P22_PACKAGE_MEDIA=true
+          --dart-define=SULFI_P22_FILES_V2=true --dart-define=SULFI_P22_CATALOG_READ=true
+          --dart-define=SULFI_P22_CLIENT_EVENTS=true --dart-define=SULFI_P22_EVENT_POLICY_APPROVED=true
           test_driver/task27_metadata_k4_wire_test.dart test_driver/task27_content_v2_wire_test.dart

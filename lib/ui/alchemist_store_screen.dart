@@ -3,6 +3,7 @@ import '../services/p22_capsule_meta.dart';
 import '../services/p22_staging_client.dart';
 import '../services/p22_package_transfer.dart';
 import '../services/alchemist_errors.dart';
+import '../services/p22_client_events.dart';
 import '../services/catalog_snapshot_sync.dart';
 import 'alchemist_sync_screen.dart';
 
@@ -69,11 +70,11 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
   Future<void> chooseP22Package() async {
     try {
       final owner = widget.controller.transferOwner;
-      final generation = widget.controller.p22Media?.epoch();
+      final diary = widget.controller.diary;
+      final generation = diary?.api?.identityGeneration;
       bool sameIdentity() =>
-          mounted &&
-          owner == widget.controller.transferOwner &&
-          generation == widget.controller.p22Media?.epoch();
+          mounted && owner == widget.controller.transferOwner &&
+          generation == diary?.api?.identityGeneration;
       final view = await widget.controller.p22Catalog?.lastGood(
         P22StagingClient.scope,
       );
@@ -94,22 +95,46 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
         setState(() => error = 'В каталоге P22 пока нет материалов');
         return;
       }
+      var viewOpen = true;
+      final ratings = <Object?, Future<P22RatingOverlay?>>{};
+      if (widget.controller.p22RatingCache != null) {
+        Future<P22RatingOverlay?> previous = Future.value();
+        for (final item in items.where((v) => widget.controller.ratingPinForCatalog(v) != null).take(12)) {
+          final pin = widget.controller.ratingPinForCatalog(item)!;
+          final next = previous.then((_) =>
+              viewOpen && sameIdentity() ? widget.controller.readP22CatalogProgramRating(pin) : null);
+          ratings[item['contentId']] = next;
+          previous = next.then((value) => value, onError: (Object _) => null);
+        }
+      }
       final choice = await showDialog<Map<String, dynamic>>(
         context: context,
-        builder: (dialog) => SimpleDialog(
-          title: const Text('Файлы каталога P22'),
-          children: [
-            for (final item in items)
-              SimpleDialogOption(
-                onPressed: () =>
-                    Navigator.pop(dialog, Map<String, dynamic>.from(item)),
-                child: Text(
-                  item['title'] as String? ?? item['contentId'] as String,
+        builder: (dialog) => ListenableBuilder(
+          listenable: Listenable.merge([widget.controller, ?diary]),
+          builder: (_, _) => SimpleDialog(
+            title: const Text('Файлы каталога P22'),
+            children: sameIdentity() ? [
+              for (final item in items)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(dialog, Map<String, dynamic>.from(item)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(item['title'] as String? ?? item['contentId'] as String),
+                      if (ratings[item['contentId']] case final rating?)
+                        FutureBuilder<P22RatingOverlay?>(
+                          future: rating,
+                          builder: (context, result) => sameIdentity() && result.data != null
+                            ? Text(result.data!.label) : const SizedBox.shrink(),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-          ],
+            ] : const [ListTile(title: Text('Аккаунт изменён'))],
+          ),
         ),
       );
+      viewOpen = false;
       if (!mounted || choice == null || !sameIdentity()) return;
       if (choice['course']?['schemaVersion'] == 2) {
         await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => Course22Screen(

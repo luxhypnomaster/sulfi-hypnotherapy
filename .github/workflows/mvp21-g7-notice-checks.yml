@@ -56,4 +56,4 @@ jobs:
           gradle --version
       - name: Compile Android sources and test notification policy and job ownership
         working-directory: android
-        run: gradle --no-daemon :app:testDebugUnitTest --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.TransferNoticePolicyTest' --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.JobOwnershipTest'
+        run: gradle --no-daemon :app:testDebugUnitTest --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.TransferNoticePolicyTest' --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.JobOwnershipTest' --tests 'ru.sulfi.sulfi_hypnotherapy.transfer.RecoveryScheduleTest'

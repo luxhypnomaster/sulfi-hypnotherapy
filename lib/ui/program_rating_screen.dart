@@ -4,7 +4,7 @@ import '../models/session_plan.dart';
 import '../services/feedback22_store.dart';
 
 /// MVP program-only assessment. No component scores, free text, medical
-/// claims or separate per-answer sharing toggle. Delivery is integrated later.
+/// claims or separate per-answer sharing toggle.
 class ProgramRatingScreen extends StatefulWidget {
   const ProgramRatingScreen({super.key, required this.store, required this.run});
   final Feedback22Store store;
@@ -24,7 +24,7 @@ class _ProgramRatingScreenState extends State<ProgramRatingScreen> {
   late final String? owner;
   late final int generation;
   bool busy = true, saved = false;
-  String? error;
+  String? error, _savedState;
   bool get sameAccount => widget.store.matches(owner, generation);
 
   @override
@@ -44,6 +44,7 @@ class _ProgramRatingScreenState extends State<ProgramRatingScreen> {
         for (final k in questions.keys) {
           answers[k] = values[k] as int?;
         }
+        _savedState = record['state'] as String?;
         saved = true;
       }
     } catch (_) {
@@ -101,9 +102,16 @@ class _ProgramRatingScreenState extends State<ProgramRatingScreen> {
           ],
           if (busy) const LinearProgressIndicator(),
           if (error != null) Text(error!),
-          if (saved) const Text('Оценка сохранена.'),
+          if (saved) Text(switch (_savedState) {
+            'confirmed' => 'Оценка принята сервером.',
+            'pending' => 'Оценка сохранена. Отправка в очереди.',
+            'rejected' => 'Сервер отклонил оценку. Она сохранена на устройстве.',
+            _ => 'Оценка сохранена на устройстве.',
+          }),
           if (!saved) ...[
-            const Text('Оценки сохраняются на устройстве. Серверная отправка четырёх шкал ещё не подключена.'),
+            Text(widget.store.clientEvents?.capture() != null
+              ? 'Оценки сохраняются на устройстве. Для подтверждённого исполнения программы они также отправляются в рейтинг.'
+              : 'Оценки сохраняются на устройстве.'),
             FilledButton(
               key: const Key('program-rating-save'),
               onPressed: busy || answers.values.every((v) => v == null) ||

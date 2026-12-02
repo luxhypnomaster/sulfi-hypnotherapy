@@ -453,6 +453,13 @@ class P22StagingClient implements CatalogSnapshotTransport {
     );
   }
 
+  Future<Map<String, dynamic>> clientEventRpc(String route, Map<String, dynamic> body) {
+    if (!const {'contact/v1/ingest', 'ratings/v1/ingest', 'ratings/v1/read'}.contains(route)) {
+      throw const FormatException('P22_EVENT_ROUTE');
+    }
+    return _authorized(route, body);
+  }
+
   Future<P22ApprovedOverview22> adminOverviewV1() async =>
       decodeP22AdminOverview(await _authorized('admin/overview-v1', {}), _clock());
 

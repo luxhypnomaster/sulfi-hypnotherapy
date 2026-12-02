@@ -13,6 +13,10 @@ import 'package:sulfi_hypnotherapy/services/session_controller.dart';
 import 'package:sulfi_hypnotherapy/services/alchemist_errors.dart';
 import 'package:sulfi_hypnotherapy/services/diary_api.dart';
 import 'package:sulfi_hypnotherapy/services/p22_admin_commands.dart';
+import 'package:sulfi_hypnotherapy/services/p22_client_events.dart';
+import 'package:sulfi_hypnotherapy/models/session_plan.dart';
+import 'package:sulfi_hypnotherapy/services/playback22_evidence.dart';
+
 import 'package:sulfi_hypnotherapy/services/p22_admin_overview.dart'
     show decodeP22AdminMetric, decodeP22AdminOverview;
 import 'package:sulfi_hypnotherapy/services/p22_admin_signals.dart';
@@ -187,6 +191,165 @@ class _LegacyProject implements MetadataRpc {
 }
 
 void main() {
+  test('C8 factory identity accepts execution-only pauses and excludes changed composition', () {
+    const track = SessionStep(
+      id: 'first',
+      kind: StepKind.audio,
+      title: 'Factory',
+      audioAssetId: 'audio-a',
+      durationMs: 1000,
+    );
+    const silence = SessionStep(
+      id: 'quiet',
+      kind: StepKind.silence,
+      title: 'Pause',
+      durationMs: 2000,
+    );
+    final factory = SessionPlan(steps: [track]);
+    expect(
+      matchesFactoryRatingPlan22(
+        SessionPlan(steps: [silence, track.copyWith(delayBeforeSeconds: 5)]),
+        factory,
+      ),
+      isTrue,
+    );
+    expect(
+      matchesFactoryRatingPlan22(
+        SessionPlan(steps: [track.copyWith(audioAssetId: 'different')]),
+        factory,
+      ),
+      isFalse,
+    );
+    expect(
+      matchesFactoryRatingPlan22(
+        SessionPlan(steps: [track.copyWith(durationMs: 500)]),
+        factory,
+      ),
+      isFalse,
+    );
+    expect(
+      matchesFactoryRatingPlan22(SessionPlan(steps: [silence]), factory),
+      isFalse,
+    );
+  });
+
+  test(
+    'C8 real CLIENT dispatch recovers a lost wake and replays one SQL CONTACT receipt',
+    () async {
+      final wire = await _Wire.open();
+      addTearDown(wire.close);
+      wire.identity('fixture-client');
+      final f = await Fixture15.open(client: true);
+      addTearDown(f.close);
+      Future<(SessionController, DiaryController)> loadClient() async {
+        final identity = AlchemistDiaryApi(
+          endpoint21,
+          capsules: f.c.capsules!,
+          media: DiaryMediaStore(
+            Directory('${f.root.path}/diary'),
+            pick: (_) async => null,
+            probe: (_) async => null,
+          ),
+          connection: (_, _, _, _) async => DiaryResponse(
+            200,
+            jsonEncode({
+              'ok': true,
+              'status': 200,
+              'result': {
+                'subject': wire.account,
+                'role': 'CLIENT',
+                'expiresAt': wire.now.millisecondsSinceEpoch ~/ 1000 + 3000,
+              },
+            }),
+          ),
+          clock: () => wire.now,
+        );
+        await identity.authenticateReader(wire.account);
+        f.c.policy.applyVerifiedServerRole(identity.verifiedRole);
+        final diary = DiaryController(
+          AlchemistDiaryRepository(f.db, scope: () => identity.readerScope),
+          api: identity,
+          policy: f.c.policy,
+        );
+        final controller = SessionController(
+          repository: f.c.repository,
+          library: f.c.library,
+          modules: f.c.modules,
+          capsules: f.c.capsules,
+          diary: diary,
+          p22Request: wire.request,
+          p22Clock: () => wire.now,
+        );
+        return (controller, diary);
+      }
+
+      final (first, oldDiary) = await loadClient();
+      final pending = first.p22ClientEvents!;
+      final b = pending.capture()!;
+      final event = P22ClientEvent.contact(
+        eventId: 'c8-contact',
+        at: wire.now,
+        channel: 'telegram',
+      );
+      await f.db.transaction((tx) => pending.stage(tx, b, event));
+      expect(wire.calls, isEmpty);
+      first.dispose();
+      oldDiary.dispose();
+
+      final (app, diary) = await loadClient();
+      addTearDown(() {
+        app.dispose();
+        diary.dispose();
+      });
+      final events = app.p22ClientEvents!;
+      expect(
+        (await events.pending(events.binding()!)).single.eventId,
+        event.eventId,
+      );
+      wire.lostPath = '/_staging/contact/v1/ingest';
+      await app.recoverP22ClientEvents();
+      final queue = app.cloudQueue;
+      Future<Map<String, dynamic>> phase(String target) async {
+        final until = Stopwatch()..start();
+        while (until.elapsed < const Duration(seconds: 12)) {
+          await queue.refresh();
+          final row = queue.rows
+              .where((v) => v['download']?['eventId'] == event.eventId)
+              .singleOrNull;
+          if (row?['_work']?['phase'] == target) return row!;
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+        fail('Expected $target for the durable CLIENT event');
+      }
+
+      final waiting = await phase('waiting_network');
+      expect((await wire.control('status'))['contactEvents'], 1);
+      expect(
+        (await events.pending(events.binding()!)).single.fingerprint,
+        event.fingerprint,
+      );
+      await queue.enqueue(waiting['_name'] as String);
+      final done = await phase('complete');
+      expect(done['_work']['stage'], 'p22_event_confirmed');
+      final posts = wire.calls
+          .where((v) => v.path == '/_staging/contact/v1/ingest')
+          .toList();
+      expect(posts, hasLength(2));
+      expect(posts.first.body, posts.last.body);
+      expect((jsonDecode(posts.first.body) as Map).keys.toSet(), {
+        'eventId',
+        'kind',
+        'channel',
+        'occurredAt',
+      });
+      expect((await wire.control('status'))['contactEvents'], 1);
+      expect(await events.pending(events.binding()!), isEmpty);
+    },
+    skip:
+        !const bool.fromEnvironment('SULFI_P22_CLIENT_EVENTS') ||
+        !const bool.fromEnvironment('SULFI_P22_EVENT_POLICY_APPROVED'),
+  );
+
   test('K6 strict SQL envelope rejects duplicate sections, malformed quality and bogus partial clears', () {
     final json = File(
       'server/alchemist/onreza26/test/fixtures/admin-overview-v1.json',

@@ -57,6 +57,9 @@ class NativeTransferBridge {
     }
   }
 
+  static Future<void> wakeExisting(String owner, {required bool urgent}) =>
+    channel.invokeMethod<void>('wakeExisting', {'ownerBinding':owner, 'urgent':urgent});
+
   static Future<void> revoke() async {
     if (available) await channel.invokeMethod('revoke');
   }

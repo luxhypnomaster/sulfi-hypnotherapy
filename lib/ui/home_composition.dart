@@ -169,7 +169,7 @@ class HomeComposition extends StatelessWidget {
                     _NavButton(
                       label: BookingConfig.label.replaceFirst(' к ', '\nк '),
                       master: true,
-                      onPressed: busy ? null : () => showBooking(context),
+                      onPressed: busy ? null : () => showBooking(context, events: controller.p22ClientEvents),
                     ),
                     _NavButton(
                       label: 'Библиотека',

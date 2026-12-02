@@ -26,6 +26,10 @@ import '../test/support/task21_server.dart' show endpoint21;
 
 class _Loopback extends HttpOverrides {}
 
+const _controlledRating = bool.fromEnvironment('SULFI_P22_CLIENT_EVENTS') &&
+    bool.fromEnvironment('SULFI_P22_EVENT_POLICY_APPROVED') &&
+    bool.fromEnvironment('SULFI_P22_CATALOG_READ');
+
 class _Wire {
   _Wire(this.child, this.output, this.drain, this.port, this.now);
   final Process child;
@@ -45,6 +49,7 @@ class _Wire {
       environment: {
         'P22_TEST_FLUTTER': 'loopback-only',
         'P22_TEST_V2_OFF': off ? '1' : '0',
+        'P22_TEST_CLIENT_RATINGS': _controlledRating && !off ? '1' : '0',
       },
     );
     final output = StreamIterator(
@@ -530,6 +535,61 @@ void main() {
       (t) => t.id == y.id,
     );
     await client.controller.loadTemplate(yOffline);
+    if (_controlledRating) {
+      final app = client.controller;
+      final snap = app.p22Catalog!;
+      final owner = app.transferOwner!;
+      await snap.execute({
+        'ownerBinding': owner,
+        'download': {'scope': P22StagingClient.scope},
+      }, () => false);
+      final view = (await snap.lastGood(P22StagingClient.scope))!;
+      final item = (view['snapshot']['items'] as List).singleWhere(
+        (v) => v['contentId'] == iy['pin']['contentId'],
+      ) as Map;
+      final pin = app.ratingPinForCatalog(item)!;
+      expect(
+        (await app.readP22CatalogProgramRating(pin))?.rating['state'],
+        'NO_RATINGS',
+      );
+      final player = TestTransport();
+      var time = 0;
+      final ratingEngine = SessionEngine(
+        controller: app,
+        transport: player,
+        nowMs: () => time,
+      );
+      try {
+        await ratingEngine.start();
+        // Advance the actual SessionEngine through every naturally completed step.
+        for (var i = 0; i < 10 && ratingEngine.active; i++) {
+          time += ratingEngine.phaseDurationMs ?? 0;
+          player.completed = true;
+          ratingEngine.tick();
+          await ratingEngine.flush();
+        }
+        final completed = (await app.repository.history()).first;
+        expect(completed.status, RunStatus.completed);
+        final feedback = app.feedback22!;
+        await feedback.saveProgramAssessment(completed, {'overall': 5});
+        final mark = Stopwatch()..start();
+        Map<String, dynamic>? result;
+        while (mark.elapsed < const Duration(seconds: 10)) {
+          result = await feedback.loadProgramAssessment(completed.id);
+          if (result?['state'] == 'confirmed') break;
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+        expect(result?['state'], 'confirmed', reason: jsonEncode(result));
+        expect(result?['target']['programId'], y.id);
+        expect(result?['target']['contentId'], iy['pin']['contentId']);
+        expect(result?['receipt']['receiptId'], startsWith('rating:'));
+        final overlay = await app.readP22CatalogProgramRating(pin);
+        expect(overlay?.rating['state'], 'INSUFFICIENT');
+        expect(overlay?.rating.containsKey('count'), isFalse);
+      } finally {
+        await ratingEngine.close();
+      }
+    }
     final audio = TestTransport();
     var playerClock = 0;
     final engine = SessionEngine(

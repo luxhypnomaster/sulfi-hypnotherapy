@@ -216,6 +216,19 @@ Future<Map<String, dynamic>?> playbackFeedback22(
 }
 
 
+/// Compare the ordered executable steps and the exit path. Silence and the
+/// pre-step pause are local execution controls, never a new published edition.
+bool matchesFactoryRatingPlan22(SessionPlan executed, SessionPlan factory) {
+  List<Object?> identity(SessionPlan plan) => [
+    plan.exitStepId,
+    for (final step in plan.steps)
+      if (step.kind != StepKind.silence)
+        [step.id, step.kind.name, step.audioAssetId, step.durationMs],
+  ];
+  return executed.steps.any((step) => step.kind == StepKind.audio) &&
+      contentDigest(identity(executed)) == contentDigest(identity(factory));
+}
+
 String _p22FrozenKey(P22ClientEvents events, P22EventBinding b, SessionRun run) =>
     'p22-rating-run:${events.namespace(b.owner)}:${contentDigest(run.id)}';
 
