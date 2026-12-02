@@ -93,6 +93,9 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
 
   Future<void> _read() async {
     final detail = widget.detail;
+    if (detail == P22AdminDetail.iam) {
+      _iamActor = null;
+    }
     final result = await _signals.client.adminDetail(detail, switch (detail) {
       P22AdminDetail.statistics => {'from': null, 'to': null},
       P22AdminDetail.diagnostics => {'limit': 30},
@@ -237,7 +240,9 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
         }
         final readback = P22IamAccount(raw);
         final applied = P22IamAccount(receipt['account'] as Map);
-        if (readback.accountId != applied.accountId || readback.roleVersion < applied.roleVersion) {
+        if (readback.accountId != applied.accountId || readback.roleVersion < applied.roleVersion ||
+            readback.roleVersion == applied.roleVersion &&
+              (readback.role != applied.role || readback.lead != applied.lead)) {
           throw const FormatException('P22_IAM_READBACK');
         }
         _lookup = current;
