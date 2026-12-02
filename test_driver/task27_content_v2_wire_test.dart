@@ -516,6 +516,7 @@ void main() {
     );
     expect(installedM['receipt']['status'], 'INSTALLED');
     expect(installedM['p22V2']['round'], 2);
+    expect((await wire.status())['expiredReadStatus'], 401);
     final mFile = (await client.controller.library.repository.list())
         .singleWhere((x) => x.id == 'M');
     expect(mFile.format, 'm4a');

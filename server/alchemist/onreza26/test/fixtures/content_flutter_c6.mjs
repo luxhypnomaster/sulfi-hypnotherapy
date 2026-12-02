@@ -1,5 +1,6 @@
 import {createServer} from 'node:http';
 import {once} from 'node:events';
+import {Readable} from 'node:stream';
 import {handler} from '../../compute.mjs';
 import {PostgresRepository} from '../../adapters/postgres.mjs';
 import {CapsuleJobs} from '../../adapters/capsule_jobs.mjs';
@@ -31,10 +32,11 @@ const application=handler({repository,enabled:true,clock:sample.clock,sessionKey
   return {iss:'https://accounts.google.com',aud:audience,kind:'google-identity',sub:token,exp:sample.clock()+260};
  }});
 const calls={};
+let expiredReadPending=false,expiredReadStatus=null;
 const server=createServer(async(req,res)=>{
  if (req.url==='/test-fixture/status') {
   res.writeHead(200,{'Content-Type':'application/json'});
-  res.end(JSON.stringify({calls,drive:drive.counts,now:sample.clock()*1000}));
+  res.end(JSON.stringify({calls,drive:drive.counts,now:sample.clock()*1000,expiredReadStatus}));
   return;
  }
  if (req.url==='/test-fixture/bump-head') {
@@ -48,6 +50,7 @@ const server=createServer(async(req,res)=>{
  }
  if (req.url==='/test-fixture/expire') {
   sample.advance(901);
+  expiredReadPending=true;
   res.end(JSON.stringify({now:sample.clock()*1000}));
   return;
  }
@@ -63,6 +66,24 @@ const server=createServer(async(req,res)=>{
   return;
  }
  calls[req.url]=(calls[req.url]??0)+1;
+ if (expiredReadPending && req.method==='POST' && req.url==='/_staging/transfer/read-chunk') {
+  expiredReadPending=false;
+  // The fake clock makes this one token expire after Dart has chosen it.
+  // Receive the tiny test body here so an early 401 cannot race connection
+  // close against Dart's socket write. The real handler still verifies the
+  // original credentials and request, and the test checks its actual 401.
+  const chunks=[];
+  let length=0;
+  for await (const chunk of req) {
+   if ((length+=chunk.length)>8192) {res.writeHead(413);res.end();return;}
+   chunks.push(chunk);
+  }
+  await application(Object.assign(Readable.from(chunks),{
+   method:req.method,url:req.url,headers:req.headers,
+  }),res);
+  expiredReadStatus=res.statusCode;
+  return;
+ }
  await application(req,res);
 });
 server.listen(0,'127.0.0.1');
