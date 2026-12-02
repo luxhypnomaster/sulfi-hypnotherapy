@@ -11,6 +11,7 @@ import 'ui/home_screen.dart';
 import 'ui/design.dart';
 import 'ui/session_scope.dart';
 import 'ui/preview_bar.dart';
+import 'ui/notification_permission.dart';
 
 ThemeData sulfiTheme() {
   final colors = ColorScheme.fromSeed(
@@ -68,6 +69,15 @@ class SulfiApp extends StatefulWidget {
 
 class _SulfiAppState extends State<SulfiApp> {
   final navigatorKey = GlobalKey<NavigatorState>();
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (mounted) {
+        await const NotificationPermissionUi().offerOnce();
+      }
+    });
+  }
   LibraryService get library => widget.library;
   PreviewPlayer get player => widget.player;
   SessionController get controller => widget.controller;
