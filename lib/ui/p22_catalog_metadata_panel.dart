@@ -4,17 +4,20 @@ import '../models/session_plan.dart' show newId;
 import '../services/alchemist_errors.dart';
 import '../services/p22_catalog_metadata.dart';
 import '../services/p22_staging_client.dart';
+import '../services/p22_catalog_metadata_batch.dart';
+import 'p22_catalog_metadata_batch_panel.dart';
 
 /// Published-material mode of the existing catalog management screen.
 class P22CatalogMetadataPanel extends StatefulWidget {
   const P22CatalogMetadataPanel({super.key, required this.client,
     required this.allowed, required this.identityChanges, this.initialContentId,
-    this.onCommitted});
+    this.onCommitted, this.batchService});
   final P22StagingClient client;
   final bool Function() allowed;
   final Listenable identityChanges;
   final String? initialContentId;
   final Future<void> Function()? onCommitted;
+  final P22MetadataBatchService? batchService;
 
   @override
   State<P22CatalogMetadataPanel> createState() => _P22CatalogMetadataPanelState();
@@ -25,12 +28,12 @@ class _P22CatalogMetadataPanelState extends State<P22CatalogMetadataPanel> {
   final query = TextEditingController();
   P22MetadataCatalog? catalog;
   P22MetadataIntent? pending;
-  bool busy = true, loaded = false;
+  bool busy = true, loaded = false, batchPending = false;
   String status = 'Получение актуального снимка P22…';
 
   bool get active => mounted && widget.allowed() &&
       identity == (widget.client.owner(), widget.client.epoch());
-  bool get ready => active && loaded && !busy && pending == null && catalog != null;
+  bool get ready => active && loaded && !busy && pending == null && !batchPending && catalog != null;
 
   @override
   void initState() {
@@ -68,8 +71,11 @@ class _P22CatalogMetadataPanelState extends State<P22CatalogMetadataPanel> {
     try {
       final saved = await widget.client.pendingMetadataEdit();
       if (!active) return;
+      final savedBatch = await widget.batchService?.pending();
+      if (!active) return;
       setState(() {
         pending = saved;
+        batchPending = savedBatch != null;
         loaded = true;
       });
       final snapshot = await widget.client.metadataCatalog();
@@ -85,10 +91,27 @@ class _P22CatalogMetadataPanelState extends State<P22CatalogMetadataPanel> {
     }
   }
 
+  Future<void> openBatch() async {
+    final service = widget.batchService;
+    if (!active || busy || service == null || !loaded || pending != null) return;
+    await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) =>
+      P22CatalogMetadataBatchPanel(service: service, identityChanges: widget.identityChanges,
+        onCommitted: widget.onCommitted)));
+    if (active) await load();
+  }
+
   Future<void> apply(P22MetadataIntent intent) async {
-    if (!active) return;
+    if (!active || batchPending) return;
     setState(() => busy = true);
     try {
+      if (await widget.batchService?.pending() != null) {
+        if (active) setState(() {
+          batchPending = true;
+          status = 'Сначала завершите сохранённый пакет.';
+        });
+        return;
+      }
+      if (!active) return;
       final result = await widget.client.applyMetadataEdit(intent);
       if (!active) return;
       setState(() {
@@ -199,13 +222,19 @@ class _P22CatalogMetadataPanelState extends State<P22CatalogMetadataPanel> {
           onPressed: busy ? null : load, icon: const Icon(Icons.refresh))]),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         const Text('Опубликованные материалы · одиночная правка метаданных'),
-        const Text('Массовая правка и изменение публикации ожидают интеграции. Не используются прежние серверные операции.'),
+        if (widget.batchService == null)
+          const Text('Пакетная правка ожидает подключения. Не используются прежние серверные операции.')
+        else ...[
+          OutlinedButton(onPressed: busy || !loaded || pending != null ? null : openBatch,
+            child: Text(batchPending ? 'Продолжить сохранённый пакет' : 'Пакетное редактирование P22')),
+          if (batchPending) const Text('Одиночные правки заблокированы до завершения пакета.'),
+        ],
         Text(status),
         if (busy) const LinearProgressIndicator(),
         if (pending case final intent?) ...[
           Text('Неподтверждённая правка: ${intent.edit.contentId}'),
           Text('ID запроса: ${intent.requestId}'),
-          OutlinedButton(onPressed: busy || !loaded ? null : () => apply(intent),
+          OutlinedButton(onPressed: busy || !loaded || batchPending ? null : () => apply(intent),
             child: const Text('Сверить или повторить сохранённый запрос')),
         ],
         TextField(controller: query, decoration: const InputDecoration(labelText: 'Поиск материалов'),
