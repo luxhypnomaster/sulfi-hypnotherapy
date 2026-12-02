@@ -20,6 +20,7 @@ import 'alchemist_store_screen.dart';
 import 'rating22_summary.dart';
 import 'vitrine_settings_screen.dart';
 import 'rating_policy22_screen.dart';
+import 'p22_admin_details.dart';
 
 export '../models/admin22_presentation.dart';
 
@@ -134,7 +135,27 @@ class _Admin22ScreenState extends State<Admin22Screen> {
     if (!allowed) return;
     final c = widget.controller;
     final originalGeneration = c.diary?.api?.identityGeneration ?? 0;
-    final p22 = id == 'server' || id == 'backups' ? c.p22Admin : null;
+    final p22 = c.p22Admin;
+    final signals = c.p22AdminSignals;
+    Widget detail(P22AdminDetail kind, Widget legacy, {bool incidents = true, List<Widget> before = const []}) {
+      if (signals == null) return legacy;
+      return ListenableBuilder(listenable: signals, builder: (context, _) {
+        if (signals.legacyDetailsAvailable) return legacy;
+        return ListView(padding: const EdgeInsets.all(16), children: [
+          ...before,
+          if (signals.v1DetailsAvailable)
+            P22AdminDetails(signals: signals, detail: kind, includeIncidents: incidents)
+          else
+            const ListTile(title: Text('Подтверждённые детали P22 недоступны')),
+        ]);
+      });
+    }
+    final syncLink = TextButton(
+      onPressed: c.capsules != null && c.transferOwner != null
+          ? () => AlchemistSyncScreen.open(navigator: Navigator.of(context), controller: c)
+          : null,
+      child: const Text('Локальная очередь Android'),
+    );
     final p22Epoch = p22?.epoch();
     final page = switch (id) {
       'publications' =>
@@ -146,49 +167,51 @@ class _Admin22ScreenState extends State<Admin22Screen> {
         tabs: const ['Материалы', 'Структура каталога'],
         children: [
           AdminCatalogMaterialPanel22(controller: c, runtime: r),
-          CategoryPanel22(runtime: r),
+          if (signals == null || signals.legacyDetailsAvailable)
+            CategoryPanel22(runtime: r)
+          else
+            const Center(child: Text('Редактирование структуры через P22 недоступно')),
         ],
       ),
-      'statistics' => Statistics22Screen(runtime: r, signals: c.p22AdminSignals),
+      'statistics' => Scaffold(
+        appBar: AppBar(title: const Text('Статистика и оценки')),
+        body: detail(P22AdminDetail.statistics,
+          Statistics22Screen(runtime: r, signals: signals, showAppBar: false),
+          before: [AdminMetricGrid22(id: 'statistics', signals: signals, detailed: true)]),
+      ),
       'operations' => AdminPair22(
         title: 'Операции и диагностика',
         tabs: const ['Операции', 'Журнал и диагностика'],
         children: [
-          RemotePanel22(
+          detail(P22AdminDetail.diagnostics, RemotePanel22(
             runtime: r,
             operation: 'project.operations',
             listKey: 'jobs',
             allowRun: false,
-            header: Column(children: [
-              AdminMetricGrid22(id: 'operations', signals: c.p22AdminSignals, detailed: true),
-              const Text('Серверные операции (прежний контракт)'),
-              TextButton(
-                onPressed: c.capsules != null && c.transferOwner != null
-                    ? () => AlchemistSyncScreen.open(navigator: Navigator.of(context), controller: c)
-                    : null,
-                child: const Text('Локальная очередь Android'),
-              ),
-            ]),
-          ),
-          RemotePanel22(
+            header: syncLink,
+          ), incidents: false, before: [
+            AdminMetricGrid22(id: 'operations', signals: signals, detailed: true),
+            syncLink,
+          ]),
+          detail(P22AdminDetail.diagnostics, RemotePanel22(
             runtime: r,
             operation: 'project.incidents',
             listKey: 'incidents',
-            header: const Column(children: [
-              Text('Журнал серверных инцидентов (прежний контракт)'),
-              OutlinedButton(onPressed: null, child: Text('Экспорт диагностического отчёта')),
-            ]),
-          ),
+          )),
         ],
       ),
       'server' => MetricDashboard22(
         title: 'Состояние сервера и лимиты',
         section: section('server'),
         stale: stale,
-        p22Overview: c.p22AdminSignals?.overviewForDetails(),
+        p22Overview: signals?.legacyDetailsAvailable == true ? signals?.overviewForDetails() : null,
         signals: c.p22AdminSignals,
       ),
-      'users' => AdminPair22(
+      'users' => signals != null && !signals.legacyDetailsAvailable
+        ? Scaffold(appBar: AppBar(title: const Text('Пользователи и доступ')),
+          body: detail(P22AdminDetail.iam, const SizedBox.shrink(),
+            before: [AdminMetricGrid22(id: 'users', signals: signals, detailed: true)]))
+        : AdminPair22(
         title: 'Пользователи и доступ',
         tabs: const ['Пользователи', 'Роли и права'],
         children: [
@@ -216,11 +239,11 @@ class _Admin22ScreenState extends State<Admin22Screen> {
       context,
       MaterialPageRoute(
         builder: (_) => ListenableBuilder(
-          listenable: Listenable.merge([c.policy, c, ?c.diary, ?r]),
+          listenable: Listenable.merge([c.policy, c, ?c.diary, ?r, ?signals]),
           builder: (_, child) =>
               allowed && c.transferOwner == originalOwner &&
                   originalGeneration == (c.diary?.api?.identityGeneration ?? 0) &&
-                  p22?.epoch() == p22Epoch &&
+                  p22?.epoch() == p22Epoch && signals?.accessDenied != true &&
                   (p22 != null || r == null ||
                       ['publications', 'catalog'].contains(id) ||
                       !r!.accessDenied)
@@ -353,7 +376,11 @@ class MetricDashboard22 extends StatelessWidget {
               );
             },
           ),
-        if (p22Overview == null) const _DriveQuota22(quota: null),
+        if (signals?.legacyDetailsAvailable == true && p22Overview == null)
+          const _DriveQuota22(quota: null),
+        if (signals case final value?)
+          ListenableBuilder(listenable: value, builder: (context, _) => value.v1DetailsAvailable
+              ? P22DriveRefresh(signals: value) : const SizedBox.shrink()),
         if (signals == null && section?['metrics'] is Map)
           const Text('Данные прежнего контракта (не сводка P22)'),
         for (final e in (signals == null ? (section?['metrics'] as Map? ?? {}).entries.where((e) => e.value is Map) : const <MapEntry<dynamic, dynamic>>[]))
@@ -400,12 +427,13 @@ class _DriveQuota22 extends StatelessWidget {
 }
 
 class Statistics22Screen extends StatelessWidget {
-  const Statistics22Screen({super.key, required this.runtime, this.signals});
+  const Statistics22Screen({super.key, required this.runtime, this.signals, this.showAppBar = true});
+  final bool showAppBar;
   final Project22Runtime? runtime;
   final P22AdminSignals? signals;
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Статистика и оценки')),
+    appBar: showAppBar ? AppBar(title: const Text('Статистика и оценки')) : null,
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -692,10 +720,9 @@ class AdminCatalogMaterialPanel22 extends StatelessWidget {
           )),
           child: const Text('Карточки публикаций и черновики'),
         ),
-      const Padding(
-        padding: EdgeInsets.all(8),
-        child: Text('Курсы · программы · модули · треки: статистика и проверка целостности пока не подключены.'),
-      ),
+      if (c.p22AdminSignals case final signals?)
+        if (!signals.legacyDetailsAvailable)
+          P22AdminDetails(signals: signals, detail: P22AdminDetail.catalog),
       TextButton(
         onPressed: c.policy.isAuthor && c.capsules != null
             ? () => Navigator.push<void>(context, MaterialPageRoute(
@@ -883,7 +910,7 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
     try {
       final result = await widget.client.runBackupCommand(intent);
       if (!active) return;
-      await widget.signals?.observeBackup(result.overview);
+      await widget.signals?.observeBackup(result.overview, observations: result.observations);
       if (!active) return;
       setState(() {
         data = result.overview;

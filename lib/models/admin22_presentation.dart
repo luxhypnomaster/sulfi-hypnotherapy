@@ -185,12 +185,21 @@ class AdminObservation22 {
     this.period,
     this.unit,
     this.reason,
+    this.coverage,
+    this.quality,
+    this.sampledAt,
+    this.resolvedWithinCoverage = false,
   });
 
   final String state, source, scope;
   final Object? value;
   final DateTime observedAt;
-  final String? period, unit, reason;
+  final DateTime? sampledAt;
+  final String? period, unit, reason, coverage, quality;
+  final bool resolvedWithinCoverage;
+
+  DateTime get freshnessAt => sampledAt ?? observedAt;
+  bool get partial => reason == 'CATALOG_PROGRAMS_PARTIAL';
 
   static const countSlots = {
     'activePublications', 'scheduledPublications', 'drafts', 'publicationErrors',
@@ -204,6 +213,7 @@ class AdminObservation22 {
     'unseenContactTransitions', 'activeIncidents', 'iamErrors',
   };
   static const quotaSlots = {'kv', 'drive', 'resourceLimits', 'costs'};
+  static const backupSlots = {'lastBackup', 'integrity', 'lastRestoreTest', 'lastRealRecovery'};
 
   static BigInt? amount(Object? raw) {
     if (raw is int && raw >= 0) return BigInt.from(raw);
@@ -218,7 +228,9 @@ class AdminObservation22 {
         !const {'verified', 'unknown', 'estimated', 'problem'}.contains(state) ||
         source.trim().isEmpty || source.length > 120 ||
         scope.trim().isEmpty || scope.length > 160 ||
-        observedAt.isAfter(now.add(const Duration(minutes: 1)))) {
+        observedAt.isAfter(now.add(const Duration(minutes: 1))) ||
+        freshnessAt.isAfter(now.add(const Duration(minutes: 1))) ||
+        (resolvedWithinCoverage && (coverage == null || value != null || state != 'unknown'))) {
       return false;
     }
     if (value == null) return state != 'verified';
@@ -232,18 +244,22 @@ class AdminObservation22 {
       final limit = amount(raw['limit']);
       return raw['limit'] == null || (limit != null && limit > BigInt.zero);
     }
+    if (backupSlots.contains(slot) && value is Map) {
+      return validBackup22(slot, value as Map, freshnessAt);
+    }
     return value is String && (value as String).trim().isNotEmpty &&
         (value as String).length <= 320;
   }
 
   bool fresh(String slot, DateTime now) {
     final window = slot == 'costs' ? const Duration(hours: 24) : const Duration(hours: 1);
-    return !observedAt.isAfter(now) && now.difference(observedAt) < window;
+    return !freshnessAt.isAfter(now) && now.difference(freshnessAt) < window;
   }
 
   String? resourceColor(String slot) {
     final raw = value;
-    if (!quotaSlots.contains(slot) || state != 'verified' || raw is! Map) return null;
+    if (!quotaSlots.contains(slot) ||
+        (state != 'verified' && state != 'problem') || raw is! Map) { return null; }
     final used = amount(raw['used']), limit = amount(raw['limit']);
     if (used == null || limit == null || limit <= BigInt.zero) return 'unknown';
     if (used * BigInt.from(100) >= limit * BigInt.from(95)) return 'problem';
@@ -257,8 +273,8 @@ class AdminObservation22 {
       const {'warning', 'problem'}.contains(resourceColor(slot));
 
   bool complete(String slot, DateTime now) =>
-      state == 'verified' && value != null && fresh(slot, now) &&
-      (!quotaSlots.contains(slot) || resourceColor(slot) != 'unknown');
+      state == 'verified' && value != null && !partial && fresh(slot, now) &&
+      (!quotaSlots.contains(slot) || resourceColor(slot) != 'unknown' && reason != 'DRIVE_QUOTA_UNAVAILABLE');
 
   String display(String slot, DateTime now, {bool uncertain = false}) {
     final raw = value;
@@ -268,40 +284,89 @@ class AdminObservation22 {
       label = limit == null || limit <= BigInt.zero
           ? '$used ${unit ?? ''} · лимит неизвестен'
           : '${used! * BigInt.from(100) ~/ limit}% · $used / $limit ${unit ?? ''}';
+    } else if (raw is Map && backupSlots.contains(slot)) {
+      String shownDate(int time) => DateTime.fromMillisecondsSinceEpoch(time, isUtc: true).toLocal().toString();
+      final status = switch (raw['status']) {
+        'VERIFIED_COPY' => 'Подтверждена',
+        'PASS' => 'Подтверждено',
+        'FAIL' => 'Ошибка',
+        'RUNNING' => 'Проверяется',
+        'NOT_PERFORMED' => 'Не выполнялось',
+        _ => 'Нет подтверждения',
+      };
+      final previous = raw['lastPass'];
+      label = [status, if (raw['at'] case final int time) shownDate(time),
+        if (previous is Map && raw['status'] != 'PASS')
+          'Последний PASS ${shownDate(previous['at'] as int)}',
+        if (raw['unseen'] == true) 'Есть непросмотренное событие',
+      ].join(' · ');
     } else {
       label = raw?.toString() ?? 'Нет данных';
     }
-    final prefix = uncertain || !fresh(slot, now) ? 'Устарело · ' :
+    final prefix = uncertain || !fresh(slot, now) || reason == 'DRIVE_QUOTA_UNAVAILABLE' && raw != null ? 'Устарело · ' :
         state == 'estimated' ? 'Оценка · ' :
         state == 'unknown' && raw != null ? 'Не подтверждено · ' : '';
-    return '$prefix$label';
+    return '$prefix$label${partial ? ' · неполный охват' : ''}';
   }
 
   String provenance() => [
-    source, scope, ?period,
-    observedAt.toLocal().toString(), ?reason,
+    source, scope, ?coverage, ?quality, ?period,
+    observedAt.toLocal().toString(),
+    if (sampledAt case final sample?) 'Сверено ${sample.toLocal()}',
+    ?reason,
   ].join(' · ');
 
   Map<String, dynamic> toCache() => {
     'state': state, 'value': value, 'source': source, 'scope': scope,
     'observedAt': observedAt.toUtc().toIso8601String(),
     'period': period, 'unit': unit, 'reason': reason,
+    'coverage': coverage, 'quality': quality, 'sampledAt': sampledAt?.toUtc().toIso8601String(),
+    'resolvedWithinCoverage': resolvedWithinCoverage,
   };
 
   static AdminObservation22? fromCache(Object? raw, String section, String slot, DateTime now) {
     if (raw is! Map || raw['state'] is! String || raw['source'] is! String ||
         raw['scope'] is! String || raw['observedAt'] is! String ||
-        ['period', 'unit', 'reason'].any((k) => raw[k] != null && raw[k] is! String)) {
+        ['period', 'unit', 'reason', 'coverage', 'quality', 'sampledAt']
+            .any((k) => raw[k] != null && raw[k] is! String) ||
+        (raw['resolvedWithinCoverage'] != null && raw['resolvedWithinCoverage'] is! bool)) {
       return null;
     }
     final at = DateTime.tryParse(raw['observedAt'] as String);
     if (at == null) return null;
+    final sample = raw['sampledAt'] as String?;
+    final sampledAt = sample == null ? null : DateTime.tryParse(sample);
+    if (sample != null && sampledAt == null) return null;
     final result = AdminObservation22(state: raw['state'] as String,
       value: raw['value'], source: raw['source'] as String, scope: raw['scope'] as String,
       observedAt: at, period: raw['period'] as String?, unit: raw['unit'] as String?,
-      reason: raw['reason'] as String?);
+      reason: raw['reason'] as String?, coverage: raw['coverage'] as String?,
+      quality: raw['quality'] as String?, sampledAt: sampledAt,
+      resolvedWithinCoverage: raw['resolvedWithinCoverage'] == true);
     return result.validFor(section, slot, now) ? result : null;
   }
+}
+
+bool validBackup22(String slot, Map raw, DateTime sampledAt) {
+  final id = RegExp(r'^backup-[a-f0-9]{64}$');
+  bool time(Object? at) => at is int && at > 0 &&
+      at <= sampledAt.add(const Duration(minutes: 1)).millisecondsSinceEpoch;
+  bool identified(Map value) => value['backupId'] is String &&
+      id.hasMatch(value['backupId'] as String) && time(value['at']);
+  final status = raw['status'];
+  if (slot == 'lastBackup') {
+    return raw.length == 3 && status == 'VERIFIED_COPY' && identified(raw);
+  }
+  if (slot == 'lastRealRecovery') {
+    return raw['unseen'] is bool && (status == 'NOT_PERFORMED'
+        ? raw.length == 3 && raw['unseen'] == false && raw.containsKey('at') && raw['at'] == null
+        : raw.length == 4 && const {'PASS', 'FAIL', 'UNKNOWN'}.contains(status) && identified(raw));
+  }
+  final previous = raw['lastPass'];
+  return raw.keys.every(const {'backupId', 'status', 'at', 'lastPass'}.contains) &&
+      const {'PASS', 'FAIL', 'RUNNING'}.contains(status) && identified(raw) &&
+      (previous == null || previous is Map && previous.length == 2 && identified(previous) &&
+          (previous['at'] as int) <= (raw['at'] as int));
 }
 
 typedef AdminObservationMap22 = Map<String, Map<String, AdminObservation22>>;

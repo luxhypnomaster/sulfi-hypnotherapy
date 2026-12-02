@@ -19,12 +19,14 @@ class Project22Runtime extends ChangeNotifier {
     required this.owner,
     required this.epoch,
     required this.scope,
+    this.readAdminOverview,
   });
   final Database db;
   final MetadataRpc rpc;
   final String? Function() owner;
   final int Function() epoch;
   final String scope;
+  final bool Function()? readAdminOverview;
   Map<String, dynamic>? capability, _overview, _ratings;
   Map<String, dynamic>? get overview =>
       _binding == owner() && _epoch == epoch() && !accessDenied
@@ -158,7 +160,7 @@ class Project22Runtime extends ChangeNotifier {
       _epoch = e;
     }
     if (a == null) return;
-    for (final name in ['overview', 'ratings']) {
+    for (final name in [if (readAdminOverview?.call() != false) 'overview', 'ratings']) {
       final rows = await db.query(
         'app_settings',
         where: 'name=?',
@@ -252,7 +254,8 @@ class Project22Runtime extends ChangeNotifier {
         throw _probeFailure ??
             AlchemistFailure.server(422, 'PROJECT22_UNAVAILABLE');
       }
-      final nextOverview = admin ? await call('project.overview', {}) : null;
+      final nextOverview = admin && readAdminOverview?.call() != false
+          ? await call('project.overview', {}) : null;
       checkCurrent();
       if (nextOverview != null &&
           (nextOverview['schemaVersion'] != 22 ||

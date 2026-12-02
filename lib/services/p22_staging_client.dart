@@ -3,11 +3,14 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/content_revision.dart';
+import '../models/admin22_presentation.dart';
 import '../models/session_plan.dart' show newId;
 import 'alchemist_errors.dart';
 import 'alchemist_http.dart';
 import 'catalog_snapshot_sync.dart';
 import 'p22_backup_commands.dart';
+import 'p22_admin_overview.dart';
+import 'p22_admin_commands.dart';
 import 'p22_catalog_metadata.dart';
 import 'p22_metadata_journal.dart';
 import 'diary_api.dart';
@@ -50,7 +53,17 @@ typedef P22BackupOverview = ({
   Map<String, int>? policy,
 });
 
-typedef P22BackupCompletion = ({P22BackupReceipt receipt, P22BackupOverview overview, bool matchesReadback});
+typedef P22BackupReadback = ({P22BackupOverview overview, AdminObservationMap22? observations});
+typedef P22BackupCompletion = ({P22BackupReceipt receipt, P22BackupOverview overview,
+  AdminObservationMap22? observations, bool matchesReadback});
+
+enum P22AdminDetail {
+  catalog('catalog-detail'), statistics('statistics'), diagnostics('diagnostics'),
+  iam('iam-detail'), lookup('iam-lookup'), contact('contact-list'), ratings('ratings-detail');
+
+  const P22AdminDetail(this.path);
+  final String path;
+}
 
 enum P22TransferAction {
   admit('admit'),
@@ -94,6 +107,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
   static const filesV2Enabled = bool.fromEnvironment('SULFI_P22_FILES_V2');
   static const enabled = bool.fromEnvironment('SULFI_P22_CATALOG_READ');
   static const adminEnabled = bool.fromEnvironment('SULFI_P22_ADMIN_READ');
+  static const adminV1Enabled = bool.fromEnvironment('SULFI_P22_ADMIN_V1');
   static const transferEnabled = bool.fromEnvironment(
     'SULFI_P22_PACKAGE_MEDIA',
   );
@@ -429,7 +443,82 @@ class P22StagingClient implements CatalogSnapshotTransport {
     );
   }
 
-  Future<P22BackupOverview> backupOverview() async {
+  Future<P22ApprovedOverview22> adminOverviewV1() async =>
+      decodeP22AdminOverview(await _authorized('admin/overview-v1', {}), _clock());
+
+  Future<Map<String, dynamic>> adminDetail(P22AdminDetail detail, Map<String, dynamic> body) async {
+    final result = await _authorized('admin/${detail.path}', body);
+    if (result['source'] != 'authoritative-sql') {
+      throw const FormatException('P22_ADMIN_V1_DETAIL');
+    }
+    return result;
+  }
+
+  Future<({bool refreshed, AdminObservation22 observation})> refreshAdminDrive() async {
+    final result = await _authorized('admin/resources-refresh', {});
+    if (result['source'] != 'authoritative-sql' ||
+        !const {'OBSERVED', 'UNAVAILABLE'}.contains(result['refresh'])) {
+      throw const FormatException('P22_ADMIN_V1_RESOURCE');
+    }
+    final now = _clock();
+    return (refreshed: result['refresh'] == 'OBSERVED', observation:
+      decodeP22AdminMetric('server', 'drive', result['drive'], now, sampledAt: now));
+  }
+
+  bool _adminCommandBusy = false;
+  String _adminPendingKey((String, int) binding) =>
+      'p22-admin-v1-command:${contentDigest([host, binding.$1])}';
+
+  Future<P22AdminIntent?> pendingAdminCommand() async {
+    final binding = _backupBinding();
+    final rows = await db.query('app_settings', where: 'name=?',
+        whereArgs: [_adminPendingKey(binding)]);
+    _check(binding);
+    return rows.isEmpty ? null : P22AdminIntent.decode(rows.single['value'] as String);
+  }
+
+  Future<Map<String, dynamic>> runAdminCommand(P22AdminIntent intent) async {
+    if (_adminCommandBusy) throw const FormatException('P22_ADMIN_BUSY');
+    final binding = _backupBinding(), encoded = intent.encode();
+    final key = _adminPendingKey(binding);
+    Future<void> clear() => db.transaction((tx) async {
+      _check(binding);
+      await tx.delete('app_settings', where: 'name=? AND value=?', whereArgs: [key, encoded]);
+      _check(binding);
+    });
+    _adminCommandBusy = true;
+    try {
+      await db.transaction((tx) async {
+        _check(binding);
+        final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [key]);
+        if (rows.isEmpty) {
+          await tx.insert('app_settings', {'name':key, 'value':encoded});
+        } else if (rows.single['value'] != encoded) {
+          throw const FormatException('P22_ADMIN_PENDING');
+        }
+        _check(binding);
+      });
+      _check(binding);
+      final Map<String, dynamic> receipt;
+      try {
+        receipt = await _authorized('admin/${intent.command.path}', intent.body);
+      } on AlchemistFailure catch (failure) {
+        if (intent.provenNoncommit(failure.status, failure.code)) await clear();
+        rethrow;
+      }
+      _check(binding);
+      intent.verifyReceipt(receipt, _clock());
+      await clear();
+      _check(binding);
+      return receipt;
+    } finally {
+      _adminCommandBusy = false;
+    }
+  }
+
+  Future<P22BackupOverview> backupOverview() async => (await backupReadback()).overview;
+
+  Future<P22BackupReadback> backupReadback() async {
     final result = await _authorized('admin/backup/list', {});
     final items = result['items'];
     final recoveryAlert = result['recoveryAlert'];
@@ -465,13 +554,22 @@ class P22StagingClient implements CatalogSnapshotTransport {
     if (records.map((r) => r.backupId).toSet().length != records.length) {
       throw const FormatException('P22_BACKUP_RECORD');
     }
-    return (
+    final overview = (
       items: records,
       recoveryAlert: recoveryAlert,
       lastRecovery: lastRecovery,
       unacknowledged: events.reversed.toList(),
       policy: result.containsKey('policy') ? parseP22BackupPolicy(result['policy']) : null,
     );
+    final observations = result.containsKey('adminObservations')
+        ? decodeP22BackupObservations(result['adminObservations'], _clock()) : null;
+    final ledger = observations?['backups']?['lastRealRecovery']?.value;
+    if (observations != null && ((ledger is Map &&
+          (ledger['unseen'] != recoveryAlert || ledger['status'] != lastRecovery)) ||
+        ledger == null && (recoveryAlert || lastRecovery != 'UNKNOWN'))) {
+      throw const FormatException('P22_BACKUP_HISTORY');
+    }
+    return (overview: overview, observations: observations);
   }
 
   bool _backupCommandBusy = false;
@@ -518,7 +616,8 @@ class P22StagingClient implements CatalogSnapshotTransport {
       final raw = await _authorized('admin/backup/${intent.action.path}', intent.body);
       _check(binding);
       final receipt = parseP22BackupReceipt(intent, raw);
-      final overview = await backupOverview();
+      final readback = await backupReadback();
+      final overview = readback.overview;
       _check(binding);
       final matches = _backupReadbackMatches(intent, receipt, overview);
       // A valid receipt plus an authoritative readback resolves the exact
@@ -531,7 +630,8 @@ class P22StagingClient implements CatalogSnapshotTransport {
         _check(binding);
       });
       _check(binding);
-      return (receipt: receipt, overview: overview, matchesReadback: matches);
+      return (receipt: receipt, overview: overview,
+        observations: readback.observations, matchesReadback: matches);
     } finally {
       _backupCommandBusy = false;
     }

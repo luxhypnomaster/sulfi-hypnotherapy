@@ -28,7 +28,10 @@ const metric=(value,observedAt,{source=origin,coverage='p22',period=nowPeriod,re
  ...(reasonCode?{reasonCode}:{}),
 });
 const unavailable=(at,code)=>metric(null,at,{reasonCode:code});
-const partialIncident=(n,at,coverage)=>n?metric(n,at,{coverage,problem:true}):unavailable(at,'INCIDENT_COVERAGE_PARTIAL');
+const partialIncident=(n,at,coverage)=>n?metric(n,at,{coverage,problem:true}):{
+ ...metric(null,at,{coverage,reasonCode:'INCIDENT_COVERAGE_PARTIAL'}),
+ ...(n===0?{resolvedWithinCoverage:true}:{}),
+};
 const empty=q=>{if(!fields(q)) fail('ADMIN_REQUEST_INVALID',422);};
 const integrityFailure=new Set(['HEAD_INTEGRITY_FAILURE','SNAPSHOT_INTEGRITY_FAILURE','CATALOG_V2_REGISTRY_INVALID',
  'CATALOG_MEDIA_REGISTRY_INVALID','DEPENDENCY_CYCLE','MISSING_EXACT_DEPENDENCY','INVALID_ITEM','UNSUPPORTED_SNAPSHOT']);
@@ -177,13 +180,14 @@ export class AdminV1 {
   ];
   const pending=await first(db,"SELECT count(*)::int AS n FROM p22_stage26.outbox WHERE key=$1 AND state='PENDING'",['head:'+packageScope]);
   const provider=await this.#driveObservation(db,at);
+  const programs=await this.#programObservation(db,head,at);
   const old=code=>unavailable(at,code),known=(value,options)=>metric(value,at,options);
   const diary=old('DIARY_AUTHORITY_UNAVAILABLE');
   return {schemaVersion:1,source:origin,scope:packageScope,observedAt:at,updatedAt:at,coverageSince:iso(coverage),
    catalogRevision:head?Number(head.version):null,pendingCatalogProjectionEvents:pending.n,
    sections:[
     section('publications',{activePublications:diary,scheduledPublications:diary,drafts:diary,publicationErrors:diary,showcaseErrors:diary}),
-    section('catalog',{drafts:old('LOCAL_DRAFTS_OUTSIDE_SCOPE'),catalogErrors:partialIncident(inc.catalog,at,'sql-catalog-integrity'),
+    section('catalog',{programs,drafts:old('LOCAL_DRAFTS_OUTSIDE_SCOPE'),catalogErrors:partialIncident(inc.catalog,at,'sql-catalog-integrity'),
      lastIntegrityCheck:integrity?known(integrity,{coverage:'sql-snapshot-and-registry'}):old('INTEGRITY_NOT_VERIFIED')}),
     section('statistics',{confirmedProgramInstalls:known(stats.confirmedProgramInstalls,{period:since,coverage:'v2-program-and-v1-course-exact-receipts'}),
      receivedRatings:this.eventsEnabled?known(stats.receivedRatings,{period:since}):old('EVENT_INGEST_DISABLED'),
@@ -191,7 +195,8 @@ export class AdminV1 {
       known(stats.unseenContactTransitions,{coverage:'per-admin-acknowledgment',problem:stats.unseenContactTransitions>0}):old('EVENT_INGEST_DISABLED')}),
     section('operations',{queued:jobs?known(jobs.queued,{coverage:'capsule-proof-jobs'}):old('SERVER_QUEUE_UNAVAILABLE'),
      running:jobs?known(jobs.running,{coverage:'capsule-proof-jobs'}):old('SERVER_QUEUE_UNAVAILABLE'),
-     activeIncidents:partialIncident(inc.total+(iam.unauthorizedOwnerRows??0),at,'catalog-integrity-and-owner-composition')}),
+     activeIncidents:partialIncident(inc.total+(iam.unauthorizedOwnerRows??0),at,
+      iam.unauthorizedOwnerRows===null?'catalog-and-transfer-incidents':'catalog-transfer-and-owner-composition')}),
     section('server',{apiAvailability:known('AVAILABLE'),databaseAvailability:known('AVAILABLE'),
      storageAvailability:old('STORAGE_OBSERVATION_UNAVAILABLE'),costs:old('PROVIDER_BILLING_UNAVAILABLE'),
      kv:old('NATIVE_KV_OBSERVATION_UNAVAILABLE'),drive:provider,
@@ -203,6 +208,22 @@ export class AdminV1 {
      iamErrors:partialIncident(iam.unauthorizedOwnerRows,at,'configured-owner-composition')}),
     this.#backup(null,at),
    ]};
+ }
+
+ async #programObservation(db,head,at) {
+  if(!head) return unavailable(at,'CATALOG_HEAD_UNAVAILABLE');
+  const value=head.payload;
+  if(value?.scope!==packageScope||Number(head.version)!==value.catalogRevision||
+   value.snapshotId!=='sha256-'+value.snapshotHash) return unavailable(at,'HEAD_INTEGRITY_FAILURE');
+  try {
+   const snapshot=await this.repository.catalogSnapshot(db,value);
+   if(snapshot.items.length>256) return unavailable(at,'CATALOG_OVERVIEW_LIMIT');
+   const {programs,unclassified}=counts(validateSnapshot(snapshot));
+   return metric(programs,at,{coverage:'classified-current-head',
+    ...(unclassified?{reasonCode:'CATALOG_PROGRAMS_PARTIAL'}:{})});
+  } catch {
+   return unavailable(at,'CATALOG_HEAD_UNVERIFIED');
+  }
  }
 
  async #driveObservation(db,at) {
@@ -264,7 +285,9 @@ export class AdminV1 {
  async #catalog(db,now) {
   const row=await this.#head(db);
   const snapshot=row?await this.repository.catalogSnapshot(db,row.payload):null;
-  return {source:origin,scope:packageScope,observedAt:iso(now),head:row?.payload??null,
+  const at=iso(now), incidents=await this.#incidentCounts(db);
+  return {source:origin,scope:packageScope,observedAt:at,head:row?.payload??null,
+   catalogErrors:partialIncident(incidents.catalog,at,'sql-catalog-integrity'),
    published:snapshot?counts(snapshot):null,drafts:null,withdrawn:null,lastIntegrityCheck:await this.#integrityAt(db),
    coverage:'current-exact-catalog-head'};
  }
@@ -331,7 +354,7 @@ export class AdminV1 {
    const incidentId=existing?.incident_id??randomUUID();
    if(existing) await db.query('UPDATE p22_stage26.admin_incidents SET attempts=attempts+1,observed_ms=$2 WHERE incident_id=$1',[incidentId,now]);
    else await db.query(`INSERT INTO p22_stage26.admin_incidents VALUES($1,'CATALOG_INTEGRITY',$2,$3,$3,NULL,1)`,[incidentId,code,now]);
-   return saveReceipt(db,key,q,{requestId:q.requestId,checkedAt:iso(now),status:'FAIL',code,incidentId});
+   return saveReceipt(db,key,q,{requestId:q.requestId,checkedAt:iso(now),snapshotId:q.expectedSnapshotId,status:'FAIL',code,incidentId});
   }
   const complete=result.unverifiedItems===0,queued=action==='rebuild'&&complete;
   if(complete) await db.query(`UPDATE p22_stage26.admin_incidents SET resolved_ms=$1

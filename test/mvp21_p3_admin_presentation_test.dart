@@ -34,9 +34,7 @@ class ApprovedFixture {
     started?.complete();
     await hold?.future;
     if (error != null) throw error;
-    return (overview: (observedAt: at, accounts: 99, blockedInstallations: 4,
-      pendingProjectionEvents: 8, catalogRevision: 12, driveQuota: null),
-      observations: captured);
+    return (observedAt: at, observations: captured);
   }
 
   P22AdminSignals signals() => P22AdminSignals(legacy.client(),

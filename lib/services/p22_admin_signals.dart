@@ -7,11 +7,11 @@ import 'package:sqflite/sqflite.dart';
 import '../models/content_revision.dart';
 import '../models/admin22_presentation.dart';
 import 'alchemist_errors.dart';
+import 'p22_admin_overview.dart';
 import 'p22_staging_client.dart';
 
-/// C7/K6 may inject a single authorized reader. This is a local typed adapter,
-/// not a new wire contract. Never fetch the legacy overview a second time.
-typedef P22ApprovedOverview22 = ({P22AdminOverview overview, AdminObservationMap22 observations});
+export 'p22_admin_overview.dart' show P22ApprovedOverview22;
+
 typedef P22ApprovedReader22 = Future<P22ApprovedOverview22> Function();
 
 /// Local presentation cache of the existing P22 read APIs. No new RPC,
@@ -33,6 +33,8 @@ class P22AdminSignals extends ChangeNotifier {
   Future<void>? _pending;
   Future<P22BackupOverview>? _backupPending;
   int _authorityFence = 0, _backupFence = 0;
+  int _observationsVersion = 0;
+  final _detailVersions = <String,int>{};
   bool _authorityDenied = false;
   P22AdminOverview? _overview;
   P22BackupOverview? _backups;
@@ -75,6 +77,7 @@ class P22AdminSignals extends ChangeNotifier {
     _backups = null;
     _overviewAt = null;
     _backupsAt = null;
+    _detailVersions.clear();
     _changed();
     return true;
   }
@@ -82,7 +85,7 @@ class P22AdminSignals extends ChangeNotifier {
   bool get driveProblem => available && _binding == _current && !_authorityDenied &&
       (_values['driveProblem'] == true || observation('server', 'drive')?.problem('drive') == true);
   bool get backupProblem => available && _binding == _current && !_authorityDenied &&
-      (_values['recoveryAlert'] == true || _values['backupFailure'] == true);
+      (_values['recoveryAlert'] == true || _values['backupFailure'] == true || _approvedProblem('backups'));
   bool get hasProblem => available && _binding == _current &&
       (driveProblem || backupProblem || admin22Sections.any((v) => _approvedProblem(v.$1)));
 
@@ -92,6 +95,10 @@ class P22AdminSignals extends ChangeNotifier {
       ? _date(_values['overviewAttemptAt']) : null;
   bool get overviewFresh => _fresh(lastSuccessfulOverviewAt);
   bool get overviewLoading => available && _pending != null;
+  bool get v1DetailsAvailable => available && !_authorityDenied && _binding == _current &&
+      readApprovedOverview != null && _values['overviewMode'] == 'v1';
+  bool get legacyDetailsAvailable => readApprovedOverview == null || _values['overviewMode'] == 'legacy';
+  bool get accessDenied => available && _binding == _current && _authorityDenied;
   String get overviewLabel {
     if (!available || _authorityDenied) return 'Нет подтверждённого доступа к сводке';
     final success = lastSuccessfulOverviewAt, attempt = lastAttemptAt;
@@ -112,7 +119,7 @@ class P22AdminSignals extends ChangeNotifier {
       for (final section in admin22Sections)
         for (final slot in adminSlots22[section.$1]!)
           if (observation(section.$1, slot.id) case final value?)
-            value.observedAt.add(slot.id == 'costs' ? const Duration(hours: 24) : const Duration(hours: 1)),
+            value.freshnessAt.add(slot.id == 'costs' ? const Duration(hours: 24) : const Duration(hours: 1)),
       if (_date(_values['backupAt']) case final at?) at.add(const Duration(hours: 1)),
       if (_values['drive'] case final Map quota)
         if (_date(quota['at']) case final at?) at.add(const Duration(hours: 1)),
@@ -130,30 +137,45 @@ class P22AdminSignals extends ChangeNotifier {
     final sections = _values['approved'];
     final group = sections is Map ? sections[section] : null;
     final raw = group is Map ? group[slot] : null;
-    return AdminObservation22.fromCache(raw, section, slot, clock());
+    final value = AdminObservation22.fromCache(raw, section, slot, clock());
+    if (_values['overviewMode'] == 'legacy' && section != 'backups' &&
+        value?.problem(slot) != true) {
+      return null;
+    }
+    return value;
   }
   bool _uncertain(String section, String slot) {
     final sections = _values['approved'];
     final group = sections is Map ? sections[section] : null;
     final raw = group is Map ? group[slot] : null;
-    return raw is Map && raw['uncertain'] == true;
+    return raw is Map && (raw['uncertain'] == true ||
+        _values['overviewMode'] == 'legacy' && section != 'backups');
   }
   bool _approvedProblem(String section) => (adminSlots22[section] ?? const <AdminSlot22>[])
       .any((v) => observation(section, v.id)?.problem(v.id) == true);
 
-  void _mergeApproved(AdminObservationMap22 incoming) {
-    final next = <String, Map<String, dynamic>>{};
+  void _mergeApproved(AdminObservationMap22 incoming, {bool details = false, Set<String> skip = const {}}) {
+    final oldGroups = _values['approved'];
+    final next = oldGroups is Map ? Map<String,dynamic>.from(oldGroups) : <String,dynamic>{};
     for (final section in admin22Sections) {
       final id = section.$1;
-      final group = <String, dynamic>{};
+      if (skip.contains(id) || details && !incoming.containsKey(id)) continue;
+      final previous = next[id];
+      final group = details && previous is Map ? Map<String,dynamic>.from(previous) : <String,dynamic>{};
       for (final slot in adminSlots22[id]!) {
+        if (details && !(incoming[id]?.containsKey(slot.id) ?? false)) continue;
         final old = observation(id, slot.id), value = incoming[id]?[slot.id];
         final accepted = value != null && value.validFor(id, slot.id, clock()) &&
-            (old == null || !value.observedAt.isBefore(old.observedAt));
+            (old == null || !value.freshnessAt.isBefore(old.freshnessAt));
+        final scopedClear = accepted && old != null && value.resolvedWithinCoverage &&
+            value.scope == old.scope && value.coverage == old.coverage;
         final decisive = accepted && (value.state == 'verified' || value.state == 'problem') &&
+            (!AdminObservation22.alertSlots.contains(slot.id) || old?.coverage == null ||
+              value.coverage == old?.coverage || value.problem(slot.id)) &&
             (!AdminObservation22.quotaSlots.contains(slot.id) ||
-              value.problem(slot.id) || value.resourceColor(slot.id) == 'healthy');
-        if (accepted && (old == null || decisive || !old.problem(slot.id))) {
+              value.problem(slot.id) || value.resourceColor(slot.id) == 'healthy' &&
+                value.reason != 'DRIVE_QUOTA_UNAVAILABLE');
+        if (accepted && (old == null || decisive || scopedClear || !old.problem(slot.id))) {
           group[slot.id] = value.toCache();
         } else if (old != null) {
           group[slot.id] = {...old.toCache(), 'uncertain': true};
@@ -162,6 +184,34 @@ class P22AdminSignals extends ChangeNotifier {
       next[id] = group;
     }
     _values['approved'] = next;
+  }
+
+  Future<T> withV1Details<T>(Future<T> Function() read) async {
+    final identity = _current;
+    await restoreCached();
+    final fence = _authorityFence;
+    if (!_active(identity)) throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+    if (!v1DetailsAvailable) throw AlchemistFailure.server(403, 'ADMIN_SCOPE_DENIED');
+    try {
+      final result = await read();
+      if (!_active(identity) || fence != _authorityFence || !v1DetailsAvailable) {
+        throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+      }
+      return result;
+    } catch (error) {
+      if (fence == _authorityFence) await _denied(identity, error);
+      rethrow;
+    }
+  }
+
+  Future<void> observeV1Details(AdminObservationMap22 values) async {
+    final identity = _current;
+    if (!v1DetailsAvailable) return;
+    for (final id in values.keys) { _detailVersions[id] = ++_observationsVersion; }
+    _mergeApproved(values, details: true);
+    _scheduleExpiry();
+    _changed();
+    await _save(identity);
   }
 
   String? metricProvenance(String section, String slot) {
@@ -216,7 +266,10 @@ class P22AdminSignals extends ChangeNotifier {
   String? metric(String section, String slot) {
     if (!available || _binding != _current || _authorityDenied) return null;
     final approved = observation(section, slot);
-    if (approved != null) return approved.display(slot, clock(), uncertain: _uncertain(section, slot));
+    if (approved != null) {
+      if ((slot == 'vip' || slot == 'vipNew') && approved.value == null) return 'Не подключено';
+      return approved.display(slot, clock(), uncertain: _uncertain(section, slot));
+    }
     if (section == 'server' && slot == 'drive') {
       final quota = _values['drive'];
       if (quota is! Map) return null;
@@ -277,7 +330,14 @@ class P22AdminSignals extends ChangeNotifier {
         if (raw is Map<String, dynamic>) {
           _values = raw;
           _authorityDenied = raw['authorityDenied'] == true;
-          if (_authorityDenied) _values = {'authorityDenied': true};
+          if (_authorityDenied) {
+            _values = {'authorityDenied': true};
+          } else if (readApprovedOverview == null && raw['overviewMode'] == 'v1') {
+            _values = {
+              'overviewMode': 'legacy',
+              if (raw.containsKey('approved')) 'approved': raw['approved'],
+            };
+          }
         }
       } catch (_) {
         // Corrupt local observations never become verified metrics.
@@ -317,21 +377,26 @@ class P22AdminSignals extends ChangeNotifier {
     return true;
   }
 
-  Future<void> _observeOverview(P22AdminOverview value, (String?, int) identity,
-      {AdminObservationMap22? approved}) async {
+  Future<void> _observeOverview(P22AdminOverview? value, P22ApprovedOverview22? approved,
+      (String?, int) identity, int version, int backupFence) async {
     if (!_active(identity)) return;
     _overview = value;
     _overviewAt = clock();
     _values['overviewSuccessAt'] = clock().toIso8601String();
+    _values['overviewMode'] = approved == null ? 'legacy' : 'v1';
     _values.remove('overviewFailed');
     _values.remove('authorityDenied');
-    if (approved != null) _mergeApproved(approved);
-    final quota = value.driveQuota;
-    final approvedDrive = observation('server', 'drive');
-    if (approved != null && approvedDrive != null && approvedDrive.state == 'verified' &&
-        approvedDrive.resourceColor('drive') != 'unknown' && !_uncertain('server', 'drive')) {
-      _values['driveProblem'] = approvedDrive.problem('drive');
+    if (approved != null) {
+      _mergeApproved(approved.observations, skip: {
+        for (final entry in _detailVersions.entries) if (entry.value > version) entry.key,
+        if (backupFence != _backupFence) 'backups',
+      });
+      _values.remove('driveProblem');
+      _values.remove('drive');
+      _values.remove('recoveryAlert');
+      _values.remove('backupFailure');
     }
+    final quota = value?.driveQuota;
     if (quota != null) {
       final limit = quota.limitBytes;
       _values['drive'] = {'used': quota.usedBytes.toString(),
@@ -350,20 +415,30 @@ class P22AdminSignals extends ChangeNotifier {
     await _save(identity);
   }
 
-  Future<void> observeBackup(P22BackupOverview value) async {
+  Future<void> observeBackup(P22BackupOverview value, {AdminObservationMap22? observations}) async {
     updateIdentity();
     final identity = _current;
     if (!_active(identity) || _authorityDenied) return;
     final fence = ++_backupFence, authority = _authorityFence;
     await _restore(identity);
     if (!_active(identity) || fence != _backupFence || authority != _authorityFence) return;
-    await _storeBackup(value, identity);
+    await _storeBackup(value, identity, observations);
   }
 
-  Future<void> _storeBackup(P22BackupOverview value, (String?, int) identity) async {
+  Future<void> _storeBackup(P22BackupOverview value, (String?, int) identity,
+      AdminObservationMap22? observations) async {
     if (!_active(identity) || _authorityDenied) return;
     _backups = value;
     _backupsAt = clock();
+    if (observations != null) {
+      _mergeApproved(observations, details: true);
+      _values.remove('recoveryAlert');
+      _values.remove('backupFailure');
+      _scheduleExpiry();
+      _changed();
+      await _save(identity);
+      return;
+    }
     _values['backupAt'] = clock().toIso8601String();
     _values['recoveryAlert'] = value.recoveryAlert;
     _values['lastRecovery'] = switch (value.lastRecovery) {
@@ -393,16 +468,6 @@ class P22AdminSignals extends ChangeNotifier {
       // This is explicitly the most recent *unseen* event, not an assertion
       // that the list is the complete recovery history.
       _values['lastRecovery'] = '${_values['lastRecovery'] ?? 'Неизвестно'} · непросмотренное: ${unseen.first.at.toLocal()}';
-    }
-    // A verified, newer backup list/command must reconcile the previous
-    // unified summary. Never clear an unresolved integrity failure on unknown.
-    final sections = _values['approved'];
-    if (sections is Map && sections['backups'] is Map) {
-      final group = sections['backups'] as Map;
-      group.remove('lastBackup');
-      if (latest?.integrity == 'PASS' || latest?.integrity == 'FAIL') group.remove('integrity');
-      if (latest?.restore == 'PASS' || latest?.restore == 'FAIL') group.remove('lastRestoreTest');
-      group.remove('lastRealRecovery'); // exact recoveryAlert is authoritative for unseen
     }
     _scheduleExpiry();
     _changed();
@@ -438,18 +503,28 @@ class P22AdminSignals extends ChangeNotifier {
       return;
     }
     final authority = _authorityFence;
+    final version = _observationsVersion, backupFence = _backupFence;
     _values['overviewAttemptAt'] = clock().toIso8601String();
     _values['overviewFailed'] = true;
     await _save(identity); // durable before dispatch, including restart after failure
     if (!_active(identity) || authority != _authorityFence) return;
     _changed();
+    var legacy = false;
     try {
       final reader = readApprovedOverview;
-      final read = reader == null ? null : await reader();
-      final overview = read?.overview ?? await client.adminOverview();
+      P22ApprovedOverview22? read;
+      if (reader != null) {
+        try { read = await reader(); }
+        on AlchemistFailure catch (failure) {
+          if (failure.status != 404 || failure.code != 'NOT_FOUND') rethrow;
+        }
+      }
+      if (!_active(identity) || authority != _authorityFence) return;
+      legacy = read == null;
+      final overview = legacy ? await client.adminOverview() : null;
       if (!_active(identity) || authority != _authorityFence) return;
       _authorityDenied = false;
-      await _observeOverview(overview, identity, approved: read?.observations);
+      await _observeOverview(overview, read, identity, version, backupFence);
     } catch (error) {
       if (await _denied(identity, error)) return;
       return; // failure is not a reason to wake a second protected endpoint
@@ -457,7 +532,7 @@ class P22AdminSignals extends ChangeNotifier {
     if (!_active(identity) || _authorityDenied) return;
     // The future unified response includes its backup indicators. The present
     // legacy P22 overview needs one separate list call on this logical refresh.
-    if (readApprovedOverview == null && (force || !_fresh(_backupsAt ?? _date(_values['backupAt'])))) {
+    if (legacy && (force || !_fresh(_backupsAt ?? _date(_values['backupAt'])))) {
       try {
         await _readBackups(identity);
       } catch (_) {
@@ -486,11 +561,7 @@ class P22AdminSignals extends ChangeNotifier {
     if (inFlight != null) await inFlight;
     if (!_active(identity)) throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
     if (_authorityDenied) {
-      if (force) await refresh(force: true);
-      if (!_active(identity) || _authorityDenied) {
-        throw AlchemistFailure.server(403, 'ADMIN_SCOPE_DENIED');
-      }
-      if (_backups != null && _fresh(_backupsAt)) return _backups!;
+      throw AlchemistFailure.server(403, 'ADMIN_SCOPE_DENIED');
     }
     if (!force && _backups != null && _fresh(_backupsAt)) return _backups!;
     return _readBackups(identity);
@@ -509,7 +580,8 @@ class P22AdminSignals extends ChangeNotifier {
 
   Future<P22BackupOverview> _fetchBackups((String?, int) identity, int fence, int authority) async {
     try {
-      final latest = await client.backupOverview();
+      final readback = await client.backupReadback();
+      final latest = readback.overview;
       if (!_active(identity) || authority != _authorityFence || _authorityDenied) {
         throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
       }
@@ -518,7 +590,7 @@ class P22AdminSignals extends ChangeNotifier {
         if (current != null) return current;
         throw const FormatException('P22_ADMIN_STALE_READBACK');
       }
-      await _storeBackup(latest, identity);
+      await _storeBackup(latest, identity, readback.observations);
       return latest;
     } catch (error) {
       if (authority == _authorityFence && fence == _backupFence) {

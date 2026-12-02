@@ -135,6 +135,7 @@ class SessionController extends ChangeNotifier {
       owner: () => transferOwner,
       epoch: () => diary?.api?.identityGeneration ?? 0,
       scope: policy.clientEdition ? 'client:public' : 'master:public',
+      readAdminOverview: () => p22Admin == null,
     );
     result.addListener(_notify);
     diary?.addListener(result.identityChanged);
@@ -202,8 +203,9 @@ class SessionController extends ChangeNotifier {
     final client = p22Admin;
     if (client == null) return null;
     if (_p22AdminSignals case final existing?) return existing;
-    final signals = P22AdminSignals(client, allowed: () =>
-        !policy.clientEdition && (policy.isAuthor || project22?.admin == true));
+    final signals = P22AdminSignals(client, clock: p22Clock, allowed: () =>
+        !policy.clientEdition && (policy.isAuthor || project22?.admin == true),
+      readApprovedOverview: P22StagingClient.adminV1Enabled ? client.adminOverviewV1 : null);
     _p22AdminSignals = signals;
     signals.addListener(_notify);
     diary?.addListener(_refreshAdminIdentity);
@@ -217,7 +219,7 @@ class SessionController extends ChangeNotifier {
     if (signals == null) return;
     final changed = signals.updateIdentity();
     if (changed && signals.available) {
-      unawaited(signals.refresh().catchError((Object _) {}));
+      unawaited(signals.restoreCached().catchError((Object _) {}));
     }
   }
 
@@ -1054,7 +1056,7 @@ class SessionController extends ChangeNotifier {
     }
     final signals = p22AdminSignals;
     if (signals != null) {
-      unawaited(signals.refresh().catchError((Object _) {}));
+      await signals.restoreCached().catchError((Object _) {});
     }
     final runtime = metadata;
     if (runtime != null) {

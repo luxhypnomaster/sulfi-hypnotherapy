@@ -82,6 +82,19 @@
     {
       "id": "catalog",
       "metrics": {
+        "programs": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "CATALOG_HEAD_UNAVAILABLE"
+        },
         "drafts": {
           "value": null,
           "source": "unavailable",
@@ -102,11 +115,12 @@
           "period": {
             "kind": "current"
           },
-          "coverage": "p22",
+          "coverage": "sql-catalog-integrity",
           "observedAt": "2026-11-25T09:46:40.000Z",
           "state": "unavailable",
           "quality": "unavailable",
-          "reasonCode": "INCIDENT_COVERAGE_PARTIAL"
+          "reasonCode": "INCIDENT_COVERAGE_PARTIAL",
+          "resolvedWithinCoverage": true
         },
         "lastIntegrityCheck": {
           "value": null,
@@ -203,11 +217,12 @@
           "period": {
             "kind": "current"
           },
-          "coverage": "p22",
+          "coverage": "catalog-transfer-and-owner-composition",
           "observedAt": "2026-11-25T09:46:40.000Z",
           "state": "unavailable",
           "quality": "unavailable",
-          "reasonCode": "INCIDENT_COVERAGE_PARTIAL"
+          "reasonCode": "INCIDENT_COVERAGE_PARTIAL",
+          "resolvedWithinCoverage": true
         }
       },
       "state": "unknown"
@@ -368,11 +383,12 @@
           "period": {
             "kind": "current"
           },
-          "coverage": "p22",
+          "coverage": "configured-owner-composition",
           "observedAt": "2026-11-25T09:46:40.000Z",
           "state": "unavailable",
           "quality": "unavailable",
-          "reasonCode": "INCIDENT_COVERAGE_PARTIAL"
+          "reasonCode": "INCIDENT_COVERAGE_PARTIAL",
+          "resolvedWithinCoverage": true
         }
       },
       "state": "unknown"

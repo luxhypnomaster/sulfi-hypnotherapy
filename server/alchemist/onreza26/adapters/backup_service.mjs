@@ -361,14 +361,11 @@ export class BackupService {
    history:state.events.slice(-100),unseenRecoveryIds:pending.map(event=>event.eventId),recoveryAlert:pending.length>0,
    unacknowledgedRecovery:pending.slice(-100).map(({eventId,at,status})=>({eventId,at,status})),
    lastRecovery:lastRecovery??{status:state.historyKnown?'NOT_PERFORMED':'UNKNOWN'},
-   dirty:state.dirty,policy:state.policy??{...defaults,criticalIntervalMs:this.criticalIntervalMs}};
+   dirty:state.dirty,policy:state.policy??{...defaults,criticalIntervalMs:this.criticalIntervalMs},
+   adminObservations:{observedAt:new Date(this.clock()).toISOString(),metrics:this.#summary(state,actor)}};
  }
 
- async adminSummary(claims) {
-  // Use only the independently protected ledger. Do not query or wake Drive here.
-  await this.#authority(claims);
-  return this.ledger.run(async state=>{
-   const actor=await this.#authority(claims);
+ #summary(state,actor) {
    const records=Object.values(state.records);
    const latest=(field,at)=>records.filter(record=>record[field]).reduce((last,record)=>
     !last||record[field][at]>last[field][at]?record:last,null);
@@ -388,7 +385,12 @@ export class BackupService {
     integrity:check(integrity,'integrity'),lastRestoreTest:check(restore,'restore'),
     lastRealRecovery:recovery?{backupId:recovery.backupId,status:recovery.status,at:recovery.at,unseen}:
      state.historyKnown?{status:'NOT_PERFORMED',at:null,unseen:false}:null};
-  });
+ }
+
+ async adminSummary(claims) {
+  // Use only the independently protected ledger. Do not query or wake Drive here.
+  await this.#authority(claims);
+  return this.ledger.run(async state=>this.#summary(state,await this.#authority(claims)));
  }
 
  async handle(claims,action,body) {
