@@ -218,13 +218,17 @@ class AdminObservation22 {
         !const {'verified', 'unknown', 'estimated', 'problem'}.contains(state) ||
         source.trim().isEmpty || source.length > 120 ||
         scope.trim().isEmpty || scope.length > 160 ||
-        observedAt.isAfter(now.add(const Duration(minutes: 1)))) return false;
+        observedAt.isAfter(now.add(const Duration(minutes: 1)))) {
+      return false;
+    }
     if (value == null) return state != 'verified';
     if (countSlots.contains(slot)) return value is int && (value as int) >= 0;
     if (quotaSlots.contains(slot)) {
       final raw = value;
       if (raw is! Map || amount(raw['used']) == null || unit == null ||
-          unit!.trim().isEmpty || !raw.containsKey('limit')) return false;
+          unit!.trim().isEmpty || !raw.containsKey('limit')) {
+        return false;
+      }
       final limit = amount(raw['limit']);
       return raw['limit'] == null || (limit != null && limit > BigInt.zero);
     }
@@ -274,8 +278,8 @@ class AdminObservation22 {
   }
 
   String provenance() => [
-    source, scope, if (period != null) period!,
-    observedAt.toLocal().toString(), if (reason != null) reason!,
+    source, scope, ?period,
+    observedAt.toLocal().toString(), ?reason,
   ].join(' · ');
 
   Map<String, dynamic> toCache() => {
