@@ -108,6 +108,8 @@ class P22StagingClient implements CatalogSnapshotTransport {
   static const enabled = bool.fromEnvironment('SULFI_P22_CATALOG_READ');
   static const adminEnabled = bool.fromEnvironment('SULFI_P22_ADMIN_READ');
   static const adminV1Enabled = bool.fromEnvironment('SULFI_P22_ADMIN_V1');
+  static const iamWritesEnabled = bool.fromEnvironment('SULFI_P22_ADMIN_IAM_WRITES') &&
+      String.fromEnvironment('SULFI_EDITION') != 'client';
   static const transferEnabled = bool.fromEnvironment(
     'SULFI_P22_PACKAGE_MEDIA',
   );
@@ -121,8 +123,8 @@ class P22StagingClient implements CatalogSnapshotTransport {
   final Future<void> Function()? requireNetworkLease;
   final DateTime Function() _clock;
   (String, int)? _binding;
-  ({String token, int expires})? _session;
-  Future<({String token, int expires})>? _pending;
+  ({String token, int expires, String? uid})? _session;
+  Future<({String token, int expires, String? uid})>? _pending;
 
   void _check((String, int) binding) {
     if ((owner(), epoch()) != binding) {
@@ -175,7 +177,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
     return body;
   }
 
-  Future<({String token, int expires})> _restore((String, int) binding) async {
+  Future<({String token, int expires, String? uid})> _restore((String, int) binding) async {
     final google = await googleCredential();
     _check(binding);
     if (google == null || google.isEmpty) {
@@ -209,7 +211,11 @@ class P22StagingClient implements CatalogSnapshotTransport {
         expires > now + 301000) {
       throw const FormatException('P22_SESSION');
     }
-    return (token: token, expires: expires);
+    final uid = body['uid'];
+    if (uid != null && !p22AdminId(uid)) {
+      throw const FormatException('P22_SESSION');
+    }
+    return (token: token, expires: expires, uid: uid as String?);
   }
 
   Future<Map<String, dynamic>> _authorized(
@@ -465,6 +471,39 @@ class P22StagingClient implements CatalogSnapshotTransport {
       decodeP22AdminMetric('server', 'drive', result['drive'], now, sampledAt: now));
   }
 
+  /// Current self-lookup through the same authenticated SQL path. Do not
+  /// infer lead status from the app edition or a locally selected role.
+  Future<P22IamAccount> iamActor() async {
+    if (!iamWritesEnabled) {
+      throw AlchemistFailure.server(403,'IAM_ROLE_DENIED');
+    }
+    final binding = _backupBinding();
+    // A detail read has already established the session when opening IAM.
+    // After expiry or identity change, establish the same authorized session.
+    if (_binding != binding || _session == null ||
+        _session!.expires <= _clock().millisecondsSinceEpoch + 5000) {
+      await adminDetail(P22AdminDetail.iam, {});
+    }
+    _check(binding);
+    final uid = _session?.uid;
+    if (uid == null) {
+      throw const FormatException('P22_IAM_ACTOR');
+    }
+    final response = await adminDetail(P22AdminDetail.lookup, {
+      'by':'accountId','value':uid,
+    });
+    _check(binding);
+    if (_session?.uid != uid || response['account'] is! Map) {
+      throw const FormatException('P22_IAM_ACTOR');
+    }
+    final account = P22IamAccount(response['account'] as Map);
+    if (account.accountId != uid ||
+        !const ['OWNER','ADMIN'].contains(account.role)) {
+      throw const FormatException('P22_IAM_ACTOR');
+    }
+    return account;
+  }
+
   bool _adminCommandBusy = false;
   String _adminPendingKey((String, int) binding) =>
       'p22-admin-v1-command:${contentDigest([host, binding.$1])}';
@@ -480,6 +519,9 @@ class P22StagingClient implements CatalogSnapshotTransport {
   Future<Map<String, dynamic>> runAdminCommand(P22AdminIntent intent) async {
     if (_adminCommandBusy) throw const FormatException('P22_ADMIN_BUSY');
     final binding = _backupBinding(), encoded = intent.encode();
+    if (intent.command == P22AdminCommand.iamRole && !iamWritesEnabled) {
+      throw AlchemistFailure.server(403,'IAM_ROLE_DENIED');
+    }
     final key = _adminPendingKey(binding);
     Future<void> clear() => db.transaction((tx) async {
       _check(binding);
@@ -507,7 +549,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
         rethrow;
       }
       _check(binding);
-      intent.verifyReceipt(receipt, _clock());
+      intent.verifyReceipt(receipt, _clock(), actorAccountId: _session?.uid);
       await clear();
       _check(binding);
       return receipt;
