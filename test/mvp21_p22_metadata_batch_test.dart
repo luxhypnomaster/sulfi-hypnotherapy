@@ -243,7 +243,9 @@ void main() {
           }
           await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
         }
-        expect(target, findsOneWidget);
+        final status = find.byKey(const ValueKey('p22-batch-status'));
+        final detail = status.evaluate().isEmpty ? 'status unavailable' : t.widget<Text>(status).data;
+        expect(target, findsOneWidget, reason: 'Batch status: $detail; previews=${fixture.previews}; requests=${fixture.requests.length}; commits=${fixture.commits}');
       }
       await t.runAsync(() async {
         await t.pumpWidget(MaterialApp(home: P22CatalogMetadataBatchPanel(
@@ -267,7 +269,10 @@ void main() {
       expect(fixture.previews, 1);
       expect(fixture.commits, 0);
       await tap(find.text('Применить пакет P22'));
-      await waitFor(find.text('Пакет подтверждён квитанцией P22 и текущим снимком.'));
+      final success = find.text('Пакет подтверждён квитанцией P22 и текущим снимком.');
+      await waitFor(success);
+      expect(success.hitTestable(), findsOneWidget);
+      expect(fixture.requests.length, 1);
       expect(fixture.commits, 1);
       expect(fixture.items.every((v) => v['language'] == 'en'), isTrue);
       expect(fixture.items.map((v) => v['authorDisplayName']), ['Автор B','Автор A']);
