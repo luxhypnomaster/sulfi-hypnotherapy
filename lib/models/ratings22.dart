@@ -89,7 +89,9 @@ String publicOverallLabel22(Map? cohort, {bool stale = false}) {
   }
   final n = cohort['n'] as int;
   if (n == 0) return 'Нет оценок';
-  if (n < 3) return 'Недостаточно оценок';
+  if (n < 5) {
+    return 'Недостаточно оценок';
+  }
   final mean = cohort['mean'];
   if (mean is! num || !mean.isFinite || mean < 1 || mean > 5) return 'Нет данных';
   return '${mean.toStringAsFixed(1).replaceAll('.', ',')} · N=$n';
