@@ -175,19 +175,23 @@ class _P22CatalogMetadataBatchPanelState extends State<P22CatalogMetadataBatchPa
       final failure = AlchemistFailure.from(e);
       try {
         final saved = await service.pending();
-        if (active) setState(() {
-          pending = saved;
-          catalog = null;
-          status = saved == null
-            ? '${failure.message} Обновите снимок перед новым предпросмотром.'
-            : '${failure.message} Повторите сохранённый пакет без изменений.';
-        });
+        if (active) {
+          setState(() {
+            pending = saved;
+            catalog = null;
+            status = saved == null
+              ? '${failure.message} Обновите снимок перед новым предпросмотром.'
+              : '${failure.message} Повторите сохранённый пакет без изменений.';
+          });
+        }
       } catch (_) {
-        if (active) setState(() {
-          loaded = false;
-          catalog = null;
-          status = 'Журнал запросов недоступен. Новые правки заблокированы.';
-        });
+        if (active) {
+          setState(() {
+            loaded = false;
+            catalog = null;
+            status = 'Журнал запросов недоступен. Новые правки заблокированы.';
+          });
+        }
       }
     } finally {
       if (mounted) setState(() => busy = false);
