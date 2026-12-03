@@ -63,8 +63,6 @@
     "onreza26/core/security.mjs": "774029d28ddfa48d1de2037e0403d00a3ee83a5a88290e8217ed56f4b2ce7455",
     "onreza26/core/staging_migration.mjs": "3a58269e3562d55d0a2fddc43a2cc0292631c28ebb234cf0f9da3c45bc151dd7",
     "onreza26/core/versioned_publisher.mjs": "02bf1c8c5a731b362b695503570b28d02bd04f5a25745a9fe94f5d37cace0ab7",
-    "onreza26/light.nrz-fn.mjs": "4a2d04a86ba209462328a7efee7bb59fb32f12eccddbea7fea7ea587bcd7537d",
-    "onreza26/native-probe.nrz-fn.mjs": "7b94ff309f607195438340009184d6962d530fe7bb827f60c55cb7fa99905dfa",
     "onreza26/onreza.rules.toml": "65828b8854bfb167603500a47da6f256f261db453b988f3cf1f730a711361ba1",
     "onreza26/package-lock.json": "63c5f538c49f7dc95d85f1c9a16b2a416ef8246e37d59cfeac37825c28a9fff8",
     "onreza26/package.json": "a122c63092c8d42b35b7e4a8b17f384cfef0a39ea5677b4b2d5bccb4f513964d",
