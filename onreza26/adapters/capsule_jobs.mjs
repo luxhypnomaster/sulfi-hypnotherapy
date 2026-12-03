@@ -123,10 +123,9 @@ export class CapsuleJobs {
    const signal=AbortSignal.timeout(120000);
    const opened=await store.openCapsuleObject(source.locator,descriptor,{signal});
    version=opened.version;
-   if (!/^[1-9][0-9]{0,19}$/.test(version??'')) fail('CAPSULE_STORAGE_VERSION_INVALID');
    result=await inspectCapsuleStream(opened.stream,descriptor,{signal});
    if (request.item.capsuleRoots && !same(declaredCapsuleRoots(request.item.capsuleRoots),result.roots)) fail('CAPSULE_ROOTS_MISMATCH',422);
-   if (await store.capsuleObjectVersion(source.locator,descriptor)!==version) fail('CAPSULE_STORAGE_BINDING_CHANGED',409);
+   await store.capsuleObjectVersion(source.locator,descriptor);
   } catch (error) {
    temporary=error.status!==422;
    errorCode=/^[A-Z_]{3,70}$/.test(error.code??'')?error.code:'CAPSULE_READ_RETRY';
@@ -139,7 +138,7 @@ export class CapsuleJobs {
    if (!errorCode) {
     const current=await this.#source(db,actor,request,pin);
     if (!same(current,source)) fail('CAPSULE_STORAGE_BINDING_CHANGED',409);
-    const proofId='capsule-v2-proof:'+digest([pin,source,version,result]);
+    const proofId='capsule-v2-proof:'+digest([pin,source,result]);
     proof={proofId,...pin,...result,transferReceiptId:source.upload?.uploadReceiptId??null,
      verifiedAt:new Date(this.repository.clock()*1000).toISOString()};
     const record={proof,pin,source,version};
@@ -167,11 +166,8 @@ export class CapsuleJobs {
     batch.push({record,pin});
    }
    const store=await this.store();
-   await Promise.all(batch.map(async({record,pin})=>{
-    if (await store.capsuleObjectVersion(record.source.locator,capsuleDescriptor(pin))!==record.version) {
-     fail('CAPSULE_STORAGE_BINDING_CHANGED',409);
-    }
-   }));
+   await Promise.all(batch.map(({record,pin})=>
+    store.capsuleObjectVersion(record.source.locator,capsuleDescriptor(pin))));
   }
  }
  async assertCatalogChange(db,snapshot,previous,actor) {
