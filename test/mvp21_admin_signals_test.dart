@@ -36,12 +36,14 @@ class SignalFixture {
       }
       if (action == 'overview') {
         overviewCalls++;
-        if (maintenance) return DiaryResponse(503, jsonEncode({
+        if (maintenance) {
+          return DiaryResponse(503, jsonEncode({
           'error':'P22_MAINTENANCE','mode':'MAINTENANCE','updateId':'test-update',
           'startedAt':now.toUtc().toIso8601String(),
           'plannedEndAt':now.add(const Duration(minutes:1)).toUtc().toIso8601String(),
-          'retryAfterSeconds':60,
-        }));
+            'retryAfterSeconds':60,
+          }));
+        }
         if (denyOverview) return const DiaryResponse(403, '{"error":"ADMIN_SCOPE_DENIED"}');
         return response({'source': 'authoritative-sql', 'observedAt': now.toIso8601String(),
           'accounts': 2, 'blockedInstallations': 4, 'pendingProjectionEvents': 9,

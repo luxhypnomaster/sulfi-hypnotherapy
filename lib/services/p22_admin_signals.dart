@@ -123,7 +123,7 @@ class P22AdminSignals extends ChangeNotifier {
     _expiryTimer?.cancel();
     final now = clock();
     final deadlines = <DateTime>[
-      if (maintenance?.plannedEndAt case final end?) end,
+      ?maintenance?.plannedEndAt,
       if (maintenance case final status?) DateTime.fromMillisecondsSinceEpoch(status.retryAtMs),
       if (lastSuccessfulOverviewAt case final at?) at.add(const Duration(hours: 1)),
       for (final section in admin22Sections)
