@@ -120,6 +120,11 @@ def defines(a, edition):
     return result
 
 def command(args, *, cwd=None, env=None, capture=True, timeout=1800):
+    # Inspection/build subprocesses never inherit signing secrets. Only the
+    # explicit minimal keytool/apksigner signing environment may carry passwords.
+    if env is None:
+        env = {k: v for k, v in os.environ.items()
+               if k not in KEYS and not k.startswith("SULFI_SIGNING_")}
     try:
         r = subprocess.run([str(x) for x in args], cwd=cwd, env=env,
                            stdout=subprocess.PIPE if capture else None,
@@ -281,7 +286,7 @@ def signing_guard(env):
 def sign(root, output, a, expected_receipt_sha):
     signing_guard(os.environ)
     root = private_folder(root)
-    verified_pair(root, a, expected_receipt_sha)
+    unsigned_receipt = verified_pair(root, a, expected_receipt_sha)
     output = private_folder(output, create=True)
     require(not output.is_relative_to(root) and not root.is_relative_to(output),
             "ISOLATED_OUTPUT_REQUIRED")
@@ -303,8 +308,10 @@ def sign(root, output, a, expected_receipt_sha):
                         "-alias", os.environ[KEYS[2]], "-storepass:env", KEYS[1]],
                        env=child_env, timeout=120)
         require(hashlib.sha256(cert).hexdigest() == CERT, "EXISTING_CERTIFICATE_MISMATCH")
-        for edition in PACKAGES:
-            src = root / (edition + "-unsigned.apk")
+        for edition, expected in zip(PACKAGES, unsigned_receipt["pair"]):
+            src = Path(temp) / (edition + "-input.apk")
+            shutil.copyfile(root / (edition + "-unsigned.apk"), src)
+            require(sha(src) == expected["sha256"], "UNSIGNED_PAIR_BYTES_CHANGED")
             dst = Path(temp) / (edition + ".apk")
             command([t / "apksigner", "sign", "--ks", key, "--ks-key-alias", os.environ[KEYS[2]],
                      "--ks-pass", "env:" + KEYS[1], "--key-pass", "env:" + KEYS[3],

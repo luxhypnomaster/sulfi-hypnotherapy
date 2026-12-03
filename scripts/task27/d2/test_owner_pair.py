@@ -82,6 +82,15 @@ class Gates(unittest.TestCase):
             with self.assertRaisesRegex(d.GateError, "BUILD_MUST_NOT_RECEIVE_SIGNING_KEYS"):
                 d.source_preflight(Path("/not-a-source"), approval())
 
+    def test_non_signing_process_environment_has_no_key(self):
+        with patch.dict(os.environ, {d.KEYS[0]: "synthetic", d.KEYS[1]: "synthetic",
+                                    "SULFI_SIGNING_STORE_FILE": "synthetic", "PATH": "/bin"}, clear=True):
+            with patch.object(d.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = b"ok"
+                self.assertEqual(d.command(["fixture"]), b"ok")
+                self.assertEqual(run.call_args.kwargs["env"], {"PATH": "/bin"})
+
     def test_apk_readback_synthetic(self):
         a = approval()
         with tempfile.TemporaryDirectory() as temp:
