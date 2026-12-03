@@ -1,7 +1,7 @@
 import {createOrchestrator} from './orchestration.mjs';
 const fail=code=>{throw Error(code);};
 const nat=x=>Number.isSafeInteger(x)&&x>=0;
-const active=new Set(['CLAIMED','DISPATCHED','UNKNOWN']);
+const active=new Set(['PREPARED','CLAIMED','DISPATCHED','UNKNOWN']);
 const scope=j=>j.request.serverId+':'+j.request.environment;
 const by=(a,b)=>a.at-b.at||(a.job.id<b.job.id?-1:a.job.id>b.job.id?1:0);
 
@@ -43,7 +43,7 @@ export function runCoordinatorTick({store,executor,authorize,clock=()=>Date.now(
     const s=store.read(),now=clock();
     const occupied=new Set(s.jobs.filter(j=>active.has(j.status)).map(scope));
     const candidates=s.jobs.filter(j=>!seen.has(j.id)).flatMap(j=>{
-      if(active.has(j.status)&&j.nextCheckAt<=now)return [{job:j,at:j.nextCheckAt,kind:'OBSERVE'}];
+      if(active.has(j.status)&&j.nextCheckAt<=now)return [{job:j,at:j.nextCheckAt,kind:j.status==='PREPARED'?'REQUEUE_PREPARED':'OBSERVE'}];
       if(j.status==='QUEUED'&&!occupied.has(scope(j)))return [{job:j,at:j.createdAt,kind:'DISPATCH'}];
       return [];
     }).sort(by);
@@ -51,13 +51,19 @@ export function runCoordinatorTick({store,executor,authorize,clock=()=>Date.now(
     const {job,kind}=candidates[0];seen.add(job.id);
     // A slow store read may have used the remaining budget.
     if(!budget.canCall()){reason='BUDGET';break;}
-    if(kind==='OBSERVE'){
+    if(kind==='REQUEUE_PREPARED'){
+      try{
+        const result=store.apply({type:'REQUEUE_PREPARED',jobId:job.id,fence:job.fence},{internalVerified:true},s.revision);
+        actions.push({jobId:job.id,kind,status:result.status});
+      }catch(e){if(['REVISION_CONFLICT','STALE_FENCE','PREPARATION_NOT_EXPIRED'].includes(e.message)){reason='CONTENDED';break;}throw e;}
+    }else if(kind==='OBSERVE'){
       // Durable reservation makes overlapping ticks safe and suppresses repeated polling
       // even if the process is killed before/after the read-only request.
-      try{store.apply({type:'POLL_RESERVE',jobId:job.id,fence:job.fence},{internalVerified:true},s.revision);}
+      let reservation;
+      try{reservation=store.apply({type:'POLL_RESERVE',jobId:job.id,fence:job.fence},{internalVerified:true},s.revision);}
       catch(e){if(['REVISION_CONFLICT','POLL_NOT_DUE','STALE_FENCE'].includes(e.message)){reason='CONTENDED';break;}throw e;}
       if(!budget.canCall()){reason='BUDGET';break;}
-      const observed=o.reconcile(job.id,budget);
+      const observed=o.reconcile(job.id,budget,reservation.pollCount);
       actions.push({jobId:job.id,kind,status:observed.status,remoteStage:observed.remoteStage});
     }else{
       const grant=authorize(job,now);
@@ -66,7 +72,7 @@ export function runCoordinatorTick({store,executor,authorize,clock=()=>Date.now(
       try{
         const result=o.claimAndDispatch(job.id,grant,budget);
         actions.push({jobId:job.id,kind,status:result.status,remoteStage:result.remoteStage});
-      }catch(e){if(['REVISION_CONFLICT','NOT_QUEUED','SERVER_BUSY_OR_UNKNOWN','EXECUTION_RECHECK_REQUIRED'].includes(e.message)){reason='CONTENDED';break;}throw e;}
+      }catch(e){if(['REVISION_CONFLICT','NOT_QUEUED','SERVER_BUSY_OR_UNKNOWN','EXECUTION_RECHECK_REQUIRED','PREPARATION_EXPIRED','STALE_FENCE'].includes(e.message)){reason='CONTENDED';break;}throw e;}
     }
     reason='ACTION_LIMIT';
   }

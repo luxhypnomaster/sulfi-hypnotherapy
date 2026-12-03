@@ -9,8 +9,8 @@ const nat=x=>Number.isSafeInteger(x)&&x>=0;
 const ident=(x,max=96)=>typeof x==='string'&&x.length<=max&&/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(x);
 const digestOK=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const keysOK=(x,keys)=>obj(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(x,k));
-const active=new Set(['CLAIMED','DISPATCHED','UNKNOWN']);
-const statuses=new Set(['QUEUED','CLAIMED','DISPATCHED','UNKNOWN','PASS','FAIL','CANCELLED']);
+const active=new Set(['PREPARED','CLAIMED','DISPATCHED','UNKNOWN']);
+const statuses=new Set(['QUEUED','PREPARED','CLAIMED','DISPATCHED','UNKNOWN','PASS','FAIL','CANCELLED']);
 const receiptKeys=['receiptId','jobId','fence','operation','serverId','environment','status','runRef','final'];
 export function validateSnapshot(s){
   if(!keysOK(s,['version','revision','nextFence','jobs'])||s.version!==1||!nat(s.revision)||!nat(s.nextFence)||s.nextFence<1||!Array.isArray(s.jobs))fail('STATE_INVALID');
@@ -28,7 +28,7 @@ export function validateSnapshot(s){
     if(active.has(j.status)){if(j.fence===null||scopes.has(scope))fail('STATE_ACTIVE_INVALID');scopes.add(scope);}
     if(j.runRef!==null&&!ident(j.runRef,128))fail('STATE_RUN_INVALID');
     if(['QUEUED','CANCELLED'].includes(j.status)&&(j.fence!==null||j.runRef!==null))fail('STATE_JOB_INVALID');
-    if(j.status==='CLAIMED'&&j.runRef!==null)fail('STATE_RUN_INVALID');
+    if(['PREPARED','CLAIMED'].includes(j.status)&&j.runRef!==null)fail('STATE_RUN_INVALID');
     if(j.status==='DISPATCHED'&&j.runRef===null)fail('STATE_RUN_INVALID');
     if(['PASS','FAIL'].includes(j.status)){
       const v=j.receipt;
@@ -75,7 +75,7 @@ export function createSnapshotStore(port,{clock=()=>Date.now(),prefix='gas7.queu
   function reserveTerminalSpace(s){
     const max=Number.MAX_SAFE_INTEGER,runRef='r'.repeat(128),receiptId='r'.repeat(128);
     const projected={...s,revision:max,nextFence:max,jobs:s.jobs.map(j=>{
-      if(!['QUEUED','CLAIMED','DISPATCHED','UNKNOWN'].includes(j.status))return j;
+      if(!['QUEUED','PREPARED','CLAIMED','DISPATCHED','UNKNOWN'].includes(j.status))return j;
       const r=j.request;
       return {...j,updatedAt:max,fence:max,runRef,status:'PASS',pollCount:max,nextCheckAt:max,remoteStage:'COMPLETED_UNVERIFIED',
         receipt:{receiptId,jobId:j.id,fence:max,operation:r.operation,serverId:r.serverId,environment:r.environment,status:'PASS',runRef,final:true}};

@@ -84,3 +84,31 @@ test('hard interruption after claim leaves an observation-only recovery',()=>{
 test('deferred admission does not claim or use network',()=>{
   const f=fixture();f.enqueue();const r=f.tick({dispatch(){assert.fail();}},{authorize:()=>null});assert.equal(r.actions[0].kind,'ADMISSION_DEFERRED');assert.equal(f.reopen().read().jobs[0].status,'QUEUED');
 });
+
+test('interruption before BEGIN_SEND is safely requeued, old fence cannot send',()=>{
+  const f=fixture(),j=f.enqueue();const g=f.grant(j);
+  const old=f.store.apply({type:'CLAIM',jobId:j.id},{internalVerified:true,executionGrant:g},f.store.read().revision);
+  assert.equal(old.status,'PREPARED');let sends=0,polls=0;
+  const executor={dispatch(j,g,io){io.takeCall();sends++;return {kind:'ACCEPTED',runRef:'run1'};},observe(){polls++;}};
+  assert.equal(f.tick(executor).actions.length,0);
+  f.advance(60000);assert.equal(f.tick(executor).actions[0].kind,'REQUEUE_PREPARED');
+  assert.equal(f.reopen().read().jobs[0].status,'QUEUED');
+  assert.throws(()=>f.store.apply({type:'BEGIN_SEND',jobId:j.id,fence:old.fence},{internalVerified:true,executionGrant:f.grant(j)},f.store.read().revision),/STALE_FENCE/);
+  assert.equal(f.tick(executor).actions[0].status,'DISPATCHED');
+  assert.equal(f.reopen().read().jobs[0].fence,old.fence+1);assert.equal(sends,1);assert.equal(polls,0);
+});
+test('expired preparation cannot initiate external IO',()=>{
+  const f=fixture(),j=f.enqueue();const old=f.store.apply({type:'CLAIM',jobId:j.id},{internalVerified:true,executionGrant:f.grant(j)},f.store.read().revision);
+  f.advance(60000);
+  assert.throws(()=>f.store.apply({type:'BEGIN_SEND',jobId:j.id,fence:old.fence},{internalVerified:true,executionGrant:f.grant(j)},f.store.read().revision),/PREPARATION_EXPIRED/);
+});
+test('later poll generation prevents delayed progress from overwriting newer observation',()=>{
+  const f=fixture();f.enqueue();let polls=0;
+  const executor={dispatch(j,g,io){io.takeCall();return {kind:'ACCEPTED',runRef:'run1'};},observe(j,io){
+    io.takeCall();polls++;
+    if(polls===1){f.advance(300000);f.tick(executor);return f.progress(j,'QUEUED');}
+    return f.progress(j,'RUNNING');
+  }};
+  f.tick(executor);f.advance(60000);f.tick(executor);
+  assert.equal(f.reopen().read().jobs[0].remoteStage,'RUNNING');assert.equal(polls,2);
+});

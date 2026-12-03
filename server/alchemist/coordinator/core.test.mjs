@@ -10,7 +10,7 @@ function runCoreTests(core,assert) {
   const step=(s,e,c={})=>core.transition(s,e,{now:1000,expectedRevision:s.revision,...c});
   const add=(s,r=req(),a=auth(r))=>step(s,{type:"ENQUEUE",request:r},{authority:a});
   const grant=j=>({internalVerified:true,executionGrant:{verified:true,jobId:j.id,policyRevision:j.policyRevision,expiresAt:2000}});
-  const claim=(s,j)=>step(s,{type:"CLAIM",jobId:j.id},grant(j));
+  const claim=(s,j)=>{const a=step(s,{type:"CLAIM",jobId:j.id},grant(j));return step(a.state,{type:"BEGIN_SEND",jobId:j.id,fence:a.result.fence},grant(j));};
   const receipt=(j,over={})=>({receiptId:"receipt1",jobId:j.id,fence:j.fence,operation:j.request.operation,serverId:j.request.serverId,environment:j.request.environment,status:"PASS",runRef:"run1",final:true,...over});
   const proof=v=>({internalVerified:true,verifiedReceipt:{verified:true,receiptId:v.receiptId,jobId:v.jobId,fence:v.fence,status:v.status,runRef:v.runRef,safeToRelease:true}});
   const resolution=(s,j,v=receipt(j),c=proof(v))=>step(s,{type:"RESOLVE",jobId:j.id,fence:j.fence,receipt:v},c);

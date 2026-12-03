@@ -1,7 +1,8 @@
 /** GAS7 portable coordinator kernel. No IO, secrets, live authority or deployment. */
 export function createCoordinatorCore() {
   const OPS = new Set(["backup.tick","backup.create","backup.verify","backup.restore-test","backup.maintenance","recovery.redeploy","recovery.restore","recovery.failover"]);
-  const ACTIVE = new Set(["CLAIMED","DISPATCHED","UNKNOWN"]);
+  const MAY_HAVE_SENT = new Set(["CLAIMED","DISPATCHED","UNKNOWN"]);
+  const ACTIVE = new Set(["PREPARED",...MAY_HAVE_SENT]);
   const STAGES = new Set(["ACCEPTED","QUEUED","RUNNING","WAITING","COMPLETED_UNVERIFIED"]);
   const FAIL = code => { throw new Error(code); };
   const id = (v, max=96) => typeof v==="string" && v.length<=max && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(v);
@@ -17,7 +18,7 @@ export function createCoordinatorCore() {
     if (!obj(s)||s.version!==1||!time(s.revision)||!Number.isSafeInteger(s.nextFence)||s.nextFence<1||!Array.isArray(s.jobs)) FAIL("INVALID_STATE");
     const keys=new Set(), active=[];
     for (const j of s.jobs) {
-      if(!obj(j)||!scope(j.request)||!id(j.request.requestId)||!OPS.has(j.request.operation)||j.id!==key(j.request)||keys.has(j.id)||!["QUEUED","CLAIMED","DISPATCHED","UNKNOWN","PASS","FAIL","CANCELLED"].includes(j.status)||!Number.isSafeInteger(j.policyRevision)||j.policyRevision<1) FAIL("INVALID_STATE_JOB");
+      if(!obj(j)||!scope(j.request)||!id(j.request.requestId)||!OPS.has(j.request.operation)||j.id!==key(j.request)||keys.has(j.id)||!["QUEUED","PREPARED","CLAIMED","DISPATCHED","UNKNOWN","PASS","FAIL","CANCELLED"].includes(j.status)||!Number.isSafeInteger(j.policyRevision)||j.policyRevision<1) FAIL("INVALID_STATE_JOB");
       keys.add(j.id);
       if(j.fence!==null && (!Number.isSafeInteger(j.fence)||j.fence<1||j.fence>=s.nextFence)) FAIL("INVALID_STATE_FENCE");
       if(ACTIVE.has(j.status)){if(j.fence===null||active.some(a=>sameScope(a,j.request))) FAIL("INVALID_STATE_ACTIVE");active.push(j.request);}
@@ -83,15 +84,29 @@ export function createCoordinatorCore() {
       if(!obj(a)||a.verified!==true||a.jobId!==j.id||a.policyRevision!==j.policyRevision||!time(a.expiresAt)||a.expiresAt<=now) FAIL("EXECUTION_RECHECK_REQUIRED");
       if(s.jobs.some(x=>x.id!==j.id&&sameScope(x.request,j.request)&&ACTIVE.has(x.status))) FAIL("SERVER_BUSY_OR_UNKNOWN");
       if(!Number.isSafeInteger(s.nextFence+1))FAIL("FENCE_EXHAUSTED");
-      j.fence=s.nextFence++;j.status="CLAIMED";j.updatedAt=now;
+      j.fence=s.nextFence++;j.status="PREPARED";j.updatedAt=now;
       if(!time(now+60000))FAIL("CLOCK_RANGE");j.nextCheckAt=now+60000;return done(j);
     }
     if(event.type==="CANCEL_QUEUED"){
       if(j.status!=="QUEUED")FAIL("NOT_QUEUED");j.status="CANCELLED";j.updatedAt=now;return done(j);
     }
     if(j.fence===null||event.fence!==j.fence)FAIL("STALE_FENCE");
+    if(event.type==="BEGIN_SEND"){
+      const a=ctx.executionGrant;
+      if(j.status!=="PREPARED"||j.nextCheckAt<=now)FAIL("PREPARATION_EXPIRED");
+      if(!obj(a)||a.verified!==true||a.jobId!==j.id||a.policyRevision!==j.policyRevision||!time(a.expiresAt)||a.expiresAt<=now)FAIL("EXECUTION_RECHECK_REQUIRED");
+      if(!time(now+60000))FAIL("CLOCK_RANGE");
+      // This committed transition is the only permission to initiate remote IO.
+      j.status="CLAIMED";j.updatedAt=now;j.nextCheckAt=now+60000;return done(j);
+    }
+    if(event.type==="REQUEUE_PREPARED"){
+      if(j.status!=="PREPARED"||j.nextCheckAt>now)FAIL("PREPARATION_NOT_EXPIRED");
+      // No send permit was committed. A paused old worker cannot start with its old fence.
+      j.status="QUEUED";j.fence=null;j.nextCheckAt=null;j.pollCount=0;j.updatedAt=now;
+      return done(j);
+    }
     if(event.type==="POLL_RESERVE"){
-      if(!ACTIVE.has(j.status)||!time(j.nextCheckAt)||j.nextCheckAt>now)FAIL("POLL_NOT_DUE");
+      if(!MAY_HAVE_SENT.has(j.status)||!time(j.nextCheckAt)||j.nextCheckAt>now)FAIL("POLL_NOT_DUE");
       if(!Number.isSafeInteger(j.pollCount+1))FAIL("POLL_COUNT_EXHAUSTED");
       // Persist next attempt before read-only IO. No tight poll or duplicate wake on restart.
       const delay=Math.min(3600000,300000*Math.pow(2,Math.min(j.pollCount,4)));
@@ -100,7 +115,7 @@ export function createCoordinatorCore() {
     }
     if(event.type==="OBSERVED"){
       const p=ctx.verifiedObservation;
-      if(!ACTIVE.has(j.status)||!obj(p)||p.verified!==true||p.jobId!==j.id||p.fence!==j.fence||p.runRef!==event.runRef||p.stage!==event.stage||!id(event.runRef,128)||!STAGES.has(event.stage)||(j.runRef!==null&&j.runRef!==event.runRef))FAIL("VERIFIED_OBSERVATION_REQUIRED");
+      if(!MAY_HAVE_SENT.has(j.status)||!obj(p)||p.verified!==true||p.jobId!==j.id||p.fence!==j.fence||p.runRef!==event.runRef||p.stage!==event.stage||!id(event.runRef,128)||!STAGES.has(event.stage)||(j.runRef!==null&&j.runRef!==event.runRef))FAIL("VERIFIED_OBSERVATION_REQUIRED");
       if(j.status==="DISPATCHED"&&j.runRef===event.runRef&&j.remoteStage===event.stage)return done(j,false);
       j.runRef=event.runRef;j.remoteStage=event.stage;j.status="DISPATCHED";j.updatedAt=now;
       return done(j);
@@ -112,7 +127,7 @@ export function createCoordinatorCore() {
     }
     if(event.type==="UNKNOWN"){
       if(j.status==="UNKNOWN")return done(j,false);
-      if(!ACTIVE.has(j.status))FAIL("NOT_ACTIVE");
+      if(!MAY_HAVE_SENT.has(j.status))FAIL("NOT_ACTIVE");
       j.status="UNKNOWN";j.updatedAt=now;return done(j);
     }
     if(event.type==="RESOLVE"){
@@ -124,7 +139,7 @@ export function createCoordinatorCore() {
         if(JSON.stringify(j.receipt)!==JSON.stringify(v))FAIL("RECEIPT_CONFLICT");
         return done(j,false);
       }
-      if(!ACTIVE.has(j.status))FAIL("NOT_ACTIVE");
+      if(!MAY_HAVE_SENT.has(j.status))FAIL("NOT_ACTIVE");
       j.runRef=v.runRef;j.receipt=copy(v);j.status=v.status;j.updatedAt=now;j.nextCheckAt=null;j.remoteStage=null;return done(j);
     }
     FAIL("UNKNOWN_EVENT");

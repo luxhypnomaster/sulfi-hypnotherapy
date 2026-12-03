@@ -52,7 +52,7 @@ test('bounded capacity never commits partial snapshot',()=>{
   const f=fixture({maxChunks:1});let capacity=false;for(let i=0;i<30;i++){const before=f.store.read().revision;try{f.enqueue(request('id'+i));}catch(e){assert.equal(e.message,'STORE_CAPACITY');assert.equal(f.reopen().read().revision,before);capacity=true;break;}}assert(capacity);
 });
 test('dispatch occurs only after durable claim; uncertain claim commit never dispatches',()=>{
-  const f=fixture(),j=f.enqueue();let calls=0;f.hook((k,v,p)=>{if(k.endsWith('.head')&&p==='after')throw Error('crash');});err(()=>f.orch({dispatch(){calls++;}}).claimAndDispatch(j.id,grant(j)),'STORE_WRITE_UNCERTAIN');assert.equal(calls,0);assert.equal(f.reopen().read().jobs[0].status,'CLAIMED');
+  const f=fixture(),j=f.enqueue();let calls=0;f.hook((k,v,p)=>{if(k.endsWith('.head')&&p==='after')throw Error('crash');});err(()=>f.orch({dispatch(){calls++;}}).claimAndDispatch(j.id,grant(j)),'STORE_WRITE_UNCERTAIN');assert.equal(calls,0);assert.equal(f.reopen().read().jobs[0].status,'PREPARED');
 });
 test('dispatch observes durable claim; acceptance not PASS',()=>{
   const f=fixture(),j=f.enqueue();const o=f.orch({dispatch(job){assert.equal(f.reopen().read().jobs[0].fence,job.fence);assert.equal(f.reopen().read().jobs[0].status,'CLAIMED');return {kind:'ACCEPTED',runRef:'run1'};}});assert.equal(o.claimAndDispatch(j.id,grant(j)).status,'DISPATCHED');
@@ -92,4 +92,11 @@ test('admission reserves room for final receipts after capacity denial',()=>{
   const o=f.orch({dispatch(){return {kind:'ACCEPTED',runRef};},observe(j){const v={...receipt(j),receiptId:'r'.repeat(128),runRef};return {kind:'FINAL',receipt:v,proof:proof(v)};}});
   for(const j of jobs){assert.equal(o.claimAndDispatch(j.id,grant(j)).status,'DISPATCHED');assert.equal(o.reconcile(j.id).status,'PASS');}
   assert.equal(f.store.read().jobs.every(j=>j.status==='PASS'),true);
+});
+
+test('uncertain BEGIN_SEND commit does not dispatch, keeps possibly-sent fence',()=>{
+  const f=fixture(),j=f.enqueue();let heads=0,calls=0;
+  f.hook((k,v,p)=>{if(k.endsWith('.head')&&p==='after'&&++heads===2)throw Error('crash');});
+  err(()=>f.orch({dispatch(){calls++;}}).claimAndDispatch(j.id,grant(j)),'STORE_WRITE_UNCERTAIN');
+  assert.equal(calls,0);assert.equal(f.reopen().read().jobs[0].status,'CLAIMED');
 });
