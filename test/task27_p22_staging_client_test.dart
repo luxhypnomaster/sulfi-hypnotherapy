@@ -11,8 +11,10 @@ import 'package:sulfi_hypnotherapy/services/p22_staging_client.dart';
 import 'package:sulfi_hypnotherapy/ui/admin22_screen.dart';
 
 import 'support/task15_fixture.dart';
+import 'task27_p22_maintenance_test.dart' as maintenance;
 
 void main() {
+  maintenance.main();
   TestWidgetsFlutterBinding.ensureInitialized();
   test('27 P22 stages credential exchange by account and persists only installation ID', () async {
     final f = await Fixture15.open();
