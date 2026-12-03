@@ -4,8 +4,8 @@ R3-DENY,prior admission,PASS,"health 200; user 503; A and B 403"
 R3-WINDOW,technical windows,PASS_CONTROLLED,"366552f; 3 targeted PASS"
 R3-PACKAGE,curated package,WAIT_EXTERNAL,"fd4f9c46aaf14ad6f2151b0fe9f091ee23d31965; deploy 01a23c12-3149-7fcb-b53e-79fe0bc1399a queued"
 R3-CI,exact source jobs,PASS,8/8 SUCCESS confirmed by submit gate
-R3-A-B,managed schema and migration,NOT_RUN,serving has not confirmed the R3 package
-R3-E0,NORMAL and synthetic acceptance,NOT_RUN,no managed migration gate
+R3-A-B,managed schema and migration,PASS,"B 200 applied 005-008; independent A verified 001 and 003-008; 002 missing"
+R3-E0,NORMAL and synthetic acceptance,WAIT_EXTERNAL,"generation 65; operation 01a23c20-1ec0-7ed1-a90a-5d5b81b4fba7 PREPARING"
 TST-005,MASTER upload,NOT_RUN,no live E0
 TST-005,CLIENT download,NOT_RUN,no live E0
 TST-005,CLIENT read sync,NOT_RUN,no live E0
