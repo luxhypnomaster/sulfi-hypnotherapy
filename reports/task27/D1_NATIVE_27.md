@@ -1,7 +1,13 @@
 # №27 · D1-E0 и D1-E0-R1 · PostgreSQL и целевой P22
 
 
-## R3 · §22 · MVP25 — WAIT_EXTERNAL
+## R3 · §22 · MVP25 — NORMAL PASS / LIVE E2E PARTIAL
+
+Поколение 65, релиз d783d051-ab81-496a-8a2c-64ebaf5ae6ee, пакет fd4f9c46, активен на всех узлах в синтетическом NORMAL с Google off. Live A вернул 404, B — 403 MIGRATION_WINDOW_CLOSED. Неавторизованный пользовательский запрос вернул 401. Managed миграции 005–008 подтверждены предыдущим независимым readback.
+
+Live E2E подтвердили SQL HEAD/snapshot revision 1, повтор входа, отказ при смене учётной записи и неверной области, V2 capabilities, запрет публикации для CLIENT, роли MASTER/CLIENT в admin, повтор contact receipt, загрузку X из MASTER и повтор квитанции публикации. Подготовка Y остановилась на 409 V2_STORAGE_VERSION_CHANGED в /content/v2/prepare. Сервер проверяет версию объекта в Drive относительно закреплённой версии в SQL. Конкретный объект и причина расхождения в этом прогоне не установлены. Сценарий не повторялся, проверка версии сохранена. CLIENT download и MASTER download NOT_RUN. CLIENT read sync подтверждён на исходном SQL HEAD/snapshot, сквозной sync после публикации курса не выполнен. D2 и E1 HOLD.
+
+### История WAIT_EXTERNAL
 
 **Продолжение: managed migration PASS, переход NORMAL — WAIT_EXTERNAL.** Подтверждён пакет fd4f9c46aaf14ad6f2151b0fe9f091ee23d31965. A сверила фактическую схему и согласованный digest. B вернула HTTP 200 SCHEMA_MIGRATED, applied 005/006/007/008. Независимая A подтвердила 001/003–008 compatible, 002 missing, digest прежний.
 
