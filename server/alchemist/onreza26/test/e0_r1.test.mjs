@@ -44,7 +44,7 @@ test('operator routes require fixed target, maintenance, separate expiry and cap
  let now=1000,reads=0,writes=0;
  const repository={
   async inspectE0(){reads++;return {baselineReady:true};},
-  async migrateE0(expected){writes++;assert.equal(expected,sha('reviewed'));return {applied:['006','007','008']};},
+  async migrateE0(expected,options){writes++;assert.equal(expected,sha('reviewed'));return {includeMissingAdmission:options.includeMissingAdmission};},
  };
  const operator=e0Operations({env,repository,clock:()=>now});
  const server=createServer(handler({env:{P22_SERVICE_MODE:'MAINTENANCE'},repository,enabled:true,
@@ -84,10 +84,13 @@ test('operator routes require fixed target, maintenance, separate expiry and cap
  assert.equal((await request(migration,a)).status,401);
  now=1100;
  assert.equal((await request(e0PreflightPath,a)).status,403);
- assert.equal((await request(migration,b)).status,200);
+ assert.deepEqual(await (await request(migration,b)).json(),{includeMissingAdmission:false});
+ env.P22_E0_PROFILE='UPGRADE_005_008';
+ assert.equal((await request(migration,a)).status,401);
+ assert.deepEqual(await (await request(migration,b)).json(),{includeMissingAdmission:true});
  now=1200;
  assert.equal((await request(migration,b)).status,403);
- assert.deepEqual([reads,writes],[1,1]);
+ assert.deepEqual([reads,writes],[1,2]);
  assert.equal((await request('/healthz',a,{method:'GET'})).status,200);
  await assert.rejects(start({...env,P22_STAGE26_DATABASE_URL:'postgresql://localhost/wrong'}),{code:'SCHEMA_TARGET_MISMATCH'});
 });
@@ -152,4 +155,32 @@ test('wrong database, missing baseline, schema drift and runtime failure leave l
  await assert.rejects(repository.migrateE0(data.data.approvalDigest),/controlled 007 failure/);
  assert.equal(queries.at(-1),'ROLLBACK');
  assert.equal((await repository.inspectE0()).suffixState,'missing');
+});
+
+test('R2 applies only 005–008 over an intact older synthetic baseline and rolls back 005 on failure',async t=>{
+ const {repository,pool,queries,inject}=database(t);
+ await repository.migrate({driveVault:true});
+ const options={includeMissingAdmission:true};
+ const before=await repository.inspectE0();
+ assert.equal(before.baselineReady,false);
+ assert.equal(before.schema.find(({id})=>id==='005').status,'missing');
+ await pool.query("INSERT INTO p22_stage26.identities VALUES ('test-uid','https://accounts.google.com','fixture')");
+ const nonSynthetic=await repository.inspectE0();
+ await assert.rejects(repository.migrateE0(nonSynthetic.data.approvalDigest,options),{code:'E0_DATA_REVIEW_REQUIRED'});
+ await pool.query("DELETE FROM p22_stage26.identities WHERE uid='test-uid'");
+ inject(sql=>{if(sql===statements[6])throw Error('controlled R2 failure');});
+ queries.length=0;
+ await assert.rejects(repository.migrateE0(before.data.approvalDigest,options),/controlled R2 failure/);
+ assert.equal(queries.at(-1),'ROLLBACK');
+ assert.equal((await repository.inspectE0()).schema.find(({id})=>id==='005').status,'missing');
+ inject(()=>{});
+ queries.length=0;
+ const result=await repository.migrateE0(before.data.approvalDigest,options);
+ assert.deepEqual(result.applied,['005','006','007','008']);
+ assert.deepEqual(queries.filter(sql=>statements.includes(sql)),statements.slice(4));
+ const after=await repository.inspectE0();
+ assert.equal(after.baselineReady,true);
+ assert.equal(after.suffixState,'compatible');
+ assert.equal(after.schema.find(({id})=>id==='002').status,'missing');
+ assert.deepEqual((await repository.migrateE0(after.data.approvalDigest,options)).applied,[]);
 });
