@@ -1,0 +1,12 @@
+gate,scope,status,evidence
+R3-TARGET,STAGING target and managed binding,PASS,"Generation 61 release 391e3000-9af3-434e-b11b-365a7886cb89 and exact binding"
+R3-DENY,prior admission,PASS,"health 200; user 503; A and B 403"
+R3-WINDOW,technical windows,PASS_CONTROLLED,"366552f; 3 targeted PASS"
+R3-PACKAGE,curated package,PASS_LOCAL,"fd4f9c46aaf14ad6f2151b0fe9f091ee23d31965; no deploy submitted"
+R3-CI,exact source jobs,WAIT_EXTERNAL,"12:59:18 UTC; PASS runs 47110761257 47110761424 47110761129; running 47110761135 47110761212 47110761301 47110761249 47110761118"
+R3-A-B,managed schema and migration,NOT_RUN,no R3 deployment
+R3-E0,NORMAL and synthetic acceptance,NOT_RUN,no managed migration gate
+TST-005,MASTER upload,NOT_RUN,no live E0
+TST-005,CLIENT download,NOT_RUN,no live E0
+TST-005,CLIENT read sync,NOT_RUN,no live E0
+TST-005,MASTER download,NOT_RUN,no live E0

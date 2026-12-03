@@ -1,5 +1,16 @@
 # №27 · D1-E0 и D1-E0-R1 · PostgreSQL и целевой P22
 
+
+## R3 · §22 · MVP25 — WAIT_EXTERNAL
+
+- Readback подтвердил target и binding §19.3. Gen61 FINISHED, activeEverywhere=true, release 391e3000-9af3-434e-b11b-365a7886cb89, deployment 01a23bcb-2050-71fa-8e46-cd2e5ea06aa7, пакет ef51aa18f127258f5e86c2ba3daf962d6ea83941. Live health 200, пользовательский POST 503 P22_MAINTENANCE, оба operator POST 403 E0_WINDOW_CLOSED. Effective MAINTENANCE/UPGRADE_005_008, synthetic enabled, Google disabled, A/B until=0, legacy migration и native probe off, Drive bootstrap/probe disabled.
+- Source 366552fc69e8ef135be37ee201188b6271f13a2b вводит максимум 48 ч для временных допусков E0 A/B, фиксированной legacy-миграции и gated synthetic STAGING. Адресно 3 PASS: полные 48 ч, положительный остаток после задержки, отказы и истечение срока. Curated package fd4f9c46aaf14ad6f2151b0fe9f091ee23d31965 локально собран на deployment ветке, runtime и manifest сверены. Пакет на ONREZA не отправлялся, новые окна не открывались.
+- Последний readback CI точного source 03.12.2026 12:59:18 UTC: 3 SUCCESS (sql-http, verify, client-events), 5 IN_PROGRESS. Идентификаторы Actions в карте R3. Наблюдение остановлено после трёх запросов, фонового ожидания нет.
+- Команда возобновления в Alchemist-P22 — python /workspace/scratch/p22-r3-submit.py. Один readback точного CI. При 8 SUCCESS сверяет gen61, binding, закрытие окон и package pin, выдаёт два независимых временных допуска и отправляет пакет один раз. После этого сверить существующую операцию по package SHA. При подтверждённом serving package — python /workspace/scratch/p22-r3-migrate.py для A → одного B → независимого A. При неоднозначном B сначала readback; сохранённое состояние запрещает автоматический повтор записи.
+- Managed A/B и R3 schema readback NOT_RUN. Последний профиль R1 — 001/003/004 совместимы, 005–008 отсутствуют, 002 вне требуемого профиля. NORMAL и четыре направления TST-005 NOT_RUN. D2 и E1 HOLD.
+- SD-001 OPEN: 48 ч увеличивают период доступности временного допуска. A/B сохраняют независимые capability, exact target, MAINTENANCE и expiry. При переходе в NORMAL закрыть оба окна и подтвердить live deny. Исторический диагностический native-probe.nrz-fn.mjs остаётся off с отдельным прежним пределом, вне цикла 005–008. OAuth bootstrap и rotation windows вне R3. SD-002/003 сохраняются. Резервирование — [статус R2](D1_PORTABLE_27.md).
+
+
 ## R2 · §21 · MVP25
 
 - Сохранён target §19.3. Управляющий readback подтвердил рабочую область, сервис, существующую PostgreSQL `protocol22_staging`, branch `main`, endpoint и binding. На входе поколение 57, `MAINTENANCE`, окна A/B закрыты.
