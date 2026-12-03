@@ -1,5 +1,6 @@
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {fail} from './security.mjs';
+import {technicalWindowOpen} from './technical_window.mjs';
 
 export const e0Database = 'protocol22_staging';
 export const e0PreflightPath = '/_staging/ops/e0-preflight';
@@ -39,7 +40,7 @@ export function e0Operations({env,repository,clock=()=>Math.floor(Date.now()/100
  function authorize(capability,sha,until) {
   const now=clock();
   if (!e0RuntimeAllowed(env) || !sha256.test(sha ?? '') ||
-      !Number.isSafeInteger(until) || until<=now || until>now+1200) {
+      !technicalWindowOpen(until,now)) {
    fail('E0_WINDOW_CLOSED',403);
   }
   if (!/^[A-Za-z0-9_-]{43}$/.test(capability ?? '') ||

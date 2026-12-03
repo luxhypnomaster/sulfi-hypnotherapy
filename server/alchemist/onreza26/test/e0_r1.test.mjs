@@ -39,8 +39,8 @@ test('operator routes require fixed target, maintenance, separate expiry and cap
  const a=randomBytes(32).toString('base64url'),b=randomBytes(32).toString('base64url');
  const env={P22_ENVIRONMENT:'staging',P22_E0_PROFILE:'E0_PREFLIGHT',P22_SERVICE_MODE:'MAINTENANCE',
   P22_STAGING_SYNTHETIC:'enabled',P22_STAGING_GOOGLE:'disabled',P22_MIGRATION_MODE:'off',P22_E0_TARGET_BINDING:target,
-  P22_E0_PREFLIGHT_SHA256:sha(a),P22_E0_PREFLIGHT_UNTIL:'1100',
-  P22_E0_UPGRADE_SHA256:sha(b),P22_E0_UPGRADE_UNTIL:'1200',P22_E0_APPROVED_COUNTS_SHA256:sha('reviewed')};
+  P22_E0_PREFLIGHT_SHA256:sha(a),P22_E0_PREFLIGHT_UNTIL:'173800',
+  P22_E0_UPGRADE_SHA256:sha(b),P22_E0_UPGRADE_UNTIL:'173800',P22_E0_APPROVED_COUNTS_SHA256:sha('reviewed')};
  let now=1000,reads=0,writes=0;
  const repository={
   async inspectE0(){reads++;return {baselineReady:true};},
@@ -68,7 +68,7 @@ test('operator routes require fixed target, maintenance, separate expiry and cap
  for(const [key,value] of [
   ['P22_SERVICE_MODE','NORMAL'],['P22_STAGING_SYNTHETIC','disabled'],['P22_E0_TARGET_BINDING','wrong'],
   ['P22_STAGING_GOOGLE','enabled'],['P22_MIGRATION_MODE','window'],
-  ['P22_E0_PREFLIGHT_UNTIL','2201'],['P22_NATIVE_PROBE_MODE','diagnostic-window'],
+  ['P22_E0_PREFLIGHT_UNTIL','173801'],['P22_E0_PREFLIGHT_UNTIL','0'],['P22_NATIVE_PROBE_MODE','diagnostic-window'],
   ['P22_BACKUP','enabled'],['P22_DRIVE_BOOTSTRAP','enabled'],
  ]) {
   const prior=env[key];env[key]=value;
@@ -80,15 +80,15 @@ test('operator routes require fixed target, maintenance, separate expiry and cap
  assert.equal(inspection.status,200);
  assert.equal(inspection.headers.get('cache-control'),'no-store');
  assert.deepEqual(await inspection.json(),{baselineReady:true});
+ now=4600; // Activation consumed one hour of the original 48-hour window.
  env.P22_E0_PROFILE='UPGRADE_006_008';
  assert.equal((await request(migration,a)).status,401);
- now=1100;
- assert.equal((await request(e0PreflightPath,a)).status,403);
  assert.deepEqual(await (await request(migration,b)).json(),{includeMissingAdmission:false});
  env.P22_E0_PROFILE='UPGRADE_005_008';
  assert.equal((await request(migration,a)).status,401);
  assert.deepEqual(await (await request(migration,b)).json(),{includeMissingAdmission:true});
- now=1200;
+ now=173800;
+ assert.equal((await request(e0PreflightPath,a)).status,403);
  assert.equal((await request(migration,b)).status,403);
  assert.deepEqual([reads,writes],[1,2]);
  assert.equal((await request('/healthz',a,{method:'GET'})).status,200);

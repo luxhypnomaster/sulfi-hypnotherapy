@@ -18,6 +18,7 @@ P22_GOOGLE_WEB_AUDIENCE=
 P22_GOOGLE_OWNER_SUBJECTS=
 P22_GOOGLE_SESSION_KEY=
 # Only an isolated synthetic operator window may run the fixed DDL bundle.
+# Issue technical windows for 172800 seconds. Set the epoch-second deadline to 0 to close.
 P22_MIGRATION_MODE=off
 P22_MIGRATION_UNTIL=0
 P22_MIGRATION_SHA256=
@@ -72,7 +73,8 @@ P22_COURSES=off
 P22_CAPSULE_V2=disabled
 P22_CAPSULE_V2_MIGRATION=disabled
 
-# D1-E0-R1, temporary closed ONREZA runtime. Set only after exact target readback.
+# D1-E0, temporary closed ONREZA runtime. Set only after exact target readback.
+# Issue A and B independently for 172800 seconds; each requires its own nonexpired deadline.
 # P22_E0_PROFILE=E0_PREFLIGHT
 # P22_E0_TARGET_BINDING=
 # P22_E0_PREFLIGHT_SHA256=
