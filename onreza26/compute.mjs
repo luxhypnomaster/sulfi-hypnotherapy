@@ -6,6 +6,7 @@ import {digest} from './core/contracts.mjs';
 import {probeSchema,schemaProfile} from './core/schema_profile.mjs';
 import {serviceAdmission} from './light.nrz-fn.mjs';
 import {migrationOperation} from './core/staging_migration.mjs';
+import {technicalWindowOpen} from './core/technical_window.mjs';
 import {driveOAuthBootstrap,driveSetupPath,driveBootstrapWindowMs} from './core/drive_oauth_bootstrap.mjs';
 import {driveRotationPinPath,driveRotationPinWindow,driveRotationPin} from './core/drive_rotation_pin.mjs';
 import {googleDriveOwner} from './adapters/drive_oauth_owner.mjs';
@@ -66,9 +67,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
     const blocked=serviceAdmission(env);
     if(blocked)return reply(503,blocked.body,blocked.headers);
    }
-   if (syntheticUntil !== null &&
-       (!Number.isSafeInteger(syntheticUntil) || syntheticUntil <= clock() ||
-        syntheticUntil > clock() + 1200)) {
+   if (syntheticUntil !== null && !technicalWindowOpen(syntheticUntil,clock())) {
     fail('STAGING_WINDOW_CLOSED',403);
    }
    if (req.url === '/_staging/ops/migrate') {
