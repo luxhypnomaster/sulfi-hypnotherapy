@@ -15,6 +15,7 @@ Duration? foregroundTransferRetryDelay(
         work['autoResume'] != true ||
         !const ['waiting_network', 'retry_scheduled'].contains(work['phase']) ||
         work['pauseReason'] == 'USER_PAUSED' ||
+        work['code'] == 'P22_MAINTENANCE' ||
         work['retryAtMs'] is! int) {
       continue;
     }

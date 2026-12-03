@@ -495,6 +495,9 @@ class P22PackageTransfer {
         final int next;
         final direct = offer;
         if (direct != null) {
+          // Local shared hint only: never wake P22 for each Drive chunk.
+          await client.checkMaintenance();
+          check();
           try {
             next = await directDrive!.upload(
               direct,

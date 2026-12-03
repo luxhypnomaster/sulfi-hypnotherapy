@@ -13,6 +13,7 @@ import 'p22_admin_overview.dart';
 import 'p22_admin_commands.dart';
 import 'p22_catalog_metadata.dart';
 import 'p22_metadata_journal.dart';
+import 'p22_maintenance.dart';
 import 'diary_api.dart';
 
 typedef P22MetadataCatalog = ({Map<String, dynamic> head, List<Map<String, dynamic>> items});
@@ -132,6 +133,56 @@ class P22StagingClient implements CatalogSnapshotTransport {
     }
   }
 
+  String _maintenanceKey(String account) =>
+      'p22-maintenance:${contentDigest([host, account])}';
+
+  // Shared by foreground and background clients through the existing SQLite
+  // app_settings store. This is a retry hint, never a permission or a lease.
+  Future<void> checkMaintenance() async {
+    final account = owner();
+    if (account == null || account == 'public') return;
+    final binding = (account, epoch());
+    final rows = await db.query(
+      'app_settings',
+      where: 'name=?',
+      whereArgs: [_maintenanceKey(account)],
+    );
+    _check(binding);
+    final raw = rows.firstOrNull?['value'];
+    final due = raw is String ? int.tryParse(raw) : null;
+    final now = _clock().millisecondsSinceEpoch;
+    // Ignore malformed/implausible hints after a wall-clock change.
+    if (due != null && due > now && due <= now + 900000) {
+      throw P22MaintenanceFailure(due);
+    }
+  }
+
+  Future<void> _rememberMaintenance(
+    (String, int) binding,
+    P22MaintenanceFailure failure,
+  ) async {
+    _check(binding);
+    await db.transaction((tx) async {
+      _check(binding);
+      final key = _maintenanceKey(binding.$1);
+      final rows = await tx.query(
+        'app_settings', where: 'name=?', whereArgs: [key],
+      );
+      final raw = rows.firstOrNull?['value'];
+      final old = raw is String ? int.tryParse(raw) : null;
+      final now = _clock().millisecondsSinceEpoch;
+      final due = old != null && old > failure.retryAtMs &&
+              old <= now + 900000
+          ? old
+          : failure.retryAtMs;
+      _check(binding);
+      await tx.insert('app_settings', {
+        'name': key, 'value': due.toString(),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      _check(binding);
+    });
+  }
+
   static Future<DiaryResponse> _sendHttp(String method, Uri uri,
       Map<String,String> headers, String? body) {
     final isPlan = const ['upload-plan','download-plan','course-admit']
@@ -150,7 +201,14 @@ class P22StagingClient implements CatalogSnapshotTransport {
     Map<String, dynamic> parameters,
     String bearer,
   ) async {
+    final account = owner();
+    if (account == null || account == 'public') {
+      throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
+    }
+    final binding = (account, epoch());
+    await checkMaintenance();
     await requireNetworkLease?.call();
+    _check(binding);
     final response = await _request(
       'POST',
       Uri.https(host, '/_staging/$route'),
@@ -158,6 +216,15 @@ class P22StagingClient implements CatalogSnapshotTransport {
       jsonEncode(parameters),
     ).timeout(_timeout(route));
     await requireNetworkLease?.call();
+    _check(binding);
+    final maintenance = P22MaintenanceFailure.fromResponse(
+      response, _clock().millisecondsSinceEpoch,
+    );
+    if (maintenance != null) {
+      await _rememberMaintenance(binding, maintenance);
+      _check(binding);
+      throw maintenance;
+    }
     if (response.status != 200) {
       var code = 'P22_UNAVAILABLE';
       try {
@@ -229,6 +296,8 @@ class P22StagingClient implements CatalogSnapshotTransport {
       throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
     }
     final binding = (account, epoch());
+    await checkMaintenance();
+    _check(binding);
     if (_binding != binding) {
       _binding = binding;
       _session = null;

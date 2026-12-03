@@ -1,0 +1,5 @@
+# U2-C / P22 maintenance client foundation (partial)
+Base S4 957c91041fb36de92a56f07a64c91b8bced5cdbf. Client-only branch; no server changes.
+Implemented: explicit 503 P22_MAINTENANCE parser, bounded Retry-After, durable owner+P22 endpoint cooldown using existing app_settings, pre-auth and pre-RPC guard, existing queue retry_scheduled with untouched jobRetries, no manual retry before due, foreground retry window skips maintenance, direct Drive upload checks local cooldown at chunk boundary without new network request. Existing request/receipt and owner guard kept.
+Tests added: parser/owner isolation/fresh client/expiry/seven planned failures with exhausted normal retry budget and preserved queued state. NOT_RUN: Flutter/Dart unavailable in local environment. Provider/Android physical checks, shared cooldown under concurrent isolates, native scheduling and UI remain to be verified. No claim of full U2-C acceptance.
+Open: admin timing/status and urgent announcement behavior, safe native job retry timing, nonqueued error paths, long outage admission renewal and full E2E. Do not merge until reviewed targeted CI. GAS6 unchanged.

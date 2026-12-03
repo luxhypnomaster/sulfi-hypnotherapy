@@ -108,7 +108,7 @@ class AlchemistHttp {
             'location': value,
           if (response.headers.contentType?.mimeType case final String mime)
             'content-type': mime,
-          for (final name in ['content-range', 'range'])
+          for (final name in ['content-range', 'range', 'retry-after'])
             if (response.headers.value(name) case final String value)
               name: value,
         },
