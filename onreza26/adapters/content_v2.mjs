@@ -1,0 +1,338 @@
+import {digest,validateSnapshot} from '../core/contracts.mjs';
+import {blobFile,capability,descriptorFields,descriptorValid,exactPin,fields,inspectMeta,same,sha} from '../core/capsule_meta_v2.mjs';
+import {identifier,packageMediaReceiptKey,packageScope,revisionId} from '../core/package_manifest.mjs';
+import {metadataProjection,metadataRevision} from '../core/catalog_metadata.mjs';
+import {checkSession,fail} from '../core/security.mjs';
+import {packageTtlSec,v2Operation} from './package_admission.mjs';
+import {recordProgramInstall,recordProgramRelease} from './admin_facts.mjs';
+
+const publisher=role=>['OWNER','ADMIN'].includes(role);
+const receipt=async(db,key)=>(await db.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[key])).rows[0];
+const insertReceipt=(db,key,fingerprint,payload)=>db.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3)',[key,fingerprint,payload]);
+const owner=actor=>[actor.uid,actor.iid,actor.roleVersion,actor.installationGeneration];
+const keyOf=(actor,operationId)=>[actor.uid,actor.iid,operationId];
+const fileDescriptor=file=>Object.fromEntries(descriptorFields.map(key=>[key,file[key]]));
+const alias=file=>blobFile(file).contentId;
+const blobKey=(scope,file)=>[scope,file.sha256,file.byteLength];
+const courseKey=(course,stepId,pin)=>({courseId:course.contentId,courseRevisionId:course.revisionId,stepId,pin});
+const installedKey=(actor,course)=>'v2-course-installed:'+digest([owner(actor),course]);
+const ref=({contentId,revisionId,sha256})=>({contentId,revisionId,sha256});
+const serial=error=>['40001','23505','40P01'].includes(error?.code);
+
+export class ContentV2 {
+ constructor(repository,admission,store) { Object.assign(this,{repository,admission,store}); }
+
+ async #actor(db,claims,write=false) {
+  const actor=await this.repository.lockedSession(claims.sid,db);
+  checkSession(actor,claims,this.repository.clock());
+  if (write && !publisher(actor.role)) fail('PUBLISH_DENIED',403);
+  return actor;
+ }
+ async #head(db,scope,{lock=false,expected}={}) {
+  const row=(await db.query('SELECT version,payload FROM p22_stage26.heads WHERE scope=$1'+(lock?' FOR UPDATE':''),[scope])).rows[0];
+  if (row && (Number(row.version)!==row.payload.catalogRevision || row.payload.scope!==scope)) fail('HEAD_INTEGRITY_FAILURE');
+  if (expected!==undefined && (row?.payload.snapshotId??null)!==expected) fail('V2_HEAD_CHANGED',409);
+  return row?.payload??null;
+ }
+ async #snapshot(db,head) {
+  return head ? this.repository.catalogSnapshot(db,head) : {items:[]};
+ }
+ async #meta(db,scope,pin) {
+  const row=(await db.query(`SELECT sha256,closure_hash,payload FROM p22_stage26.v2_meta
+   WHERE scope=$1 AND content_id=$2 AND revision_id=$3`,[scope,pin.contentId,pin.revisionId])).rows[0];
+  if (!row || row.sha256!==pin.sha256 || row.closure_hash!==pin.closureHash ||
+      digest(row.payload)!==pin.sha256 || row.payload.closureHash!==pin.closureHash || row.payload.scope!==scope) {
+   fail('V2_META_PIN_INVALID',409);
+  }
+  const refs=(await db.query(`SELECT sha256,byte_length FROM p22_stage26.v2_blob_refs
+   WHERE scope=$1 AND content_id=$2 AND revision_id=$3 ORDER BY sha256`,[scope,pin.contentId,pin.revisionId])).rows;
+  if (!same(refs.map(row=>[row.sha256,Number(row.byte_length)]),row.payload.files.map(file=>[file.sha256,file.byteLength]))) fail('V2_META_PIN_INVALID',409);
+  return row.payload;
+ }
+ async #blob(db,scope,file,lock=false) {
+  const row=(await db.query(`SELECT * FROM p22_stage26.v2_blobs WHERE scope=$1 AND sha256=$2`+(lock?' FOR UPDATE':''),[scope,file.sha256])).rows[0];
+  if (row && (row.mime!==file.mime || Number(row.byte_length)!==file.byteLength)) fail('V2_BLOB_DESCRIPTOR_CONFLICT',409);
+  return row;
+ }
+ async #locator(db,file) {
+  return (await db.query(`SELECT drive_file_id FROM p22_stage26.published_media
+   WHERE content_id=$1 AND revision_id=$2 AND sha256=$2 AND byte_length=$3 AND mime=$4`,
+  [alias(file),file.sha256,file.byteLength,file.mime])).rows[0]?.drive_file_id;
+ }
+ async #available(db,scope,file,{checkStorage=false}={}) {
+  const row=await this.#blob(db,scope,file);
+  const locator=row?.storage_version && !row.lease && await this.#locator(db,file);
+  if (!locator) fail('V2_BLOB_UNAVAILABLE',409);
+  if (checkStorage && await (await this.store()).verifiedObjectVersion(locator,file)!==row.storage_version) {
+   fail('V2_STORAGE_VERSION_CHANGED',409);
+  }
+  return row.storage_version;
+ }
+ async #saveBinding(db,scope,file,fileId,version) {
+  // One stable transport alias per scope/hash. Logical ids and historical META refs remain untouched.
+  const result=await db.query(`INSERT INTO p22_stage26.published_media VALUES($1,$2,$2,$3,$4,$5)
+   ON CONFLICT(content_id,revision_id) DO UPDATE SET drive_file_id=excluded.drive_file_id
+   WHERE published_media.sha256=excluded.sha256 AND published_media.byte_length=excluded.byte_length
+   AND published_media.mime=excluded.mime RETURNING drive_file_id`,[alias(file),file.sha256,file.byteLength,file.mime,fileId]);
+  if (!result.rows.length) fail('V2_BLOB_DESCRIPTOR_CONFLICT',409);
+  await db.query(`UPDATE p22_stage26.v2_blobs SET storage_version=$4,lease=NULL
+   WHERE scope=$1 AND sha256=$2 AND byte_length=$3`,[...blobKey(scope,file),version]);
+ }
+ async #version(fileId,file) {
+  if (!fileId) return null;
+  try {return await (await this.store()).verifiedObjectVersion(fileId,file);}
+  catch (error) {if (error.code==='DRIVE_FILE_NOT_FOUND') return null;throw error;}
+ }
+ async #reserve(db,actor,scope,file,operationId,expiresAt) {
+  await db.query(`INSERT INTO p22_stage26.v2_blobs(scope,sha256,byte_length,mime) VALUES($1,$2,$3,$4)
+   ON CONFLICT DO NOTHING`,[...blobKey(scope,file),file.mime]);
+  const row=await this.#blob(db,scope,file,true);
+  if (row.storage_version) {
+   const locator=await this.#locator(db,file),version=await this.#version(locator,file);
+   if (version) {
+    if (version!==row.storage_version) await this.#saveBinding(db,scope,file,locator,version);
+    return false;
+   }
+  }
+  if (row.lease) {
+   const old=(await db.query(`SELECT a.cancelled,m.drive_file_id FROM p22_stage26.package_admissions a
+    LEFT JOIN p22_stage26.package_media m ON (a.uid,a.iid,a.operation_id,m.sha256)=(m.uid,m.iid,m.operation_id,$4)
+    WHERE (a.uid,a.iid,a.operation_id)=($1,$2,$3)`,[...row.lease.actor.slice(0,2),row.lease.operationId,file.sha256])).rows[0];
+   // A previous response may have been lost after the provider committed exactly these bytes.
+   if (row.lease.expiresAt>this.repository.clock() && old && !old.cancelled) fail('V2_BLOB_LEASE_HELD',409);
+   const version=await this.#version(old?.drive_file_id,file);
+   if (version) {
+    await this.#saveBinding(db,scope,file,old.drive_file_id,version);
+    return false;
+   }
+  }
+  await db.query(`UPDATE p22_stage26.v2_blobs SET lease=$4
+   WHERE scope=$1 AND sha256=$2 AND byte_length=$3`,[...blobKey(scope,file),{actor:owner(actor),operationId,expiresAt}]);
+  return true;
+ }
+ async #load(db,actor,operationId) {
+  const row=(await db.query(`SELECT * FROM p22_stage26.v2_plans
+   WHERE (uid,iid,operation_id)=($1,$2,$3)`,keyOf(actor,operationId))).rows[0];
+  if (!row) fail('V2_PLAN_NOT_FOUND',404);
+  if (Number(row.role_version)!==actor.roleVersion || Number(row.installation_generation)!==actor.installationGeneration) fail('V2_PLAN_REVOKED',403);
+  if (digest(row.payload)!==row.plan_hash || !same(row.payload.actor,owner(actor))) fail('V2_PLAN_INTEGRITY');
+  return row;
+ }
+ async #stillCurrent(db,row) {
+  const p=row.payload;
+  if (row.cancelled || p.expiresAt<=this.repository.clock()) fail('V2_PLAN_EXPIRED',409);
+  await this.#head(db,p.scope,{expected:p.snapshotId});
+  if (p.transfer) {
+   const packet=(await db.query(`SELECT cancelled FROM p22_stage26.package_admissions
+    WHERE (uid,iid,operation_id)=($1,$2,$3)`,[p.actor[0],p.actor[1],p.operationId])).rows[0];
+   if (!packet || packet.cancelled) fail('V2_PLAN_CANCELLED',409);
+  }
+ }
+ async #assertPreviousSteps(db,actor,course) {
+  if (!course) return;
+  for (const previous of course.previous) {
+   if (!await receipt(db,installedKey(actor,previous))) fail('COURSE_PREVIOUS_INSTALL_REQUIRED',409);
+  }
+ }
+ async #selectCourse(db,actor,snapshot,q) {
+  const course=snapshot.items.find(item=>item.contentId===q.courseId && item.course?.schemaVersion===2);
+  if (!course || course.revisionId!==q.courseRevisionId) fail('COURSE_REVISION_CHANGED',409);
+  const index=course.course.programs.findIndex(step=>step.stepId===q.stepId);
+  if (index<0) fail('COURSE_STEP_NOT_FOUND',404);
+  const picked=course.course.programs[index],earlier=course.course.programs.slice(0,index);
+  const pins=step=>courseKey(course,step.stepId,step.pin);
+  const courseStep={...pins(picked),previous:earlier.map(pins)};
+  await this.#assertPreviousSteps(db,actor,courseStep);
+  return courseStep;
+ }
+ async #plan(claims,q,direction,byCourse) {
+  const write=direction==='upload';
+  if (!identifier(q?.requestId) || !((revisionId(q.snapshotId)) || (write && q.snapshotId===null))) fail('V2_PLAN_INVALID',422);
+  if (write ? !fields(q,'scope','requestId','snapshotId','contentId','meta') :
+   !fields(q,'scope','requestId','snapshotId','present',...(byCourse?['courseId','courseRevisionId','stepId']:['pin'])) ||
+   !Array.isArray(q.present) || q.present.length>64 || q.present.some(f=>!descriptorValid(f)) ||
+   new Set(q.present.map(file=>file.sha256)).size!==q.present.length ||
+   (byCourse? !identifier(q.courseId) || !identifier(q.stepId) || !sha(q.courseRevisionId) : !exactPin(q.pin))) fail('V2_PLAN_INVALID',422);
+  return this.repository.transaction(async db=>{
+   const actor=await this.#actor(db,claims,write);
+   const head=await this.#head(db,q.scope,{lock:write,expected:q.snapshotId});
+   const operationId='p22-v2-'+digest([owner(actor),direction,byCourse,q.requestId]);
+   const saved=(await db.query(`SELECT fingerprint FROM p22_stage26.v2_plans
+    WHERE (uid,iid,operation_id)=($1,$2,$3)`,keyOf(actor,operationId))).rows[0];
+   if (saved) {
+    if (saved.fingerprint!==digest(q)) fail('IDEMPOTENCY_CONFLICT',409);
+    const row=await this.#load(db,actor,operationId);
+    await this.#stillCurrent(db,row);
+    return this.#view(row);
+   }
+   const snapshot=await this.#snapshot(db,head);
+   let pin,meta,course=null;
+   if (write) {
+    ({pin,payload:meta}=inspectMeta(q.scope,q.contentId,q.meta));
+    const old=snapshot.items.find(item=>item.contentId===q.contentId);
+    if (old && !old.capsuleV2) fail('V2_LEGACY_ID_IN_USE',409);
+   } else {
+    if (byCourse) course=await this.#selectCourse(db,actor,snapshot,q);
+    pin=course?.pin??q.pin;
+    const item=snapshot.items.find(item=>item.contentId===pin.contentId && item.revisionId===pin.revisionId);
+    if (!item || item.sha256!==pin.sha256 || item.capsuleV2?.closureHash!==pin.closureHash) fail('V2_NOT_PUBLISHED',403);
+    meta=await this.#meta(db,q.scope,pin);
+   }
+   const versions={},missing=[],reused=[],expiresAt=this.repository.clock()+packageTtlSec;
+   const present=new Map(q.present?.map(file=>[file.sha256,file]));
+   for (const file of meta.files) {
+    if (write) {
+     (await this.#reserve(db,actor,q.scope,file,operationId,expiresAt)?missing:reused).push(file);
+    } else {
+     // A local exact-byte hint suppresses transfer, but only after complete graph and ACL resolution.
+     versions[file.sha256]=await this.#available(db,q.scope,file,{checkStorage:!same(present.get(file.sha256),file)});
+     (same(present.get(file.sha256),file)?reused:missing).push(file);
+    }
+   }
+   let transfer=null;
+   if (missing.length) {
+    const manifest={schemaVersion:1,...(write?{}:{root:ref(pin)}),files:missing.map(blobFile)};
+    transfer={operationId,direction,...(write?{}:{snapshotId:q.snapshotId}),manifestHash:digest(manifest),manifest};
+    await this.admission.admitV2(db,actor,transfer,expiresAt);
+   }
+   const payload={capability,operationId,direction,scope:q.scope,snapshotId:q.snapshotId,actor:owner(actor),
+    expiresAt,pin,meta,course,missing,reused,transfer,versions};
+   const planHash=digest(payload);
+   await db.query(`INSERT INTO p22_stage26.v2_plans(uid,iid,operation_id,fingerprint,plan_hash,payload,role_version,installation_generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [...keyOf(actor,operationId),digest(q),planHash,payload,actor.roleVersion,actor.installationGeneration]);
+   return this.#view({plan_hash:planHash,payload});
+  });
+ }
+ #view(row) {
+  const {actor,expiresAt,course,versions,...view}=row.payload;
+  const {previous,...courseView}=course??{};
+  return {...view,expiresAt:expiresAt*1000,course:course?courseView:null,planHash:row.plan_hash};
+ }
+ async validateTransfer(db,actor,admission) {
+  const row=await this.#load(db,actor,admission.operation_id),p=row.payload;
+  await this.#stillCurrent(db,row);
+  if (!same(p.transfer,admission.manifest) || p.transfer.manifestHash!==admission.manifest_hash) fail('V2_PLAN_INTEGRITY');
+  if (p.direction==='download') {
+   for (const file of p.missing) if (await this.#available(db,p.scope,file)!==p.versions[file.sha256]) fail('V2_STORAGE_VERSION_CHANGED',409);
+  } else {
+   const done=await receipt(db,packageMediaReceiptKey(actor,p.operationId));
+   if (!done) for (const file of p.missing) {
+    const blob=await this.#blob(db,p.scope,file);
+    if (!same(blob?.lease,{actor:owner(actor),operationId:p.operationId,expiresAt:p.expiresAt})) fail('V2_LEASE_LOST',409);
+   }
+  }
+ }
+ async commitBlob(db,actor,admit,file,driveId) {
+  const row=await this.#load(db,actor,admit.operationId),p=row.payload;
+  const blob=await this.#blob(db,p.scope,file,true);
+  if (!same(blob?.lease,{actor:owner(actor),operationId:p.operationId,expiresAt:p.expiresAt})) fail('V2_LEASE_LOST',409);
+  const version=await (await this.store()).verifiedObjectVersion(driveId,file);
+  await this.#saveBinding(db,p.scope,file,driveId,version);
+ }
+
+ async #finish(claims,q,action) {
+  const install=action==='install', publish=action==='publish';
+  if (!fields(q,'scope','operationId','planHash','transferReceiptId',...(install?['localCommit']:publish?['requestId','expectedRevision']:[])) ||
+   !v2Operation(q.operationId) || !sha(q.planHash) ||
+   !(q.transferReceiptId===null || /^package-media:[a-f0-9]{64}$/.test(q.transferReceiptId)) ||
+   (publish && (!Number.isSafeInteger(q.expectedRevision) || q.expectedRevision<0 || !identifier(q.requestId)))) fail('V2_FINALIZE_INVALID',422);
+  return this.repository.transaction(async db=>{
+   const actor=await this.#actor(db,claims,!install),row=await this.#load(db,actor,q.operationId),p=row.payload;
+   if (row.plan_hash!==q.planHash || (install?'download':'upload')!==p.direction || q.scope!==p.scope) fail('V2_PLAN_MISMATCH',409);
+   const key=publish?'v2-publish:'+digest([owner(actor),q.requestId]) : `v2-${action}:`+digest([owner(actor),p.operationId]);
+   const prior=await receipt(db,key);
+   if (prior) {
+    if (prior.fingerprint!==digest(q)) fail('IDEMPOTENCY_CONFLICT',409);
+    return prior.payload;
+   }
+   const head=await this.#head(db,q.scope,{lock:publish,expected:p.snapshotId});
+   await this.#stillCurrent(db,row);
+   if (p.transfer) {
+    const transferId=packageMediaReceiptKey(actor,p.operationId),closed=await receipt(db,transferId);
+    if (q.transferReceiptId!==transferId || closed?.fingerprint!==p.transfer.manifestHash || !same(closed.payload,
+     {receiptId:transferId,operationId:p.operationId,manifestHash:p.transfer.manifestHash,direction:p.direction,files:p.missing.length,verified:true})) {
+     fail('V2_TRANSFER_RECEIPT_REQUIRED',409);
+    }
+   } else if (q.transferReceiptId!==null) fail('V2_TRANSFER_RECEIPT_UNEXPECTED',422);
+   if (install) {
+    for (const file of p.meta.files) {
+     if (await this.#available(db,p.scope,file)!==p.versions[file.sha256]) fail('V2_STORAGE_VERSION_CHANGED',409);
+    }
+    const wanted={pin:p.pin,files:p.meta.files,atomicCommit:true};
+    if (!same(wanted,q.localCommit)) fail('V2_LOCAL_COMMIT_MISMATCH',409);
+    if (p.course) await this.#assertPreviousSteps(db,actor,p.course);
+   } else {
+    // Receipts attest the entire closure, including all-reuse and each already present object.
+    const files=p.meta.files;
+    for (let i=0;i<files.length;i+=4) {
+     await Promise.all(files.slice(i,i+4).map(file=>this.#available(db,p.scope,file,{checkStorage:true})));
+    }
+   }
+   let publicationHead;
+   if (publish) {
+    const ready=await receipt(db,'v2-prepare:'+digest([owner(actor),p.operationId]));
+    if (!ready || ready.payload?.planHash!==q.planHash || ready.payload.transferReceiptId!==q.transferReceiptId) fail('V2_PREPARATION_REQUIRED',409);
+    if ((head?.catalogRevision??0)!==q.expectedRevision) fail('REVISION_CONFLICT',409);
+    publicationHead=await this.#publish(db,p,head);
+   }
+   const payload={source:'authoritative-sql',status:install?'INSTALLED':publish?'PUBLISHED':'VERIFIED',receiptId:key,
+    operationId:p.operationId,planHash:q.planHash,pin:p.pin,transferReceiptId:q.transferReceiptId,
+    ...(publish?{head:publicationHead}:install?{localEvidence:'client-reported-atomic-commit'}:{})};
+   if (install && p.course) {
+    const {previous,...current}=p.course,installation=installedKey(actor,current);
+    await db.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[installation,digest(current),payload]);
+   }
+   await insertReceipt(db,key,digest(q),payload);
+   if (publish) await recordProgramRelease(this.repository,db,actor,p.pin,p.meta);
+   if (install) await recordProgramInstall(this.repository,db,actor,payload,{pin:p.pin});
+   return payload;
+  });
+ }
+ async #publish(db,p,head) {
+  const snapshot=await this.#snapshot(db,head),old=snapshot.items.find(item=>item.contentId===p.pin.contentId);
+  if (old && !old.capsuleV2) fail('V2_LEGACY_ID_IN_USE',409);
+  if (old && old.revisionId===p.pin.revisionId && old.sha256===p.pin.sha256) return head;
+  if (snapshot.items.some(item=>item.dependencies.some(dep=>dep.contentId===p.pin.contentId))) fail('V2_ACTIVE_DEPENDENT',409);
+  const pin=p.pin,metadata=metadataProjection(old),{metadataRevisionId,...rest}=metadata;
+  const item={...ref(pin),title:p.meta.title,dependencies:[],capsuleV2:{closureHash:pin.closureHash,roots:p.meta.roots}};
+  if (metadataRevisionId!==undefined) Object.assign(item,rest,{metadataRevisionId:metadataRevision(p.scope,item,rest)});
+  await db.query(`INSERT INTO p22_stage26.v2_meta VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+   [p.scope,pin.contentId,pin.revisionId,pin.sha256,pin.closureHash,p.meta]);
+  for (const file of p.meta.files) await db.query(`INSERT INTO p22_stage26.v2_blob_refs VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
+   [p.scope,pin.contentId,pin.revisionId,file.sha256,file.byteLength]);
+  await this.#meta(db,p.scope,pin);
+  const next={schemaVersion:1,scope:p.scope,catalogRevision:(head?.catalogRevision??0)+1,
+   createdAt:new Date(this.repository.clock()*1000).toISOString(),items:old?snapshot.items.map(x=>x===old?item:x):[...snapshot.items,item]};
+  validateSnapshot(next);
+  return this.repository.commitCatalogSnapshot(db,next);
+ }
+
+ async courseStatus(db,actor,head,entry) {
+  const installations=[];
+  for (const step of entry.course.programs) {
+   const installed=await receipt(db,installedKey(actor,courseKey(entry,step.stepId,step.pin)));
+   installations.push({stepId:step.stepId,receipt:installed?.payload??null});
+  }
+  return {source:'authoritative-sql',head,entry,installations,
+   nextInstallationStepId:installations.find(step=>!step.receipt)?.stepId??null};
+ }
+ async assertCoursePins(db,snapshot,entry) {
+  const unique=new Map();
+  for (const {pin,programId} of entry.course.programs) {
+   const item=snapshot.items.find(item=>item.contentId===pin.contentId);
+   if (!item?.capsuleV2 || item.revisionId!==pin.revisionId || item.sha256!==pin.sha256 ||
+       item.capsuleV2.closureHash!==pin.closureHash || item.capsuleV2.roots?.[0]?.logicalId!==programId) fail('COURSE_PROGRAM_NOT_CURRENT',409);
+   const meta=await this.#meta(db,snapshot.scope,pin);
+   for (const file of meta.files) unique.set(file.sha256,file);
+  }
+  const files=[...unique.values()];
+  for (let i=0;i<files.length;i+=4) await Promise.all(files.slice(i,i+4).map(file=>this.#available(db,snapshot.scope,file,{checkStorage:true})));
+ }
+ async handle(claims,action,q) {
+  if (q.scope!==packageScope) fail('SCOPE_DENIED',403);
+  try {
+   if (['upload-plan','download-plan','course-admit'].includes(action)) return await this.#plan(claims,q,action==='upload-plan'?'upload':'download',action==='course-admit');
+   return await this.#finish(claims,q,action);
+  } catch (error) {if (serial(error)) fail('V2_CONCURRENT_WRITE',409);throw error;}
+ }
+}

@@ -1,0 +1,173 @@
+import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {digest} from '../core/contracts.mjs';
+import {fail} from '../core/security.mjs';
+
+const schema = 'p22_stage26';
+const migrations = {
+ '001': ['001_staging.sql',['identities','authority','installations','sessions','snapshots','heads','receipts','outbox']],
+ '002': ['002_billing_cache.sql',['billing_cache']],
+ '003': ['003_installation_authority.sql',['installation_security']],
+ '005': ['005_package_admission.sql',['package_admissions']],
+ '006': ['006_package_media.sql',['package_media','published_media','catalog_media_revisions']],
+ '007': ['007_capsules_v2.sql',['capsule_proof_jobs','v2_blobs','v2_meta','v2_blob_refs','v2_plans']],
+ '008': ['008_admin_v1.sql',['admin_tracking','admin_drive_observations','admin_accounts','admin_account_rollups','admin_transfer_facts','admin_programs',
+  'admin_program_releases','admin_rating_epochs','admin_install_releases','admin_program_installs','admin_rating_events',
+  'admin_rating_votes','admin_contact_events','admin_contact_ack','admin_rate','admin_incidents','admin_incident_ack']],
+};
+const excluded = new Set(['drive_oauth_vault']);
+const mandatory = new Set(['001','003']);
+export const securityTables = ['identities','authority','installations','installation_security'];
+const sha = value => createHash('sha256').update(value).digest('hex');
+const maxRows = 250000;
+const maxBytes = 32 * 1024 * 1024;
+
+async function profiles(ids) {
+ return Promise.all(ids.map(async id => {
+  const script=await readFile(new URL('../sql/'+migrations[id][0],import.meta.url),'utf8');
+  return {id,sha256:sha(script),script};
+ }));
+}
+
+async function inventory(db) {
+ return (await db.query(`SELECT c.relname AS name,c.relkind AS kind FROM pg_class c
+ JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1
+ AND c.relkind IN ('r','p','v','m','f','S') ORDER BY c.relname`,[schema])).rows;
+}
+
+async function layout(db) {
+ const result=await db.query(`SELECT c.relname name,
+  ARRAY(SELECT format('%s|%s|%s|%s|%s|%s',a.attname,format_type(a.atttypid,a.atttypmod),
+    a.attnotnull,a.attidentity,a.attgenerated,pg_get_expr(d.adbin,d.adrelid))
+   FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+   WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum) columns,
+  ARRAY(SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid=c.oid ORDER BY conname) constraints,
+  ARRAY(SELECT pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid=c.oid ORDER BY indexrelid::regclass::text) indexes,
+  ARRAY(SELECT pg_get_triggerdef(oid) || '|' || tgenabled::text || '|' || pg_get_functiondef(tgfoid)
+    FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal ORDER BY tgname) triggers
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname=$1 AND c.relkind='r' ORDER BY c.relname`,[schema]);
+ return result.rows.filter(row=>!excluded.has(row.name));
+}
+
+function orderOf(ids) {
+ return ids.flatMap(id=>migrations[id][1]);
+}
+
+async function captureRows(db,names) {
+ let count=0,bytes=0;
+ const tables={};
+ for (const name of names) {
+  // Keep the PostgreSQL representation, including exact bigint and numeric
+  // literals. JavaScript never rounds a value while restoring these rows.
+  const source=name==='package_media'
+   ? `(SELECT uid,iid,operation_id,sha256,drive_file_id,NULL::text AS encrypted_session,verified,delivered_offset FROM ${schema}.${name})`
+   : `${schema}.${name}`;
+  const result=await db.query(`SELECT row_to_json(t)::text AS row FROM ${source} t
+    ORDER BY row_to_json(t)::text COLLATE "C" LIMIT $1`,[maxRows-count+1]);
+  count+=result.rows.length;
+  bytes+=result.rows.reduce((sum,row)=>sum+Buffer.byteLength(row.row),0);
+  if(count>maxRows || bytes>maxBytes) fail('BACKUP_SQL_LIMIT',422);
+  tables[name]=result.rows.map(row=>row.row);
+ }
+ return tables;
+}
+
+export async function capturePostgres(repository,authorize) {
+ const db=await repository.pool.connect();
+ try {
+  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  await authorize(db);
+  await db.query("SET LOCAL TIME ZONE 'UTC'");
+  const objects=await inventory(db);
+  const known=Object.values(migrations).flatMap(value=>value[1]);
+  if(objects.some(({name,kind})=>!(kind==='r' && (known.includes(name)||excluded.has(name))) &&
+    !(kind==='S' && name==='outbox_id_seq'))) fail('BACKUP_SCHEMA_UNSUPPORTED',422);
+  const present=new Set(objects.filter(({kind})=>kind==='r').map(({name})=>name));
+  const ids=Object.keys(migrations).filter(id=>migrations[id][1].some(name=>present.has(name)));
+  const names=orderOf(ids);
+  if([...mandatory].some(id=>!ids.includes(id)) || names.some(name=>!present.has(name)) ||
+      (ids.includes('006')&&!ids.includes('005')) || (ids.includes('007')&&!ids.includes('006'))) fail('BACKUP_SCHEMA_INCOMPLETE',422);
+  const server=(await db.query('SHOW server_version_num')).rows[0].server_version_num;
+  const sequence=(await db.query('SELECT last_value::text,is_called FROM p22_stage26.outbox_id_seq')).rows[0];
+  const snapshot={format:'p22-postgres-v1',schema,serverMajor:Math.floor(Number(server)/10000),
+   migrations:(await profiles(ids)).map(({id,sha256})=>({id,sha256})),layout:await layout(db),
+   sequence,tables:await captureRows(db,names)};
+  await db.query('COMMIT');
+  return snapshot;
+ } catch (error) {
+  await db.query('ROLLBACK').catch(()=>{});
+  throw error;
+ } finally {
+  db.release();
+ }
+}
+
+export async function restorePostgres(snapshot,db) {
+ const ids=snapshot?.migrations?.map(m=>m.id);
+ if(snapshot?.format!=='p22-postgres-v1' || snapshot.schema!==schema || !Array.isArray(ids) ||
+    [...mandatory].some(id=>!ids.includes(id)) ||
+    JSON.stringify(ids)!==JSON.stringify(Object.keys(migrations).filter(id=>ids.includes(id)))) {
+  fail('RESTORE_SCHEMA_UNSUPPORTED',422);
+ }
+ const definitions=await profiles(ids);
+ if(definitions.some((m,index)=>m.sha256!==snapshot.migrations[index].sha256) ||
+    JSON.stringify(Object.keys(snapshot.tables).sort())!==JSON.stringify(orderOf(ids).sort())) fail('RESTORE_SCHEMA_MISMATCH',422);
+ await db.query('BEGIN');
+ try {
+  // This guard is in addition to the worker using a newly created local DB.
+  if((await db.query('SELECT 1 FROM pg_namespace WHERE nspname=$1',[schema])).rows.length) fail('RESTORE_TARGET_EXISTS',409);
+  await db.query("SET LOCAL TIME ZONE 'UTC'");
+  for(const definition of definitions) await db.exec(definition.script);
+  if(digest(await layout(db))!==digest(snapshot.layout)) fail('RESTORE_LAYOUT_MISMATCH',422);
+  for(const name of orderOf(ids)) {
+   const identity=name==='outbox'?' OVERRIDING SYSTEM VALUE':'';
+   // Use only known migration identifiers. Archive rows are bound parameters.
+   const rows=snapshot.tables[name];
+   for(let index=0;index<rows.length;index+=200) {
+    await db.query(`INSERT INTO ${schema}.${name}${identity}
+      SELECT entry.* FROM jsonb_populate_recordset(NULL::${schema}.${name},$1::jsonb) entry`,
+     ['['+rows.slice(index,index+200).join(',')+']']);
+   }
+  }
+  const readBack=await captureRows(db,orderOf(ids));
+  for (const name of orderOf(ids)) {
+   // PostgreSQL may normalize nested JSON types on INSERT. Compare exact
+   // row JSON for the known schema while still preserving large integers.
+   if(JSON.stringify(readBack[name])!==JSON.stringify(snapshot.tables[name])) fail('RESTORE_ROWS_MISMATCH',422);
+  }
+  // Security data is verified above. Restored grants never become effective.
+  await db.exec(`UPDATE ${schema}.authority SET role='CLIENT', role_version=role_version+1, can_manage_subordinate_roles=false;
+   UPDATE ${schema}.sessions SET revoked=true;
+   INSERT INTO ${schema}.installation_security(iid,blocked,generation)
+    SELECT iid,true,1 FROM ${schema}.installations
+    ON CONFLICT (iid) DO UPDATE SET blocked=true,generation=installation_security.generation+1;
+   UPDATE ${schema}.outbox SET state='DELIVERED',payload=NULL;`);
+  if(!/^[1-9][0-9]{0,18}$/.test(snapshot.sequence?.last_value??'') || typeof snapshot.sequence.is_called!=='boolean') {
+   fail('RESTORE_SEQUENCE_MISMATCH',422);
+  }
+  await db.query(`SELECT setval(pg_get_serial_sequence('${schema}.outbox','id'),
+   GREATEST($1::bigint,COALESCE(MAX(id),0)),$2::boolean OR MAX(id) IS NOT NULL) FROM ${schema}.outbox`,
+   [snapshot.sequence.last_value,snapshot.sequence.is_called]);
+  if(ids.includes('005')) await db.exec(`UPDATE ${schema}.package_admissions SET cancelled=true`);
+  if(ids.includes('007')) await db.exec(`UPDATE ${schema}.v2_plans SET cancelled=true;
+   UPDATE ${schema}.v2_blobs SET lease=NULL;
+   UPDATE ${schema}.capsule_proof_jobs SET state='rejected',error='CAPSULE_RESTORE_REAUTHORIZE',
+    lease_id=NULL,lease_until=0 WHERE state IN ('pending','retry','running');`);
+  if(ids.includes('002')) await db.exec(`UPDATE ${schema}.billing_cache SET lease_id=NULL,lease_until=0`);
+  if(ids.includes('008')) await db.exec(`UPDATE ${schema}.admin_account_rollups SET dirty=true;
+   UPDATE ${schema}.admin_drive_observations SET lease_id=NULL,lease_until_ms=0`);
+  const counts=(await db.query(`SELECT
+   (SELECT count(*)::int FROM ${schema}.authority WHERE role<>'CLIENT' OR can_manage_subordinate_roles) AS "activePrivileges",
+   (SELECT count(*)::int FROM ${schema}.sessions WHERE NOT revoked) AS "activeSessions",
+   (SELECT count(*)::int FROM ${schema}.installations i LEFT JOIN ${schema}.installation_security s ON s.iid=i.iid
+    WHERE s.blocked IS DISTINCT FROM true) AS "unblockedInstallations"`)).rows[0];
+  if(Object.values(counts).some(n=>n!==0)) fail('RESTORE_AUTHORITY_NOT_QUARANTINED');
+  await db.query('COMMIT');
+  return {schema:snapshot.schema,rows:Object.fromEntries(Object.entries(snapshot.tables).map(([k,v])=>[k,v.length])),
+   databaseVerified:true,...counts};
+ } catch(error) {
+  await db.query('ROLLBACK').catch(()=>{});
+  throw error;
+ }
+}
