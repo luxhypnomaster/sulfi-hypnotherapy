@@ -61,7 +61,7 @@ test('HTTP exact download admission uses current verified SQL snapshot and statu
  const reader=await f.repo.restore(f.proof('synthetic-reader'),'reader-install','reader-login',{allowNew:true});
  const token=sign(f.claims(reader),f.key);
  const gate=new PackageAdmission(f.repo);
- const server=createServer(handler({repository:f.repo,identityKey:f.identityKey,sessionKey:f.key,
+ const server=createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},repository:f.repo,identityKey:f.identityKey,sessionKey:f.key,
   enabled:true,clock:f.clock,packageGate:gate}));
  server.listen(0,'127.0.0.1');
  await once(server,'listening');

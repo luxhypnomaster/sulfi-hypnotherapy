@@ -25,14 +25,16 @@ class AlchemistHttp {
     String method,
     Uri uri,
     Map<String, String> headers,
-    String? body,
-  ) async {
+    String? body, {
+    int maxBytes = 2 * 1024 * 1024,
+  }) async {
     final response = await requestBytes(
       method,
       uri,
       headers,
       bytes: body == null ? null : utf8.encode(body),
       envelope: body,
+      maxBytes: maxBytes,
     );
     return DiaryResponse(
       response.status,
@@ -106,7 +108,7 @@ class AlchemistHttp {
             'location': value,
           if (response.headers.contentType?.mimeType case final String mime)
             'content-type': mime,
-          for (final name in ['content-range', 'range'])
+          for (final name in ['content-range', 'range', 'retry-after'])
             if (response.headers.value(name) case final String value)
               name: value,
         },

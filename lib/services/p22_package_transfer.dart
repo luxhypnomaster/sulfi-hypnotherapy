@@ -20,6 +20,8 @@ class P22PackageTransfer {
   final CapsuleService capsules;
   final DriveDirectTransfer? directDrive;
 
+  static String scopedCacheOwner(String? owner) => 'p22-v2-${contentDigest(owner)}';
+
   static Map<String, dynamic> downloadCommand(
     Map<String, dynamic> view,
     Map<String, dynamic> chosen,
@@ -75,6 +77,8 @@ class P22PackageTransfer {
     required Map<String, String> localFiles,
     required bool Function() interrupted,
     required void Function(int, int) progress,
+    bool serverAdmitted = false,
+    Future<void> Function(String hash, String path)? onDownloaded,
   }) async {
     final account = client.owner(), generation = client.epoch();
     void check() {
@@ -120,21 +124,25 @@ class P22PackageTransfer {
       0,
       (sum, f) => sum + (f['byteLength'] as int),
     );
-    var admitted = await client.transfer(P22TransferAction.admit, command);
-    check();
-    if (admitted['state'] == 'expired') {
-      admitted = await client.transfer(P22TransferAction.admit, {
-        ...command,
-        'renew': true,
-      });
+    if (!serverAdmitted) {
+      var admitted = await client.transfer(P22TransferAction.admit, command);
       check();
-    }
-    if (admitted['state'] != 'admitted' ||
-        admitted['direction'] != direction ||
-        admitted['operationId'] != operationId ||
-        admitted['manifestHash'] != manifestHash ||
-        admitted['bytes'] != size) {
-      throw AlchemistFailure.server(409, 'PACKAGE_NOT_ACTIVE');
+      if (admitted['state'] == 'expired') {
+        admitted = await client.transfer(P22TransferAction.admit, {
+          ...command,
+          'renew': true,
+        });
+        check();
+      }
+      if (admitted['state'] != 'admitted' ||
+          admitted['direction'] != direction ||
+          admitted['operationId'] != operationId ||
+          admitted['manifestHash'] != manifestHash ||
+          admitted['bytes'] != size) {
+        throw AlchemistFailure.server(409, 'PACKAGE_NOT_ACTIVE');
+      }
+    } else if (!operationId.startsWith('p22-v2-')) {
+      throw const FormatException('V2_TRANSFER_OPERATION');
     }
     var completed = 0;
     final downloaded = <String, String>{};
@@ -154,13 +162,14 @@ class P22PackageTransfer {
         }
         await _upload(File(localPath), file, ref, check, fileProgress);
       } else {
-        final adapter = _P22ProtectedDownload(client, ref, length, entry.key);
+        final adapter = _P22ProtectedDownload(client, ref, length, entry.key, v2: serverAdmitted);
         final local =
             await AlchemistInstall(
               capsules,
               adapter,
               directDrive: null,
               reuseLibrary: false,
+              revisionBoundCache: serverAdmitted,
             ).downloadAsset(
               {
                 'assetRevisionId': adapter.assetId,
@@ -172,6 +181,7 @@ class P22PackageTransfer {
             );
         check();
         downloaded[entry.key] = local.path;
+        await onDownloaded?.call(entry.key, local.path);
       }
       completed += length;
     }
@@ -239,10 +249,58 @@ class P22PackageTransfer {
         .where((entry) => entry['contentId'] == item['contentId'])
         .firstOrNull;
     if (previous != null) {
-      if (contentDigest(previous) != contentDigest(item)) {
+      const editorialFields = {
+        'authorDisplayName',
+        'categoryIds',
+        'tags',
+        'language',
+        'metadataRevisionId',
+      };
+      Map<String, dynamic> publicationFields(Map<String, dynamic> card) => {
+        for (final entry in card.entries)
+          if (!editorialFields.contains(entry.key)) entry.key: entry.value,
+      };
+      if (contentDigest(publicationFields(previous)) !=
+          contentDigest(publicationFields(item))) {
         throw AlchemistFailure.server(409, 'P22_CAPSULE_ALREADY_PUBLISHED');
       }
       return head!;
+    }
+    if (P22StagingClient.filesV2Enabled &&
+        (await client.contentCapabilities()).contains('p22.files.v2')) {
+      final requestId = 'c6-proof-${contentDigest([command['operationId'], item])}';
+      final request = {'requestId':requestId};
+      final submitted = await client.capsuleProof(P22ProofAction.submit, {
+        ...request, 'scope':P22StagingClient.scope, 'operationId':command['operationId'], 'item':item,
+      });
+      check();
+      var state = submitted['state'];
+      var proof = submitted['proof'];
+      try {
+        if (state == 'pending' || state == 'retry') {
+          final result = await client.capsuleProof(P22ProofAction.run, request);
+          state = result['state'];
+          proof = result['proof'];
+        } else if (state == 'running') {
+          final result = await client.capsuleProof(P22ProofAction.status, request);
+          state = result['state'];
+          proof = result['proof'];
+        }
+      } on AlchemistFailure catch (failure) {
+        if (const ['CAPSULE_WORKER_BUSY','CAPSULE_JOB_CONCURRENT','CAPSULE_JOB_LEASE_LOST'].contains(failure.code)) {
+          throw AlchemistFailure.server(503,'CAPSULE_PROOF_PENDING');
+        }
+        rethrow;
+      }
+      check();
+      if (state == 'rejected') throw const FormatException('CAPSULE_PROOF_REJECTED');
+      if (state != 'verified') throw AlchemistFailure.server(503,'CAPSULE_PROOF_PENDING');
+      if (proof is! Map || proof['catalogItemId'] != item['contentId'] ||
+          proof['zipSha256'] != item['sha256'] || proof['byteLength'] != item['byteLength'] ||
+          proof['transferReceiptId'] != receipt['receiptId'] ||
+          contentDigest(proof['roots']) != contentDigest(item['capsuleRoots'])) {
+        throw const FormatException('CAPSULE_PROOF_INTEGRITY');
+      }
     }
     final expected = (head?['catalogRevision'] as int?) ?? 0;
     final snapshot = {
@@ -437,6 +495,9 @@ class P22PackageTransfer {
         final int next;
         final direct = offer;
         if (direct != null) {
+          // Local shared hint only: never wake P22 for each Drive chunk.
+          await client.checkMaintenance();
+          check();
           try {
             next = await directDrive!.upload(
               direct,
@@ -491,7 +552,8 @@ class P22PackageTransfer {
 }
 
 class _P22ProtectedDownload implements AlchemistReadApi {
-  _P22ProtectedDownload(this.client, this.ref, this.size, this.hash);
+  _P22ProtectedDownload(this.client, this.ref, this.size, this.hash, {required this.v2});
+  final bool v2;
   final P22StagingClient client;
   final Map<String, dynamic> ref;
   final int size;
@@ -503,7 +565,7 @@ class _P22ProtectedDownload implements AlchemistReadApi {
   @override
   String? get currentIdentityScope => client.owner();
   @override
-  String? get ownerBinding => 'p22-${contentDigest([client.owner(), assetId])}';
+  String? get ownerBinding => v2 ? P22PackageTransfer.scopedCacheOwner(client.owner()) : 'p22-${contentDigest([client.owner(), assetId])}';
   @override
   int Function() get identityEpoch => client.epoch;
 

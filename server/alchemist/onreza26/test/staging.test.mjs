@@ -132,7 +132,7 @@ test('adapter TTL, miss, failure, no-CAS and delayed writes contract',async()=>{
 });
 test('Function portable entry: auth/HEAD match core, no SQL for good or bad requests',()=>using(async f=>{
  await f.owner();await f.repo.publish(f.claims(f.session),{requestId:'pub',snapshot:f.snapshot(),expectedRevision:0});await f.publisher.drain();
- const ports={kv:f.kv,clock:f.clock,env:{P22_ENVIRONMENT:'staging',P22_SYNTHETIC_SESSION_KEY:f.key.toString('base64'),P22_SYNTHETIC_PROJECTION_KEY:f.projectionKey.toString('base64')}};
+ const ports={kv:f.kv,clock:f.clock,env:{P22_SERVICE_MODE:'NORMAL',P22_ENVIRONMENT:'staging',P22_SYNTHETIC_SESSION_KEY:f.key.toString('base64'),P22_SYNTHETIC_PROJECTION_KEY:f.projectionKey.toString('base64')}};
  const n=f.queries.length;
  const req=path=>new Request('https://staging.invalid'+path,{headers:{Authorization:'Bearer '+f.token()}});
  assert.equal((await light(req('/_staging/session/check'),ports)).status,200);
@@ -142,7 +142,7 @@ test('Function portable entry: auth/HEAD match core, no SQL for good or bad requ
  assert.equal((await (await light(req('/_staging/catalog/head'),{...ports,kv})).json()).error,'ORDERING_NOT_PROVEN');
 }));
 test('Compute HTTP minimal health, 404/405, bad auth and forged headers no SQL',async()=>{
- let calls=0;const server=createServer(handler({enabled:true,repository:{restore:()=>calls++,publish:()=>calls++},identityKey:Buffer.alloc(32),sessionKey:Buffer.alloc(32)}));
+ let calls=0;const server=createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},enabled:true,repository:{restore:()=>calls++,publish:()=>calls++},identityKey:Buffer.alloc(32),sessionKey:Buffer.alloc(32)}));
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const url='http://127.0.0.1:'+server.address().port;
  try {
   const h=await fetch(url+'/healthz');assert.equal(h.status,200);assert.deepEqual(await h.json(),{status:'ok',environment:'staging'});

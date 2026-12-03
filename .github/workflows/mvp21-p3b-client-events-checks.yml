@@ -1,0 +1,63 @@
+name: MVP21 P3b client events checks
+on:
+  pull_request:
+    branches: [feat/task27-mvp21-integration, feat/task27-p22-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  client-events:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: flutter/flutter
+          ref: '3.47.9'
+          path: .tooling/flutter
+          persist-credentials: false
+      - name: Verify pinned Flutter SDK
+        run: |
+          test "$(git -C .tooling/flutter rev-parse HEAD)" = c197ca5199e9ee5661e865596c9c07294dfab51c
+          git -C .tooling/flutter switch --create stable
+          echo "$GITHUB_WORKSPACE/.tooling/flutter/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            .tooling/flutter/bin/cache
+          key: flutter-3.47.9-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+      - run: flutter config --no-analytics
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --fatal-infos lib/services/p22_client_events.dart lib/services/feedback22_store.dart lib/services/playback22_evidence.dart lib/ui/booking.dart lib/ui/program_rating_screen.dart test/mvp21_p3b_client_events_test.dart
+      - run: flutter test test/mvp21_p3b_client_events_test.dart test/mvp20_program_ratings_test.dart test/task27_ratings_high_water_test.dart
+      - run: flutter test test/mvp20_local_scope_test.dart test/mvp20_personal_execution_test.dart test/session_engine_test.dart test/task22_models_test.dart
+      - uses: actions/setup-node@v4
+        if: github.base_ref == 'feat/task27-p22-integration'
+        with:
+          node-version: '24.19.0'
+      - if: github.base_ref == 'feat/task27-p22-integration'
+        run: npm ci --no-audit --no-fund
+        working-directory: server/alchemist/onreza26
+      - name: Analyze C8 bindings
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          flutter analyze --fatal-infos lib/services/session_controller.dart lib/services/session_engine.dart
+          lib/services/alchemist_work_queue.dart lib/services/p22_event_dispatch.dart lib/services/native_transfer_bridge.dart
+          lib/ui/home_screen.dart lib/ui/home_composition.dart lib/ui/alchemist_store_screen.dart lib/ui/program_rating_screen.dart
+          test_driver/task27_admin_k6_wire_test.dart
+      - name: Verify C8 actual CLIENT dispatch over HTTP and SQL
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          flutter test --dart-define=SULFI_EDITION=client --dart-define=SULFI_P22_CLIENT_EVENTS=true
+          --dart-define=SULFI_P22_EVENT_POLICY_APPROVED=true
+          test_driver/task27_admin_k6_wire_test.dart --plain-name C8
+      - name: Regress the callable diary authority locally
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          node --test server/alchemist/test/diary.test.mjs server/alchemist/test/task17-short.test.mjs
+          server/alchemist/test/runtime21.test.mjs server/alchemist/test/task22-runtime.test.mjs

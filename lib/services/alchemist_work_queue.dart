@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'alchemist_errors.dart';
+import 'p22_maintenance.dart';
 
 String alchemistStageLabel(Object? phase) =>
     const {
@@ -29,6 +30,8 @@ String alchemistStageLabel(Object? phase) =>
       'reader_synced': 'Состояние чтения подтверждено сервером',
       'catalog_checking': 'Сверка редакции каталога',
       'catalog_checked': 'Каталог проверен; локальная копия сохранена',
+      'p22_event_sending': 'Отправка события',
+      'p22_event_confirmed': 'Событие принято сервером',
       'feedback_sending': 'Передача добровольного отзыва',
       'feedback_confirmed': 'Согласие и отзыв подтверждены сервером',
       'manifest_registering': 'Проверка состава',
@@ -44,6 +47,10 @@ String alchemistStageLabel(Object? phase) =>
     'Ожидание';
 
 String alchemistWorkLabel(Map work) {
+  if (work['phase'] == 'retry_scheduled' &&
+      work['code'] == 'P22_MAINTENANCE') {
+    return 'Технические работы. Данные сохранены; обмен возобновится после проверки.';
+  }
   if (work['phase'] == 'paused') {
     return const {
           'USER_PAUSED': 'Пауза пользователем',
@@ -408,6 +415,15 @@ class AlchemistWorkQueue extends ChangeNotifier {
       final revision = queueRevision(value);
       final work = Map<String, dynamic>.from(value['_work'] ?? {});
       final phase = work['phase'];
+      if (work['revision'] == revision &&
+          phase == 'retry_scheduled' &&
+          work['code'] == 'P22_MAINTENANCE' &&
+          (work['retryAtMs'] as int? ?? 0) >
+              DateTime.now().millisecondsSinceEpoch) {
+        return const QueueEnqueueResult(
+          'retry_scheduled', existing: true, reason: 'P22_MAINTENANCE',
+        );
+      }
       if (work['revision'] == revision && phase == 'complete') {
         return const QueueEnqueueResult(
           'complete',
@@ -513,6 +529,11 @@ class AlchemistWorkQueue extends ChangeNotifier {
           'autoResume': true,
           'direction': value['download']?['kind'] == 'p22Package'
               ? value['download']['command']['direction']
+              : value['download']?['kind'] == 'p22CoursePublishV2' ||
+                value['download']?['kind'] == 'p22ClientEvent'
+              ? 'upload'
+              : value['download']?['kind'] == 'p22FilesV2'
+              ? value['download']['direction']
               : name.startsWith('alchemist_download:')
               ? 'download'
               : 'upload',
@@ -529,7 +550,7 @@ class AlchemistWorkQueue extends ChangeNotifier {
       return const QueueEnqueueResult('queued');
     });
     await refresh();
-    if (result.phase != 'complete') {
+    if (result.phase != 'complete' && result.reason != 'P22_MAINTENANCE') {
       try {
         await nativeControl?.call(name, 'resume');
         await _schedule();
@@ -688,6 +709,8 @@ class AlchemistWorkQueue extends ChangeNotifier {
         // Control-plane wins only at a dispatch boundary. Never stop/requeue
         // the active file, change owner/network policy, or create a new runner.
         final row =
+            eligible.where((r) => r['download']?['kind'] == 'p22ClientEvent' &&
+                r['download']['urgent'] == true).firstOrNull ??
             eligible
                 .where(
                   (r) =>
@@ -832,6 +855,8 @@ class AlchemistWorkQueue extends ChangeNotifier {
                 ? 'paused'
                 : name.startsWith('alchemist_diary_queue:')
                 ? 'diary_committed'
+                : value['download']?['kind'] == 'p22ClientEvent'
+                ? 'p22_event_confirmed'
                 : value['download']?['kind'] == 'feedback22'
                 ? 'feedback_confirmed'
                 : const [
@@ -846,6 +871,9 @@ class AlchemistWorkQueue extends ChangeNotifier {
                       : value['download']?['publishCapsule'] != null
                       ? 'catalog_committed'
                       : 'package_transferred')
+                : (value['download']?['kind'] == 'p22CoursePublishV2' ||
+                    value['download']?['kind'] == 'p22FilesV2' && value['download']['direction'] == 'upload')
+                ? 'catalog_committed'
                 : name.startsWith('alchemist_download:')
                 ? 'installed'
                 : name.startsWith('alchemist_read_sync_queue:')
@@ -857,8 +885,11 @@ class AlchemistWorkQueue extends ChangeNotifier {
         } catch (e) {
           await _progress;
           final failure = AlchemistFailure.from(e);
+          final maintenance = failure is P22MaintenanceFailure ? failure : null;
           await _patch(name, {
-            if (worker) ...{
+            if (maintenance != null)
+              'retryAtMs': maintenance.retryAtMs,
+            if (worker && maintenance == null) ...{
               'jobRetries': (row['_work']?['jobRetries'] as int? ?? 0) + 1,
               'retryAtMs': DateTime.now()
                   .add(
@@ -878,10 +909,14 @@ class AlchemistWorkQueue extends ChangeNotifier {
                 ? 'cancelled'
                 : stop()
                 ? 'paused'
+                : maintenance != null
+                ? 'retry_scheduled'
                 : failure.code == 'WAITING_POLICY'
                 ? 'waiting_policy'
                 : failure.status == 401
                 ? 'waiting_auth'
+                : failure.code == 'P22_EVENT_REJECTED'
+                ? 'failed_permanent'
                 : failure.status == 403
                 ? 'waiting_permission'
                 : failure.retryable && failure.status >= 429

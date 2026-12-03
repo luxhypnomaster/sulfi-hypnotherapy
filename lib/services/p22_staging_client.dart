@@ -3,11 +3,21 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/content_revision.dart';
+import '../models/admin22_presentation.dart';
 import '../models/session_plan.dart' show newId;
 import 'alchemist_errors.dart';
 import 'alchemist_http.dart';
 import 'catalog_snapshot_sync.dart';
+import 'p22_backup_commands.dart';
+import 'p22_admin_overview.dart';
+import 'p22_admin_commands.dart';
+import 'p22_catalog_metadata.dart';
+import 'p22_metadata_journal.dart';
+import 'p22_maintenance.dart';
 import 'diary_api.dart';
+
+typedef P22MetadataCatalog = ({Map<String, dynamic> head, List<Map<String, dynamic>> items});
+typedef P22MetadataCompletion = ({P22MetadataCatalog catalog, bool matchesReadback});
 
 typedef P22AdminOverview = ({
   DateTime observedAt,
@@ -15,11 +25,51 @@ typedef P22AdminOverview = ({
   int blockedInstallations,
   int pendingProjectionEvents,
   int? catalogRevision,
+  P22DriveQuota? driveQuota,
 });
+
+typedef P22DriveQuota = ({
+  DateTime observedAt,
+  BigInt usedBytes,
+  BigInt? limitBytes,
+});
+
+typedef P22BackupRecord = ({
+  String backupId,
+  String manifestHash,
+  int bytes,
+  DateTime createdAt,
+  bool pinned,
+  String? integrity,
+  String? restore,
+});
+
+typedef P22RecoveryEvent = ({String id, DateTime at, String status});
+
+typedef P22BackupOverview = ({
+  List<P22BackupRecord> items,
+  bool recoveryAlert,
+  String lastRecovery,
+  List<P22RecoveryEvent> unacknowledged,
+  Map<String, int>? policy,
+});
+
+typedef P22BackupReadback = ({P22BackupOverview overview, AdminObservationMap22? observations});
+typedef P22BackupCompletion = ({P22BackupReceipt receipt, P22BackupOverview overview,
+  AdminObservationMap22? observations, bool matchesReadback});
+
+enum P22AdminDetail {
+  catalog('catalog-detail'), statistics('statistics'), diagnostics('diagnostics'),
+  iam('iam-detail'), lookup('iam-lookup'), contact('contact-list'), ratings('ratings-detail');
+
+  const P22AdminDetail(this.path);
+  final String path;
+}
 
 enum P22TransferAction {
   admit('admit'),
   cancel('cancel'),
+  status('status'),
   openUpload('open-upload'),
   uploadOffset('upload-offset'),
   uploadChunk('upload-chunk'),
@@ -32,6 +82,15 @@ enum P22TransferAction {
   final String path;
 }
 
+enum P22ContentAction {
+  uploadPlan('upload-plan'), downloadPlan('download-plan'), courseAdmit('course-admit'),
+  prepare('prepare'), publish('publish'), install('install');
+  const P22ContentAction(this.path);
+  final String path;
+}
+
+enum P22ProofAction { submit, status, run }
+
 /// P22 staging control plane. Device Google ID tokens are exchanged once per
 /// session and never persisted. Drive OAuth credentials are server-only.
 class P22StagingClient implements CatalogSnapshotTransport {
@@ -43,11 +102,15 @@ class P22StagingClient implements CatalogSnapshotTransport {
     DiaryRequest? request,
     this.requireNetworkLease,
     DateTime Function()? clock,
-  }) : _request = request ?? const AlchemistHttp().request,
+  }) : _request = request ?? _sendHttp,
        _clock = clock ?? DateTime.now;
 
+  static const filesV2Enabled = bool.fromEnvironment('SULFI_P22_FILES_V2');
   static const enabled = bool.fromEnvironment('SULFI_P22_CATALOG_READ');
   static const adminEnabled = bool.fromEnvironment('SULFI_P22_ADMIN_READ');
+  static const adminV1Enabled = bool.fromEnvironment('SULFI_P22_ADMIN_V1');
+  static const iamWritesEnabled = bool.fromEnvironment('SULFI_P22_ADMIN_IAM_WRITES') &&
+      String.fromEnvironment('SULFI_EDITION') != 'client';
   static const transferEnabled = bool.fromEnvironment(
     'SULFI_P22_PACKAGE_MEDIA',
   );
@@ -61,8 +124,8 @@ class P22StagingClient implements CatalogSnapshotTransport {
   final Future<void> Function()? requireNetworkLease;
   final DateTime Function() _clock;
   (String, int)? _binding;
-  ({String token, int expires})? _session;
-  Future<({String token, int expires})>? _pending;
+  ({String token, int expires, String? uid})? _session;
+  Future<({String token, int expires, String? uid})>? _pending;
 
   void _check((String, int) binding) {
     if ((owner(), epoch()) != binding) {
@@ -70,24 +133,101 @@ class P22StagingClient implements CatalogSnapshotTransport {
     }
   }
 
+  String _maintenanceKey(String account) =>
+      'p22-maintenance:${contentDigest([host, account])}';
+
+  // Shared by foreground and background clients through the existing SQLite
+  // app_settings store. This is a retry hint, never a permission or a lease.
+  Future<void> checkMaintenance() async {
+    final account = owner();
+    if (account == null || account == 'public') return;
+    final binding = (account, epoch());
+    final rows = await db.query(
+      'app_settings',
+      where: 'name=?',
+      whereArgs: [_maintenanceKey(account)],
+    );
+    _check(binding);
+    final hint = P22MaintenanceFailure.fromCache(rows.firstOrNull?['value']);
+    final now = _clock().millisecondsSinceEpoch;
+    // Ignore malformed/implausible hints after a wall-clock change.
+    if (hint != null && hint.retryAtMs > now && hint.retryAtMs <= now + 900000) {
+      throw hint;
+    }
+  }
+
+  Future<void> _rememberMaintenance(
+    (String, int) binding,
+    P22MaintenanceFailure failure,
+  ) async {
+    _check(binding);
+    await db.transaction((tx) async {
+      _check(binding);
+      final key = _maintenanceKey(binding.$1);
+      final rows = await tx.query(
+        'app_settings', where: 'name=?', whereArgs: [key],
+      );
+      final old = P22MaintenanceFailure.fromCache(rows.firstOrNull?['value']);
+      final now = _clock().millisecondsSinceEpoch;
+      final hint = old != null && old.retryAtMs > failure.retryAtMs &&
+              old.retryAtMs <= now + 900000 && old.updateId == failure.updateId
+          ? old
+          : failure;
+      _check(binding);
+      await tx.insert('app_settings', {
+        'name': key, 'value': jsonEncode(hint.toCache()),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      _check(binding);
+    });
+  }
+
+  static Future<DiaryResponse> _sendHttp(String method, Uri uri,
+      Map<String,String> headers, String? body) {
+    final isPlan = const ['upload-plan','download-plan','course-admit']
+        .any((action) => uri.path == '/_staging/content/v2/$action');
+    return const AlchemistHttp(responseTimeout:Duration(seconds:135)).request(
+      method,uri,headers,body, maxBytes:isPlan ? 4 * 1024 * 1024 : 2 * 1024 * 1024,
+    );
+  }
+
+  static Duration _timeout(String route) => route == 'capsules/v2/run'
+      ? const Duration(seconds: 135)
+      : const Duration(seconds: 20);
+
   Future<Map<String, dynamic>> _post(
     String route,
     Map<String, dynamic> parameters,
     String bearer,
   ) async {
+    final account = owner();
+    if (account == null || account == 'public') {
+      throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
+    }
+    final binding = (account, epoch());
+    await checkMaintenance();
     await requireNetworkLease?.call();
+    _check(binding);
     final response = await _request(
       'POST',
       Uri.https(host, '/_staging/$route'),
       {'Authorization': 'Bearer $bearer', 'Content-Type': 'application/json'},
       jsonEncode(parameters),
-    ).timeout(const Duration(seconds: 20));
+    ).timeout(_timeout(route));
     await requireNetworkLease?.call();
+    _check(binding);
+    final maintenance = P22MaintenanceFailure.fromResponse(
+      response, _clock().millisecondsSinceEpoch,
+    );
+    if (maintenance != null) {
+      await _rememberMaintenance(binding, maintenance);
+      _check(binding);
+      throw maintenance;
+    }
     if (response.status != 200) {
       var code = 'P22_UNAVAILABLE';
       try {
         final value = jsonDecode(response.body)['error'];
-        if (value is String && RegExp(r'^[A-Z][A-Z_]{2,70}$').hasMatch(value)) {
+        if (value is String && RegExp(r'^[A-Z][A-Z0-9_]{2,70}$').hasMatch(value)) {
           code = value;
         }
       } catch (_) {
@@ -102,7 +242,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
     return body;
   }
 
-  Future<({String token, int expires})> _restore((String, int) binding) async {
+  Future<({String token, int expires, String? uid})> _restore((String, int) binding) async {
     final google = await googleCredential();
     _check(binding);
     if (google == null || google.isEmpty) {
@@ -136,19 +276,26 @@ class P22StagingClient implements CatalogSnapshotTransport {
         expires > now + 301000) {
       throw const FormatException('P22_SESSION');
     }
-    return (token: token, expires: expires);
+    final uid = body['uid'];
+    if (uid != null && !p22AdminId(uid)) {
+      throw const FormatException('P22_SESSION');
+    }
+    return (token: token, expires: expires, uid: uid as String?);
   }
 
   Future<Map<String, dynamic>> _authorized(
     String route,
     Map<String, dynamic> parameters, {
     bool retry401 = true,
+    String? requiredUid,
   }) async {
     final account = owner();
     if (account == null || account == 'public') {
       throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
     }
     final binding = (account, epoch());
+    await checkMaintenance();
+    _check(binding);
     if (_binding != binding) {
       _binding = binding;
       _session = null;
@@ -156,7 +303,8 @@ class P22StagingClient implements CatalogSnapshotTransport {
     }
     var current = _session;
     if (current == null ||
-        current.expires <= _clock().millisecondsSinceEpoch + 5000) {
+        current.expires <= _clock().millisecondsSinceEpoch +
+            (route == 'capsules/v2/run' ? 140000 : 5000)) {
       final attempt = _pending ??= _restore(binding);
       try {
         current = await attempt;
@@ -165,6 +313,9 @@ class P22StagingClient implements CatalogSnapshotTransport {
       } finally {
         if (identical(_pending, attempt)) _pending = null;
       }
+    }
+    if (requiredUid != null && current.uid != requiredUid) {
+      throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
     }
     try {
       final response = await _post(route, parameters, current.token);
@@ -177,7 +328,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
         if (retry401 &&
             failure.status == 401 &&
             failure.code == 'AUTH_REQUIRED') {
-          return _authorized(route, parameters, retry401: false);
+          return _authorized(route, parameters, retry401: false, requiredUid:requiredUid);
         }
       }
       rethrow;
@@ -229,6 +380,115 @@ class P22StagingClient implements CatalogSnapshotTransport {
     'expectedRevision': expectedRevision,
   });
 
+  Future<Map<String, dynamic>> metadataBatchPreviewRaw(Map<String, dynamic> body) =>
+      _authorized('catalog/metadata-batch-preview', body);
+
+  Future<Map<String, dynamic>> metadataBatchApplyRaw(Map<String, dynamic> body) =>
+      _authorized('catalog/metadata-batch-apply', body);
+
+  Future<Set<String>> contentCapabilities() async {
+    try {
+      final result = await _authorized('content/v2/capabilities', {'scope': scope});
+      final flags = result['capabilities'];
+      if (flags is! List || flags.any((value) => value is! String)) {
+        throw const FormatException('V2_CAPABILITIES');
+      }
+      return flags.cast<String>().toSet();
+    } on AlchemistFailure catch (failure) {
+      if (failure.status == 404 && failure.code == 'NOT_FOUND') return {};
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> contentV2(P22ContentAction action, Map<String, dynamic> body) =>
+      _authorized('content/v2/${action.path}', {...body, 'scope': scope});
+
+  Future<Map<String, dynamic>> capsuleProof(P22ProofAction action, Map<String, dynamic> body) =>
+      _authorized('capsules/v2/${action.name}', body);
+
+  Future<Map<String, dynamic>> courseV2Get(String courseId) =>
+      _authorized('course/get', {'scope': scope, 'courseId': courseId});
+
+  Future<Map<String, dynamic>> courseV2Publish(Map<String, dynamic> body) =>
+      _authorized('course/publish-v2', {...body, 'scope': scope});
+
+  // Author-initiated read of the current immutable public snapshot. The
+  // same verifier is used by the existing queue; no shadow catalog is stored.
+  Future<P22MetadataCatalog> metadataCatalog() async {
+    final binding = _backupBinding();
+    final h = await head(scope);
+    _check(binding);
+    final raw = await snapshot(scope, h['snapshotId'] as String);
+    _check(binding);
+    CatalogSnapshotSync.verify(h, raw, scope);
+    if (h['catalogRevision'] is! int || (h['catalogRevision'] as int) < 1) {
+      throw const FormatException('P22_METADATA_HEAD');
+    }
+    return (head: h, items: List<Map<String, dynamic>>.from(raw['items'] as List));
+  }
+
+  Future<String> metadataPreview(P22MetadataEdit edit) async {
+    final binding = _backupBinding();
+    if (await _metadataJournal(binding).read(P22MetadataCommand.batch) != null) {
+      throw const FormatException('P22_METADATA_PENDING');
+    }
+    _check(binding);
+    final result = await _authorized('catalog/metadata-preview', edit.body);
+    return edit.validatePreview(result);
+  }
+
+  bool _metadataBusy = false;
+  P22MetadataJournal _metadataJournal((String, int) binding) =>
+      P22MetadataJournal(db, host, binding.$1, () => _check(binding));
+
+  Future<P22MetadataIntent?> pendingMetadataEdit() async {
+    final saved = await _metadataJournal(_backupBinding()).read(P22MetadataCommand.single);
+    return saved == null ? null : P22MetadataIntent.decode(saved);
+  }
+
+  Future<P22MetadataCompletion> applyMetadataEdit(P22MetadataIntent intent) async {
+    if (_metadataBusy) throw const FormatException('P22_METADATA_BUSY');
+    final binding = _backupBinding();
+    final journal = _metadataJournal(binding), encoded = intent.encode();
+    _metadataBusy = true;
+    try {
+      await journal.reserve(P22MetadataCommand.single, encoded);
+      _check(binding);
+      final Map<String, dynamic> raw;
+      try {
+        raw = await _authorized('catalog/metadata-apply', intent.body);
+      } on AlchemistFailure catch (failure) {
+        // The server checks its durable receipt before CAS/preview validation.
+        // Only these explicit non-commit outcomes permit a new preview/ID.
+        if (failure.status == 409 && const {
+          'REVISION_CONFLICT', 'CATALOG_REVISION_NOT_CURRENT',
+          'METADATA_REVISION_CONFLICT', 'METADATA_PREVIEW_CHANGED',
+        }.contains(failure.code)) {
+          await journal.remove(P22MetadataCommand.single, encoded);
+        }
+        rethrow;
+      }
+      _check(binding);
+      final committed = intent.validateReceipt(raw);
+      final current = await metadataCatalog();
+      _check(binding);
+      final at = current.head['catalogRevision'] as int;
+      final committedAt = committed['catalogRevision'] as int;
+      if (at < committedAt || (at == committedAt &&
+          current.head['snapshotHash'] != committed['snapshotHash'])) {
+        throw const FormatException('P22_METADATA_READBACK');
+      }
+      final matches = current.items.any(intent.matchesItem);
+      if (at == committedAt && !matches) {
+        throw const FormatException('P22_METADATA_READBACK');
+      }
+      await journal.remove(P22MetadataCommand.single, encoded);
+      return (catalog: current, matchesReadback: matches);
+    } finally {
+      _metadataBusy = false;
+    }
+  }
+
   Future<P22AdminOverview> adminOverview() async {
     final result = await _authorized('admin/overview', {});
     int counter(String key) {
@@ -253,10 +513,365 @@ class P22StagingClient implements CatalogSnapshotTransport {
       accounts: counter('accounts'),
       blockedInstallations: counter('blockedInstallations'),
       pendingProjectionEvents: counter('pendingProjectionEvents'),
+      driveQuota: _driveQuota(result['driveQuota']),
       catalogRevision: result['catalogRevision'] == null
           ? null
           : counter('catalogRevision'),
     );
+  }
+
+  Future<Map<String, dynamic>> clientEventRpc(String route, Map<String, dynamic> body) {
+    if (!const {'contact/v1/ingest', 'ratings/v1/ingest', 'ratings/v1/read'}.contains(route)) {
+      throw const FormatException('P22_EVENT_ROUTE');
+    }
+    return _authorized(route, body);
+  }
+
+  Future<P22ApprovedOverview22> adminOverviewV1() async =>
+      decodeP22AdminOverview(await _authorized('admin/overview-v1', {}), _clock());
+
+  Future<Map<String, dynamic>> adminDetail(P22AdminDetail detail, Map<String, dynamic> body) async {
+    final result = await _authorized('admin/${detail.path}', body);
+    if (result['source'] != 'authoritative-sql') {
+      throw const FormatException('P22_ADMIN_V1_DETAIL');
+    }
+    return result;
+  }
+
+  Future<({bool refreshed, AdminObservation22 observation})> refreshAdminDrive() async {
+    final result = await _authorized('admin/resources-refresh', {});
+    if (result['source'] != 'authoritative-sql' ||
+        !const {'OBSERVED', 'UNAVAILABLE'}.contains(result['refresh'])) {
+      throw const FormatException('P22_ADMIN_V1_RESOURCE');
+    }
+    final now = _clock();
+    return (refreshed: result['refresh'] == 'OBSERVED', observation:
+      decodeP22AdminMetric('server', 'drive', result['drive'], now, sampledAt: now));
+  }
+
+  /// Current self-lookup through the same authenticated SQL path. Do not
+  /// infer lead status from the app edition or a locally selected role.
+  Future<P22IamAccount> iamActor() async {
+    if (!iamWritesEnabled) {
+      throw AlchemistFailure.server(403,'IAM_ROLE_DENIED');
+    }
+    final binding = _backupBinding();
+    // A detail read has already established the session when opening IAM.
+    // After expiry or identity change, establish the same authorized session.
+    if (_binding != binding || _session == null ||
+        _session!.expires <= _clock().millisecondsSinceEpoch + 5000) {
+      await adminDetail(P22AdminDetail.iam, {});
+    }
+    _check(binding);
+    final uid = _session?.uid;
+    if (uid == null) {
+      throw const FormatException('P22_IAM_ACTOR');
+    }
+    final response = await _authorized('admin/iam-lookup', {
+      'by':'accountId','value':uid,
+    },requiredUid:uid);
+    _check(binding);
+    if (_session?.uid != uid || response['source'] != 'authoritative-sql' || response['account'] is! Map) {
+      throw const FormatException('P22_IAM_ACTOR');
+    }
+    final account = P22IamAccount(response['account'] as Map);
+    if (account.accountId != uid ||
+        !const ['OWNER','ADMIN'].contains(account.role)) {
+      throw const FormatException('P22_IAM_ACTOR');
+    }
+    return account;
+  }
+
+  bool _adminCommandBusy = false;
+  String _adminPendingKey((String, int) binding) =>
+      'p22-admin-v1-command:${contentDigest([host, binding.$1])}';
+
+  Future<P22AdminIntent?> pendingAdminCommand() async {
+    final binding = _backupBinding();
+    final rows = await db.query('app_settings', where: 'name=?',
+        whereArgs: [_adminPendingKey(binding)]);
+    _check(binding);
+    return rows.isEmpty ? null : P22AdminIntent.decode(rows.single['value'] as String);
+  }
+
+  Future<Map<String, dynamic>> runAdminCommand(P22AdminIntent intent) async {
+    if (_adminCommandBusy) throw const FormatException('P22_ADMIN_BUSY');
+    final binding = _backupBinding(), encoded = intent.encode();
+    if (intent.command == P22AdminCommand.iamRole && !iamWritesEnabled) {
+      throw AlchemistFailure.server(403,'IAM_ROLE_DENIED');
+    }
+    final key = _adminPendingKey(binding);
+    Future<void> clear() => db.transaction((tx) async {
+      _check(binding);
+      await tx.delete('app_settings', where: 'name=? AND value=?', whereArgs: [key, encoded]);
+      _check(binding);
+    });
+    _adminCommandBusy = true;
+    try {
+      if (intent.command == P22AdminCommand.iamRole) {
+        final actor = await iamActor();
+        _check(binding);
+        if (actor.accountId != intent.actorAccountId || !actor.canManage ||
+            intent.body['canManageSubordinateRoles'] == true && actor.role != 'OWNER') {
+          throw AlchemistFailure.server(403,'IAM_ROLE_DENIED');
+        }
+      }
+      await db.transaction((tx) async {
+        _check(binding);
+        final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [key]);
+        if (rows.isEmpty) {
+          await tx.insert('app_settings', {'name':key, 'value':encoded});
+        } else if (rows.single['value'] != encoded) {
+          throw const FormatException('P22_ADMIN_PENDING');
+        }
+        _check(binding);
+      });
+      _check(binding);
+      final Map<String, dynamic> receipt;
+      try {
+        receipt = await _authorized('admin/${intent.command.path}', intent.body, requiredUid:intent.actorAccountId);
+      } on AlchemistFailure catch (failure) {
+        if (intent.provenNoncommit(failure.status, failure.code)) await clear();
+        rethrow;
+      }
+      _check(binding);
+      intent.verifyReceipt(receipt, _clock(), actorAccountId: _session?.uid);
+      await clear();
+      _check(binding);
+      return receipt;
+    } finally {
+      _adminCommandBusy = false;
+    }
+  }
+
+  Future<P22BackupOverview> backupOverview() async => (await backupReadback()).overview;
+
+  Future<P22BackupReadback> backupReadback() async {
+    final result = await _authorized('admin/backup/list', {});
+    final items = result['items'];
+    final recoveryAlert = result['recoveryAlert'];
+    final recovery = result['lastRecovery'];
+    final lastRecovery = recovery is Map ? recovery['status'] : null;
+    if (items is! List ||
+        recoveryAlert is! bool ||
+        lastRecovery is! String ||
+        !const {
+          'PASS',
+          'FAIL',
+          'UNKNOWN',
+          'NOT_PERFORMED',
+        }.contains(lastRecovery)) {
+      throw const FormatException('P22_BACKUP_OVERVIEW');
+    }
+    final unseen = result['unseenRecoveryIds'];
+    final history = result['unacknowledgedRecovery'];
+    if (unseen is! List ||
+        history is! List ||
+        unseen.any((id) => id is! String || !_recoveryId.hasMatch(id)) ||
+        history.any(
+          (event) => event is! Map || !unseen.contains(event['eventId']),
+        ) ||
+        (unseen.isNotEmpty != recoveryAlert) ||
+        (unseen.isNotEmpty && history.isEmpty)) {
+      throw const FormatException('P22_BACKUP_HISTORY');
+    }
+    final events = <P22RecoveryEvent>[
+      for (final event in history) _recoveryEvent(event as Map),
+    ];
+    final records = [for (final item in items) _backupRecord(item)];
+    if (records.map((r) => r.backupId).toSet().length != records.length) {
+      throw const FormatException('P22_BACKUP_RECORD');
+    }
+    final overview = (
+      items: records,
+      recoveryAlert: recoveryAlert,
+      lastRecovery: lastRecovery,
+      unacknowledged: events.reversed.toList(),
+      policy: result.containsKey('policy') ? parseP22BackupPolicy(result['policy']) : null,
+    );
+    final observations = result.containsKey('adminObservations')
+        ? decodeP22BackupObservations(result['adminObservations'], _clock()) : null;
+    final ledger = observations?['backups']?['lastRealRecovery']?.value;
+    if (observations != null && ((ledger is Map &&
+          (ledger['unseen'] != recoveryAlert || ledger['status'] != lastRecovery)) ||
+        ledger == null && (recoveryAlert || lastRecovery != 'UNKNOWN'))) {
+      throw const FormatException('P22_BACKUP_HISTORY');
+    }
+    return (overview: overview, observations: observations);
+  }
+
+  bool _backupCommandBusy = false;
+
+  (String, int) _backupBinding() {
+    final account = owner();
+    if (account == null || account == 'public') {
+      throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
+    }
+    return (account, epoch());
+  }
+
+  String _backupPendingKey((String, int) binding) =>
+      'p22-backup-command:${contentDigest([host, binding.$1])}';
+
+  Future<P22BackupIntent?> pendingBackupCommand() async {
+    final binding = _backupBinding();
+    final rows = await db.query('app_settings',
+      where: 'name=?', whereArgs: [_backupPendingKey(binding)]);
+    _check(binding);
+    return rows.isEmpty ? null :
+        P22BackupIntent.decode(rows.single['value'] as String);
+  }
+
+  // This is a durable administrative intent, not another transport or job queue.
+  // Never replace an unresolved command with a new request ID.
+  Future<P22BackupCompletion> runBackupCommand(P22BackupIntent intent) async {
+    if (_backupCommandBusy) throw const FormatException('P22_BACKUP_BUSY');
+    final binding = _backupBinding();
+    final key = _backupPendingKey(binding), encoded = intent.encode();
+    _backupCommandBusy = true;
+    try {
+      await db.transaction((tx) async {
+        _check(binding);
+        final rows = await tx.query('app_settings', where: 'name=?', whereArgs: [key]);
+        if (rows.isEmpty) {
+          await tx.insert('app_settings', {'name': key, 'value': encoded});
+        } else if (rows.single['value'] != encoded) {
+          throw const FormatException('P22_BACKUP_PENDING');
+        }
+        _check(binding);
+      });
+      _check(binding);
+      final raw = await _authorized('admin/backup/${intent.action.path}', intent.body);
+      _check(binding);
+      final receipt = parseP22BackupReceipt(intent, raw);
+      final readback = await backupReadback();
+      final overview = readback.overview;
+      _check(binding);
+      final matches = _backupReadbackMatches(intent, receipt, overview);
+      // A valid receipt plus an authoritative readback resolves the exact
+      // request, even if a concurrent administrator changed the later state.
+      await db.transaction((tx) async {
+        _check(binding);
+        final removed = await tx.delete('app_settings',
+          where: 'name=? AND value=?', whereArgs: [key, encoded]);
+        if (removed != 1) throw const FormatException('P22_BACKUP_PENDING');
+        _check(binding);
+      });
+      _check(binding);
+      return (receipt: receipt, overview: overview,
+        observations: readback.observations, matchesReadback: matches);
+    } finally {
+      _backupCommandBusy = false;
+    }
+  }
+
+  bool _backupReadbackMatches(P22BackupIntent intent, P22BackupReceipt receipt,
+      P22BackupOverview overview) {
+    if (receipt.status != 'PASS') return true;
+    if (intent.action == P22BackupAction.settings) {
+      return sameP22BackupPolicy(intent.policy, overview.policy);
+    }
+    final records = overview.items.where((v) => v.backupId == receipt.backupId);
+    if (records.length != 1) return false;
+    final record = records.single;
+    if (receipt.manifestHash != null && record.manifestHash != receipt.manifestHash) return false;
+    if (intent.action == P22BackupAction.pin) return record.pinned == intent.pinned;
+    if (record.integrity != 'PASS') return false;
+    return receipt.stage != 'restore-test' || record.restore == 'PASS';
+  }
+
+  static final _recoveryId = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$');
+
+  P22RecoveryEvent _recoveryEvent(Map event) {
+    final id = event['eventId'], at = event['at'], status = event['status'];
+    if (id is! String ||
+        !_recoveryId.hasMatch(id) ||
+        at is! int ||
+        at < 0 ||
+        at > _clock().add(const Duration(minutes: 1)).millisecondsSinceEpoch ||
+        !const {'PASS', 'FAIL', 'UNKNOWN'}.contains(status)) {
+      throw const FormatException('P22_BACKUP_EVENT');
+    }
+    return (
+      id: id,
+      at: DateTime.fromMillisecondsSinceEpoch(at, isUtc: true),
+      status: status,
+    );
+  }
+
+  Future<void> acknowledgeRecovery(String eventId) async {
+    if (!_recoveryId.hasMatch(eventId)) {
+      throw const FormatException('P22_BACKUP_EVENT');
+    }
+    final result = await _authorized('admin/backup/ack', {
+      'eventId': eventId,
+      'requestId': 'recovery-ack-${contentDigest(eventId)}',
+    });
+    if (result['status'] != 'PASS' || result['eventId'] != eventId) {
+      throw const FormatException('P22_BACKUP_ACK');
+    }
+  }
+
+  P22BackupRecord _backupRecord(Object? value) {
+    if (value is! Map ||
+        !validP22BackupId(value['backupId']) ||
+        value['manifestHash'] is! String ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(value['manifestHash']) ||
+        value['bytes'] is! int ||
+        value['bytes'] <= 0 ||
+        value['createdAt'] is! int ||
+        value['createdAt'] < 0 ||
+        value['createdAt'] >
+            _clock().add(const Duration(minutes: 1)).millisecondsSinceEpoch ||
+        value['pinned'] is! bool) {
+      throw const FormatException('P22_BACKUP_RECORD');
+    }
+    String? status(Object? raw) {
+      if (raw == null) return null;
+      final state = raw is Map ? raw['status'] : null;
+      if (state is! String ||
+          !const {'PASS', 'FAIL', 'RUNNING'}.contains(state)) {
+        throw const FormatException('P22_BACKUP_STATUS');
+      }
+      return state;
+    }
+
+    return (
+      backupId: value['backupId'],
+      manifestHash: value['manifestHash'],
+      bytes: value['bytes'],
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        value['createdAt'],
+        isUtc: true,
+      ),
+      pinned: value['pinned'],
+      integrity: status(value['integrity']),
+      restore: status(value['restore']),
+    );
+  }
+
+  P22DriveQuota? _driveQuota(Object? raw) {
+    if (raw is! Map || raw['source'] != 'google-drive') return null;
+    final time = raw['observedAt'];
+    final observed = time is String ? DateTime.tryParse(time) : null;
+    final now = _clock().toUtc();
+    if (observed == null ||
+        !observed.isUtc ||
+        observed.isAfter(now.add(const Duration(minutes: 1))) ||
+        now.difference(observed) >= const Duration(hours: 1)) {
+      return null;
+    }
+    BigInt? bytes(Object? value) =>
+        value is String && RegExp(r'^(?:0|[1-9][0-9]{0,19})$').hasMatch(value)
+        ? BigInt.parse(value)
+        : null;
+    final used = bytes(raw['usedBytes']), limit = bytes(raw['limitBytes']);
+    if (used == null ||
+        !raw.containsKey('limitBytes') ||
+        (raw['limitBytes'] != null && limit == null)) {
+      return null;
+    }
+    return (observedAt: observed, usedBytes: used, limitBytes: limit);
   }
 
   void _requireScope(String requestedScope) {

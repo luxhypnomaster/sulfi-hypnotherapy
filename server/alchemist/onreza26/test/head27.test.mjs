@@ -8,7 +8,7 @@ import {fixture} from './support.mjs';
 
 test('HTTP SQL HEAD and snapshot enforce current authority and reject obsolete IDs', async t => {
   const data = await fixture();
-  const server = createServer(handler({
+  const server = createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},
     repository: data.repo, identityKey: data.identityKey, sessionKey: data.key,
     enabled: true, clock: data.clock,
   }));

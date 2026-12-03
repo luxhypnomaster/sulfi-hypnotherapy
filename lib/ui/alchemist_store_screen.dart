@@ -1,7 +1,9 @@
 import 'course22_screen.dart';
+import '../services/p22_capsule_meta.dart';
 import '../services/p22_staging_client.dart';
 import '../services/p22_package_transfer.dart';
 import '../services/alchemist_errors.dart';
+import '../services/p22_client_events.dart';
 import '../services/catalog_snapshot_sync.dart';
 import 'alchemist_sync_screen.dart';
 
@@ -21,8 +23,9 @@ import 'rating22_summary.dart';
 
 /// No automatic media transfer: loading cards only fetches metadata.
 class AlchemistStoreScreen extends StatefulWidget {
-  const AlchemistStoreScreen({super.key, required this.controller});
+  const AlchemistStoreScreen({super.key, required this.controller, this.productKind});
   final SessionController controller;
+  final String? productKind;
   @override
   State<AlchemistStoreScreen> createState() => _AlchemistStoreScreenState();
 }
@@ -67,11 +70,11 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
   Future<void> chooseP22Package() async {
     try {
       final owner = widget.controller.transferOwner;
-      final generation = widget.controller.p22Media?.epoch();
+      final diary = widget.controller.diary;
+      final generation = diary?.api?.identityGeneration;
       bool sameIdentity() =>
-          mounted &&
-          owner == widget.controller.transferOwner &&
-          generation == widget.controller.p22Media?.epoch();
+          mounted && owner == widget.controller.transferOwner &&
+          generation == diary?.api?.identityGeneration;
       final view = await widget.controller.p22Catalog?.lastGood(
         P22StagingClient.scope,
       );
@@ -80,28 +83,77 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
         setState(() => error = 'Сначала проверьте каталог P22');
         return;
       }
-      final items = (view['snapshot']['items'] as List).cast<Map>();
+      final v2 = widget.controller.p22V2;
+      final capabilities = v2 == null ? <String>{} : await v2.client.contentCapabilities();
+      if (!mounted || !sameIdentity()) return;
+      final items = (view['snapshot']['items'] as List).cast<Map>().where((item) {
+        if (item['course']?['schemaVersion'] == 2) return capabilities.contains(p22CoursesCapability);
+        if (item['capsuleV2'] != null) return capabilities.contains(p22FilesCapability);
+        return item['course'] == null;
+      }).toList();
       if (items.isEmpty) {
         setState(() => error = 'В каталоге P22 пока нет материалов');
         return;
       }
+      var viewOpen = true;
+      final ratings = <Object?, Future<P22RatingOverlay?>>{};
+      if (widget.controller.p22RatingCache != null) {
+        Future<P22RatingOverlay?> previous = Future.value();
+        for (final item in items.where((v) => widget.controller.ratingPinForCatalog(v) != null).take(12)) {
+          final pin = widget.controller.ratingPinForCatalog(item)!;
+          final next = previous.then((_) =>
+              viewOpen && sameIdentity() ? widget.controller.readP22CatalogProgramRating(pin) : null);
+          ratings[item['contentId']] = next;
+          previous = next.then((value) => value, onError: (Object _) => null);
+        }
+      }
       final choice = await showDialog<Map<String, dynamic>>(
         context: context,
-        builder: (dialog) => SimpleDialog(
-          title: const Text('Файлы каталога P22'),
-          children: [
-            for (final item in items)
-              SimpleDialogOption(
-                onPressed: () =>
-                    Navigator.pop(dialog, Map<String, dynamic>.from(item)),
-                child: Text(
-                  item['title'] as String? ?? item['contentId'] as String,
+        builder: (dialog) => ListenableBuilder(
+          listenable: Listenable.merge([widget.controller, ?diary]),
+          builder: (_, _) => SimpleDialog(
+            title: const Text('Файлы каталога P22'),
+            children: sameIdentity() ? [
+              for (final item in items)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(dialog, Map<String, dynamic>.from(item)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(item['title'] as String? ?? item['contentId'] as String),
+                      if (ratings[item['contentId']] case final rating?)
+                        FutureBuilder<P22RatingOverlay?>(
+                          future: rating,
+                          builder: (context, result) => sameIdentity() && result.data != null
+                            ? Text(result.data!.label) : const SizedBox.shrink(),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-          ],
+            ] : const [ListTile(title: Text('Аккаунт изменён'))],
+          ),
         ),
       );
-      if (choice == null || !sameIdentity()) return;
+      viewOpen = false;
+      if (!mounted || choice == null || !sameIdentity()) return;
+      if (choice['course']?['schemaVersion'] == 2) {
+        await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => Course22Screen(
+          controller:widget.controller,contentId:choice['contentId'],p22:true,
+        )));
+        return;
+      }
+      if (choice['capsuleV2'] != null) {
+        final task = await widget.controller.queueP22V2({
+          'direction':'download','pin':p22Pin(choice),
+          'title':choice['title'] as String? ?? choice['contentId'] as String,
+        });
+        if (!sameIdentity() || !mounted) return;
+        await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => AlchemistSyncScreen(
+          controller:widget.controller,focusName:task,
+        )));
+        if (sameIdentity()) await widget.controller.reload();
+        return;
+      }
       final candidates = choice['capsuleRoots'] as List?;
       RevisionKey? selected;
       if (candidates != null) {
@@ -191,6 +243,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
   @override
   void initState() {
     super.initState();
+    kind = widget.productKind;
     _scope = widget.controller.diary?.api?.readerScope ?? 'public';
     authenticated = widget.controller.diary?.authenticated ?? false;
     widget.controller.diary?.addListener(accountChanged);
@@ -381,7 +434,11 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
 
   @override
   Widget build(BuildContext context) => LeatherScaffold(
-    title: 'Облачный каталог',
+    title: switch (widget.productKind) {
+      'course' => 'Официальные курсы',
+      'template' => 'Официальные программы',
+      _ => 'Облачный каталог',
+    },
     child: RefreshIndicator(
       onRefresh: load,
       child: ListView(
@@ -400,7 +457,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
                   ? null
                   : () => checkP22Catalogue(staging),
             ),
-          if (widget.controller.p22Media != null &&
+          if (widget.productKind == null && widget.controller.p22Media != null &&
               widget.controller.p22Catalog != null)
             TextButton.icon(
               icon: const Icon(Icons.download_outlined),
@@ -507,7 +564,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
               ),
             ],
           ),
-          DropdownButton<String?>(
+          if (widget.productKind == null) DropdownButton<String?>(
             value: kind,
             isExpanded: true,
             items: [
@@ -546,7 +603,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
             ),
           if (error != null)
             Text(error!, style: const TextStyle(color: neonPink)),
-          for (final c in cards)
+          for (final c in cards.where((c) => widget.productKind == null || c['type'] == widget.productKind))
             ListTile(
               leading: c['card']['coverAssetId'] == null
                   ? null
@@ -573,6 +630,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
                         : 'Не скачано'}',
                   ),
                   Rating22Summary(
+                    publicOnly: widget.controller.policy.clientEdition,
                     value: widget.controller.project22?.summaryFor(
                       c['type'],
                       c['logicalContentId'] as String? ??

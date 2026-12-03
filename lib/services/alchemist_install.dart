@@ -22,13 +22,14 @@ class AlchemistInstall {
     this.service,
     this.api, {
     this.reuseLibrary = true,
+    this.revisionBoundCache = false,
     this.directDrive = DriveDirectTransfer.enabled
         ? const DriveDirectTransfer()
         : null,
   });
   final CapsuleService service;
   final AlchemistReadApi api;
-  final bool reuseLibrary;
+  final bool reuseLibrary, revisionBoundCache;
   final DriveDirectTransfer? directDrive;
   static final _active = <String, Future<File>>{};
   Future<Map<String, dynamic>> _finalize(
@@ -139,7 +140,8 @@ class AlchemistInstall {
       ),
     );
     await cache.create(recursive: true);
-    final file = File(p.join(cache.path, '$hash.part'));
+    final suffix = revisionBoundCache ? '-${contentDigest(revision)}' : '';
+    final file = File(p.join(cache.path, '$hash$suffix.part'));
     final key = 'alchemist_download_checkpoint:$owner:$revision:$hash';
     final previous = await service.database.query(
       'app_settings',

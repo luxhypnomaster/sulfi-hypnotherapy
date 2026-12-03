@@ -4,29 +4,59 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/ratings22.dart';
 import '../models/session_plan.dart';
+import 'course22_plan_store.dart';
 
 enum Rubedo22 { gray, red, fuchsia, green }
 
 /// Course is ordered references, not copies of templates/media. All installation
 /// is delegated to the existing selective importer/queue by caller.
 class Course22Store {
-  Course22Store(this.db, {required this.owner});
+  Course22Store(this.db, {required this.owner, this.personal = false, this.epoch});
   final Database db;
   final String? Function() owner;
+  final bool personal;
+  final int Function()? epoch;
+  int get generation => epoch?.call() ?? 0;
   String _key(String id, String? account) =>
-      'course22:${digest22([account, id])}';
+      '${personal ? 'course22_personal_run' : 'course22'}:${digest22([account, id])}';
   Future<Map<String, dynamic>?> load(String id) async {
-    final a = owner(),
+    final a = owner(), captured = generation,
         r = await db.query(
           'app_settings',
           where: 'name=?',
           whereArgs: [_key(id, a)],
         );
-    if (a != owner() || r.isEmpty) return null;
+    if ((a != owner() || captured != generation) || r.isEmpty) return null;
     return Map<String, dynamic>.from(jsonDecode(r.single['value'] as String));
   }
 
-  Future<void> installDefinition(Map<String, dynamic> definition) async {
+  String _historyKey(String id, String? account, String revision) =>
+      '${personal ? 'course22_personal_history' : 'course22_history'}:${digest22([account, id, revision])}';
+
+  /// Read a previous course revision without changing the current cursor.
+  Future<Map<String, dynamic>?> loadArchivedRevision(
+    String id,
+    String revision,
+  ) async {
+    final a = owner(), captured = generation;
+    final rows = await db.query(
+      'app_settings',
+      where: 'name=?',
+      whereArgs: [_historyKey(id, a, revision)],
+    );
+    if ((a != owner() || captured != generation) || rows.isEmpty) return null;
+    return Map<String, dynamic>.from(jsonDecode(rows.single['value'] as String));
+  }
+
+  /// allowCompletedAppend is reserved for a verified current server definition.
+  /// Only an unchanged, fully completed prefix may be carried forward here;
+  /// reordered or replaced occurrences require explicit revision reconciliation.
+  Future<void> installDefinition(
+    Map<String, dynamic> definition, {
+    bool allowCompletedAppend = false,
+    bool replaceCurrent = false,
+  }) async {
+    if (personal) throw const FormatException('PERSONAL_COURSE_SOURCE');
     final refs = definition['programs'];
     if (definition['contentId'] is! String ||
         definition['revisionId'] is! String ||
@@ -41,26 +71,73 @@ class Course22Store {
         )) {
       throw const FormatException('COURSE_SCHEMA');
     }
-    final a = owner();
+    final a = owner(), captured = generation;
     final key = _key(definition['contentId'], a);
     final hash = digest22(definition);
     await db.transaction((tx) async {
-      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+      if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
       final existing = await tx.query(
         'app_settings',
         where: 'name=?',
         whereArgs: [key],
       );
-      if (a != owner()) throw const FormatException('ACCOUNT_CHANGED');
+      if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
       if (existing.isNotEmpty) {
-        final old = jsonDecode(existing.single['value'] as String);
-        if (old['definition']['revisionId'] != definition['revisionId']) {
+        final old = Map<String, dynamic>.from(
+          jsonDecode(existing.single['value'] as String),
+        );
+        final oldDefinition = old['definition'] as Map;
+        final oldRevision = oldDefinition['revisionId'] as String;
+        final newRevision = definition['revisionId'] as String;
+        if (oldRevision == newRevision) {
+          if (old['hash'] != hash) {
+            throw const FormatException('IMMUTABLE_COURSE_CONFLICT');
+          }
+          return; // Idempotent fetch never rewrites progress or bindings.
+        }
+
+        final oldRefs = oldDefinition['programs'] as List;
+        final append = allowCompletedAppend && old['cursor'] == oldRefs.length &&
+            refs.length > oldRefs.length &&
+            digest22(refs.take(oldRefs.length).toList()) == digest22(oldRefs);
+        if (!append && !replaceCurrent) {
           throw const FormatException('COURSE_REVISION_REQUIRES_NEW_RUN');
         }
-        if (old['hash'] != hash) {
+        if (replaceCurrent) {
+          final active = await tx.query('session_runs', columns:['id'],
+              where:"status IN ('running','paused','exitingEarly')", limit:1);
+          if (active.isNotEmpty) throw const FormatException('COURSE_EXECUTION_ACTIVE');
+        }
+
+        // A known historical revision must never become current again, even
+        // if its identifier is reused with a different payload.
+        final historical = await tx.query(
+          'app_settings',
+          where: 'name=?',
+          whereArgs: [_historyKey(definition['contentId'], a, newRevision)],
+        );
+        if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
+        if (historical.isNotEmpty) {
           throw const FormatException('IMMUTABLE_COURSE_CONFLICT');
         }
-        return; // Idempotent fetch never rewrites progress or execution bindings.
+
+        // Preserve the exact completed revision and all execution bindings.
+        // Archive and activation share one transaction: no partial upgrade.
+        await tx.insert('app_settings', {
+          'name': _historyKey(definition['contentId'], a, oldRevision),
+          'value': jsonEncode(old),
+        });
+        if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
+        await tx.insert('app_settings', {
+          'name': key,
+          'value': jsonEncode({
+            if (append && !replaceCurrent) ...old else ...{'cursor':0,'completed':<String>[]},
+            'definition': definition,
+            'hash': hash,
+          }),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
+        return;
       }
       await tx.insert('app_settings', {
         'name': key,
@@ -71,27 +148,158 @@ class Course22Store {
           'completed': <String>[],
         }),
       });
+      if (a != owner() || captured != generation) throw const FormatException('ACCOUNT_CHANGED');
     });
   }
 
-  Future<void> markDeleted(String programId) => db
-      .insert('app_settings', {
-        'name': 'official22_deleted:${digest22([owner(), programId])}',
+  /// Resolve an authored local course from its existing account-scoped draft.
+  /// Only the uncompleted suffix may change; archived executions stay exact.
+  Future<void> syncPersonalDraft(
+    String id,
+    List<SessionTemplate> templates,
+    List<SessionRun> history,
+  ) async {
+    if (!personal) throw const FormatException('PERSONAL_COURSE_SOURCE');
+    final a = owner(), captured = generation;
+    void check() {
+      if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
+    }
+    final previous = await load(id);
+    check();
+    // Recover a natural completion saved before the course screen could
+    // update its cursor (e.g. process death). Interrupted runs never advance.
+    if (previous != null) {
+      final bindings = (previous['bindings'] as Map?) ?? {};
+      final completed = (previous['completed'] as List).toSet();
+      final pending = history.where(
+        (r) => bindings.containsKey(r.id) && !completed.contains(r.id),
+      ).toList()..sort((x, y) => x.displayNumber.compareTo(y.displayNumber));
+      for (final r in pending) {
+        check();
+        if (r.active) throw const FormatException('COURSE_EXECUTION_ACTIVE');
+        if (r.status == RunStatus.completed) {
+          await complete(id, r.snapshot.baseTemplateId!, r);
+          check();
+        }
+      }
+    }
+    await db.transaction((tx) async {
+      final rows = await tx.query(
+        'app_settings',
+        where: 'name=?',
+        whereArgs: ['${Course22PlanStore.personalPrefix(a)}$id'],
+      );
+      check();
+      if (rows.isEmpty) throw const FormatException('COURSE_NOT_FOUND');
+      final draft = jsonDecode(rows.single['value'] as String) as Map;
+      final raw = draft['programRefs'];
+      if (draft['contentId'] != id ||
+          draft['origin'] != 'personal' ||
+          raw is! List ||
+          raw.isEmpty ||
+          raw.length > 200 ||
+          raw.any((r) =>
+              r is! Map ||
+              r['contentId'] is! String ||
+              r['revisionId'] is! String ||
+              r['sha256'] is! String)) {
+        throw const FormatException('COURSE_SCHEMA');
+      }
+      final ids = raw.map((r) => r['contentId'] as String).toList();
+      if (ids.toSet().length != ids.length) {
+        throw const FormatException('COURSE_SCHEMA');
+      }
+      final saved = await tx.query(
+        'app_settings',
+        where: 'name=?',
+        whereArgs: [_key(id, a)],
+      );
+      check();
+      final old = saved.isEmpty
+          ? null
+          : Map<String, dynamic>.from(jsonDecode(saved.single['value'] as String));
+      final oldRefs = old?['definition']?['programs'] as List? ?? [];
+      final cursor = old?['cursor'] as int? ?? 0;
+      if (cursor > ids.length ||
+          digest22(ids.take(cursor).toList()) !=
+              digest22(oldRefs.take(cursor).map((r) => r['contentId']).toList())) {
+        throw const FormatException('COURSE_COMPLETED_PREFIX_CHANGED');
+      }
+      final refs = <Map<String, dynamic>>[];
+      for (var i = 0; i < ids.length; i++) {
+        if (i < cursor) {
+          refs.add(Map<String, dynamic>.from(oldRefs[i]));
+          continue;
+        }
+        final t = templates.where((t) => t.id == ids[i]).firstOrNull;
+        refs.add(t == null
+            ? Map<String, dynamic>.from(raw[i])
+            : {
+                'contentId': t.id,
+                'revisionId': 'local:${t.version}',
+                'sha256': digest22(t.plan.toMap()),
+              });
+      }
+      final body = <String, dynamic>{
+        'contentId': id,
+        'origin': 'personal',
+        'title': draft['title'],
+        'description': draft['description'],
+        // Cover is presentation metadata of the current personal draft, not
+        // a frozen execution dependency. Do not accumulate historical images.
+        for (final field in ['annotation', 'categories', 'lifeSpheres', 'goals', 'questions', 'tags'])
+          if (draft.containsKey(field)) field: draft[field],
+        'programs': refs,
+      };
+      final oldDefinition = old == null
+          ? null
+          : Map<String, dynamic>.from(old['definition'] as Map);
+      if (oldDefinition != null) {
+        final oldRevision = oldDefinition.remove('revisionId') as String;
+        if (digest22(oldDefinition) == digest22(body)) return;
+        await tx.insert('app_settings', {
+          'name': _historyKey(id, a, oldRevision),
+          'value': jsonEncode(old),
+        });
+        check();
+      }
+      final definition = {...body, 'revisionId': newId()};
+      await tx.insert('app_settings', {
+        'name': _key(id, a),
+        'value': jsonEncode({
+          ...?old,
+          'definition': definition,
+          'hash': digest22(definition),
+          'cursor': cursor,
+          'completed': old?['completed'] ?? <String>[],
+        }),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      check();
+    });
+  }
+
+  Future<void> markDeleted(String programId) async {
+    final a = owner(), captured = generation;
+    await db.transaction((tx) async {
+      if (a != owner() || captured != generation) throw const FormatException('ACCOUNT_CHANGED');
+      await tx.insert('app_settings', {
+        'name': 'official22_deleted:${digest22([a, programId])}',
         'value': jsonEncode({'programId': programId, 'deleted': true}),
-      }, conflictAlgorithm: ConflictAlgorithm.replace)
-      .then((_) {});
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (a != owner() || captured != generation) throw const FormatException('ACCOUNT_CHANGED');
+    });
+  }
+
   Future<bool> mayAutoInstall(
     String programId, {
     required bool userCreated,
-  }) async =>
-      !userCreated &&
-      (await db.query(
-        'app_settings',
-        where: 'name=?',
-        whereArgs: [
-          'official22_deleted:${digest22([owner(), programId])}',
-        ],
-      )).isEmpty;
+  }) async {
+    if (userCreated) return false;
+    final a = owner(), captured = generation;
+    final rows = await db.query('app_settings', where: 'name=?',
+      whereArgs: ['official22_deleted:${digest22([a, programId])}']);
+    return a == owner() && captured == generation && rows.isEmpty;
+  }
   Rubedo22 state(
     Map<String, dynamic> course,
     Map<String, Map<String, dynamic>> readiness,
@@ -118,15 +326,38 @@ class Course22Store {
         );
   Future<void> complete(String id, String programId, SessionRun run) async {
     if (run.status != RunStatus.completed) return;
-    final a = owner();
+    final a = owner(), captured = generation;
     await db.transaction((tx) async {
       final rows = await tx.query(
         'app_settings',
         where: 'name=?',
         whereArgs: [_key(id, a)],
       );
-      if (rows.isEmpty || a != owner()) {
+      if (rows.isEmpty || (a != owner() || captured != generation)) {
         throw const FormatException('COURSE_SCOPE');
+      }
+      if (personal) {
+        final stored = await tx.query(
+          'session_runs',
+          where: 'id=?',
+          whereArgs: [run.id],
+        );
+        if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
+        if (stored.isEmpty || stored.single['status'] != 'completed') return;
+        final durable = SessionRun.fromMap(
+          Map<String, dynamic>.from(jsonDecode(stored.single['payload'] as String)),
+        );
+        if (durable.status != RunStatus.completed ||
+            durable.skippedStepIds.isNotEmpty ||
+            durable.snapshot.plan.steps.any(
+              (step) => !durable.completedStepIds.contains(step.id),
+            ) ||
+            durable.snapshot.baseTemplateId != run.snapshot.baseTemplateId ||
+            durable.snapshot.baseTemplateVersion != run.snapshot.baseTemplateVersion ||
+            digest22(durable.snapshot.plan.toMap()) !=
+                digest22(run.snapshot.plan.toMap())) {
+          return;
+        }
       }
       final c = Map<String, dynamic>.from(
         jsonDecode(rows.single['value'] as String),
@@ -140,15 +371,22 @@ class Course22Store {
           run.snapshot.baseTemplateId != programId ||
           binding == null ||
           binding['programRevision'] != refs[cursor]['revisionId'] ||
-          binding['manifestHash'] != digest22(run.snapshot.plan.toMap())) {
+          binding['manifestHash'] != digest22(run.snapshot.plan.toMap()) ||
+          (personal &&
+              (binding['courseRevision'] != c['definition']['revisionId'] ||
+                  binding['cursor'] != cursor ||
+                  refs[cursor]['revisionId'] !=
+                      'local:${run.snapshot.baseTemplateVersion}'))) {
         throw const FormatException('COURSE_CURSOR_CONFLICT');
       }
       c['cursor'] = cursor + 1;
       c['completed'] = [...c['completed'], run.id];
+      if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
       await tx.insert('app_settings', {
         'name': _key(id, a),
         'value': jsonEncode(c),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (a != owner() || captured != generation) throw const FormatException('ACCOUNT_CHANGED');
     });
   }
 
@@ -157,14 +395,14 @@ class Course22Store {
     String programId,
     SessionRun run,
   ) async {
-    final a = owner();
+    final a = owner(), captured = generation;
     await db.transaction((tx) async {
       final rows = await tx.query(
         'app_settings',
         where: 'name=?',
         whereArgs: [_key(id, a)],
       );
-      if (rows.isEmpty || a != owner()) {
+      if (rows.isEmpty || (a != owner() || captured != generation)) {
         throw const FormatException('COURSE_SCOPE');
       }
       final c = Map<String, dynamic>.from(
@@ -174,22 +412,31 @@ class Course22Store {
       final cursor = c['cursor'] as int;
       if (cursor >= refs.length ||
           refs[cursor]['contentId'] != programId ||
-          run.snapshot.baseTemplateId != programId) {
+          run.snapshot.baseTemplateId != programId ||
+          (personal &&
+              refs[cursor]['revisionId'] !=
+                  'local:${run.snapshot.baseTemplateVersion}')) {
         throw const FormatException('COURSE_CURSOR_CONFLICT');
       }
       final binding = {
         'programRevision': refs[cursor]['revisionId'],
         'manifestHash': digest22(run.snapshot.plan.toMap()),
+        if (personal) ...{
+          'courseRevision': c['definition']['revisionId'],
+          'cursor': cursor,
+        },
       };
       if ((c['bindings'] as Map?)?[run.id] != null &&
           digest22(c['bindings'][run.id]) != digest22(binding)) {
         throw const FormatException('EXECUTION_BINDING_IMMUTABLE');
       }
       c['bindings'] = {...?c['bindings'], run.id: binding};
+      if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
       await tx.insert('app_settings', {
         'name': _key(id, a),
         'value': jsonEncode(c),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (a != owner() || captured != generation) throw const FormatException('ACCOUNT_CHANGED');
     });
   }
 

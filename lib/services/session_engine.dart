@@ -168,11 +168,29 @@ class SessionEngine extends ChangeNotifier {
     return result;
   }
 
-  Future<void> start() => _enqueue(() async {
+  Future<void> start({
+    Future<void> Function(SessionRun)? beforePlayback,
+  }) => _enqueue(() async {
     if (active) throw const LibraryException('Сессия уже запущена.');
     await controller.preview?.stop();
     final snapshot = await controller.snapshotForStart();
     run = await controller.repository.startRun(snapshot);
+    if (beforePlayback != null) {
+      try {
+        await beforePlayback(run!);
+      } catch (_) {
+        // A course binding must be durable before any playback can begin.
+        run = run!.checkpoint(
+          status: RunStatus.interrupted,
+          endedAt: DateTime.now().toUtc(),
+        );
+        await controller.repository.checkpoint(
+          run!,
+          event: 'course_binding_failed',
+        );
+        rethrow;
+      }
+    }
     if (controller.project22Enabled &&
         controller.capsules != null &&
         controller.metadata != null) {
@@ -201,6 +219,11 @@ class SessionEngine extends ChangeNotifier {
       } catch (_) {
         /* Missing exact provenance keeps feedback local-only. */
       }
+    }
+    try {
+      await controller.freezeP22ProgramRating(run!);
+    } catch (_) {
+      // An unresolved pin or epoch leaves the assessment local.
     }
     await controller.preview?.stop();
     _generation++;

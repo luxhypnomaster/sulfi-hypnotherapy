@@ -301,17 +301,21 @@ Future<void> runTransferWorker({DiaryRequest? controlledConnection}) async {
       noticing = true;
       try {
         await queue?.refresh();
-        final row = queue?.rows
-            .where(
-              (r) => const [
-                'preparing',
-                'running',
-                'waiting_network',
-                'retry_scheduled',
-              ].contains(r['_work']?['phase']),
-            )
-            .firstOrNull;
-        if (row == null) return;
+        final rows = queue?.rows ?? const <Map<String, dynamic>>[];
+        // The visible active job takes priority over an older waiting job.
+        final row = rows.where((r) => r['_work']?['phase'] == 'running').firstOrNull ??
+            rows.where((r) => const ['preparing', 'pausing'].contains(r['_work']?['phase'])).firstOrNull ??
+            rows.where((r) => const ['waiting_network', 'retry_scheduled', 'waiting_policy',
+              'waiting_auth', 'waiting_permission', 'paused'].contains(r['_work']?['phase'])).firstOrNull;
+        if (row == null) {
+          // A worker can still be draining after its last file completed.
+          // Do not keep that file's old animated progress on the screen.
+          await channel.invokeMethod('progress', {
+            'title': 'Передачи Сульфи',
+            'label': 'Сверка состояния очереди',
+          });
+          return;
+        }
         final w = row['_work'] as Map;
         await channel.invokeMethod('progress', {
           'name': row['_name'],
@@ -321,9 +325,13 @@ Future<void> runTransferWorker({DiaryRequest? controlledConnection}) async {
               row['download']?['title'] ??
               'Передача Сульфи',
           'label':
-              const ['waiting_network', 'retry_scheduled'].contains(w['phase'])
-              ? 'Ожидает сеть или время повторной попытки'
+              w['phase'] != 'running'
+              ? alchemistWorkLabel(w)
+              : w['stage'] == 'installing'
+              ? 'Проверка и установка материала'
               : alchemistStageLabel(w['stage']),
+          'phase': w['phase'],
+          'stage': w['stage'],
           'bytes': w['bytes'],
           'totalBytes': w['totalBytes'],
         });
@@ -387,7 +395,9 @@ Future<void> runTransferWorker({DiaryRequest? controlledConnection}) async {
           )
           .reduce((a, b) => a < b ? a : b);
     }
-    if (queue.rows.any((r) => r['_work']?['phase'] == 'waiting_auth')) {
+    if (queue.rows.any(
+      (r) => alchemistCanonicalState(r['_work']) == 'WAITING_AUTH',
+    )) {
       completion = 'WAITING_AUTH';
     } else if (queue.rows.any(
       (r) => alchemistCanonicalState(r['_work']) == 'WAITING_NETWORK',
@@ -404,11 +414,17 @@ Future<void> runTransferWorker({DiaryRequest? controlledConnection}) async {
       completion = 'FAILED_PERMANENT';
     } else if (queue.rows.any((r) => r['_work']?['phase'] == 'paused')) {
       completion = 'PAUSED_BY_USER';
+    } else if (queue.rows.any((r) => r['_work']?['phase'] == 'retry_scheduled')) {
+      completion = 'RETRY_SCHEDULED';
     } else if (queue.rows.isNotEmpty &&
         queue.rows.every(
           (r) => const ['complete', 'cancelled'].contains(r['_work']?['phase']),
         )) {
-      completion = queue.rows.any((r) => r['_work']?['phase'] == 'complete')
+      final succeeded = queue.rows.any((r) => r['_work']?['phase'] == 'complete');
+      final canceled = queue.rows.any((r) => r['_work']?['phase'] == 'cancelled');
+      completion = succeeded && canceled
+          ? 'FINISHED_MIXED'
+          : succeeded
           ? 'COMPLETED'
           : 'CANCELED';
     }

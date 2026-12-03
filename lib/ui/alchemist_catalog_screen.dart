@@ -1,3 +1,4 @@
+import 'catalog22_batch_screen.dart';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -6,6 +7,8 @@ import 'dart:async';
 
 import '../services/alchemist_announcement.dart';
 import '../services/alchemist_errors.dart';
+import '../services/cover_lifecycle.dart';
+import '../services/alchemist_work_queue.dart';
 import 'diary_editor.dart';
 import '../models/diary_entry.dart';
 
@@ -82,16 +85,79 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
   String progress = '';
   bool paused = false;
   Timer? autosave;
-  bool get transferring => widget.service.controller.cloudQueue.rows.any(
-    (r) =>
-        r['catalogItemId'] == draft['catalogItemId'] &&
-        !const [
-          'complete',
-          'failed',
-          'paused',
-          'cancelled',
-        ].contains(r['_work']?['phase']),
-  );
+  bool get p22Supported => const [
+    'package', 'template', 'module', 'track',
+  ].contains(draft['type']);
+  bool get useP22 => p22Supported && widget.service.controller.p22Media != null;
+
+  String? get p22ContentId =>
+      (draft['p22V2Publication']?['pin']?['contentId'] ?? draft['p22Publication']?['item']?['contentId']) as String?;
+
+  Map<String, dynamic>? get p22Work {
+    if (draft['p22V2Publication'] case final Map frozen) {
+      final controller = widget.service.controller;
+      return controller.cloudQueue.rows.where((row) => row['ownerBinding'] == controller.transferOwner &&
+        row['download']?['kind'] == 'p22FilesV2' && row['download']?['stageId'] == frozen['stageId']).firstOrNull;
+    }
+    final frozen = draft['p22Publication'];
+    if (frozen is! Map || frozen['item'] is! Map) return null;
+    final item = Map<String, dynamic>.from(frozen['item']);
+    final command = P22PackageTransfer.capsuleUpload(item);
+    final owner = widget.service.controller.transferOwner;
+    return widget.service.controller.cloudQueue.rows.where((row) =>
+        owner != null &&
+        row['ownerBinding'] == owner &&
+        row['download']?['kind'] == 'p22Package' &&
+        row['download']?['command']?['operationId'] == command['operationId'] &&
+        canonicalContent(row['download']?['publishCapsule']) ==
+            canonicalContent(item)).firstOrNull;
+  }
+
+  String? get p22Status {
+    final row = p22Work;
+    if (row == null) {
+      return (draft['p22Publication'] != null || draft['p22V2Publication'] != null)
+          ? 'P22: публикация подготовлена; подтверждения нет.'
+          : null;
+    }
+    final work = row['_work'];
+    if (work is! Map) return null;
+    final receipt = work['receipt'], head = work['p22PublishedHead'];
+    if (row['download']['kind'] == 'p22FilesV2') {
+      return work['phase'] == 'complete' && receipt?['status'] == 'PUBLISHED'
+        ? 'P22: публикация подтверждена сервером.' : 'P22: ${alchemistWorkLabel(work)}';
+    }
+    final command = row['download']['command'];
+    if (work['phase'] == 'complete' &&
+        receipt is Map &&
+        receipt['verified'] == true &&
+        receipt['direction'] == 'upload' &&
+        receipt['operationId'] == command['operationId'] &&
+        receipt['manifestHash'] == command['manifestHash'] &&
+        head is Map &&
+        head['catalogRevision'] is int &&
+        head['snapshotHash'] is String) {
+      return 'P22: публикация подтверждена сервером.';
+    }
+    return work['phase'] == 'complete'
+        ? 'P22: подтверждение публикации отсутствует.'
+        : 'P22: ${alchemistWorkLabel(work)}';
+  }
+
+  bool get transferring {
+    final p22 = p22Work;
+    return widget.service.controller.cloudQueue.rows.any(
+      (r) =>
+          (r['catalogItemId'] == draft['catalogItemId'] || identical(r, p22)) &&
+          !const [
+            'complete',
+            'failed',
+            'failed_permanent',
+            'paused',
+            'cancelled',
+          ].contains(r['_work']?['phase']),
+    );
+  }
   void queueChanged() {
     final row = widget.service.controller.cloudQueue.rows
         .where((r) => r['catalogItemId'] == draft['catalogItemId'])
@@ -200,27 +266,26 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
         final controller = widget.service.controller;
         final String focusName;
         if (publishP22) {
-          if (draft['type'] != 'package' || card['visibility'] != 'public') {
-            throw const FormatException('Для P22 нужна общедоступная капсула');
+          final owner = controller.transferOwner;
+          final generation = controller.diary?.api?.identityGeneration ?? 0;
+          final v2Intent = await widget.service.prepareP22V2Publication(draft);
+          if (v2Intent != null) {
+            focusName = await controller.queueP22V2(v2Intent);
+          } else {
+            final prepared = await widget.service.prepareP22Publication(draft);
+            if (owner != controller.transferOwner ||
+                generation != (controller.diary?.api?.identityGeneration ?? 0)) {
+              throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+            }
+            final item = prepared.item;
+            focusName = await controller.queueP22Package(
+              P22PackageTransfer.capsuleUpload(item),
+              title: item['title'] as String,
+              localFiles: {item['sha256'] as String: prepared.path},
+              publishCapsule: item,
+            );
           }
-          final hash = draft['packageHash'] as String;
-          final item = <String, dynamic>{
-            'contentId': draft['logicalId'],
-            'revisionId': hash,
-            'sha256': hash,
-            'mime': 'application/zip',
-            'byteLength': draft['packageBytes'],
-            'title': (card['title'] as String).trim(),
-            'dependencies': <dynamic>[],
-            'capsuleRoots': draft['packageRoots'],
-          };
-          await widget.service.save(draft);
-          focusName = await controller.queueP22Package(
-            P22PackageTransfer.capsuleUpload(item),
-            title: item['title'] as String,
-            localFiles: {hash: draft['zipPath'] as String},
-            publishCapsule: item,
-          );
+
         } else {
           await controller.ensurePublicationIdentity();
           await widget.service.save(draft, enqueue: true);
@@ -265,24 +330,48 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
   }
 
   Future<void> cover() async {
+    final service = widget.service;
+    final controller = service.controller;
+    if (busy || transferring || !controller.policy.isAuthor) return;
+    final owner = controller.transferOwner;
+    final generation = controller.diary?.api?.identityGeneration ?? 0;
+    final store = controller.diary?.mediaStore;
+    Map<String, Object?>? imported;
     setState(() => busy = true);
     try {
-      final store = widget.service.controller.diary?.mediaStore;
       if (store == null) {
         throw const FormatException('Импорт изображений недоступен');
       }
       final block = await store.import(DiaryBlockType.image);
       if (block == null) return;
-      final m = block.media!;
-      draft['localCover'] = m.toMap();
-      draft['coverStatus'] = 'local';
-      card['coverAssetId'] = null;
-      draft['card'] = card;
-      await widget.service.save(draft);
-      if (mounted) setState(() => error = null);
+      final nextCover = block.media!.toMap();
+      imported = nextCover;
+      if (!mounted || !controller.policy.isAuthor ||
+          owner != controller.transferOwner ||
+          generation != (controller.diary?.api?.identityGeneration ?? 0)) {
+        return;
+      }
+      final nextCard = Map<String, dynamic>.from(card)..['coverAssetId'] = null;
+      final nextDraft = Map<String, dynamic>.from(draft)
+        ..['localCover'] = nextCover
+        ..['coverStatus'] = 'local'
+        ..['card'] = nextCard;
+      await service.save(nextDraft);
+      imported = null;
+      if (mounted) {
+        setState(() {
+          card..clear()..addAll(nextCard);
+          draft..clear()..addAll(nextDraft);
+          draft['card'] = card;
+          error = null;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => error = AlchemistFailure.from(e).message);
     } finally {
+      if (imported != null) {
+        await releaseUnreferencedCover(service.db, store, imported);
+      }
       if (mounted) setState(() => busy = false);
     }
   }
@@ -413,6 +502,13 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
                   child: const Text('Приостановить'),
                 ),
               if (progress.isNotEmpty) Text(progress),
+              if (p22Status case final String state) Text(state),
+              if (useP22)
+                const Text(
+                  'P22: передаётся выбранный материал и его точные зависимости. '
+                  'В текущем серверном формате публикуются название и состав; '
+                  'остальные поля карточки сохранены локально.',
+                ),
               Text(
                 'Тип: ${draft['type']} · версия ${draft['etag'] ?? 'локальная'}',
               ),
@@ -459,25 +555,11 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
                 onPressed: busy || transferring ? null : cover,
                 icon: const Icon(Icons.image_outlined),
                 label: Text(
-                  card['coverAssetId'] == null
+                  card['coverAssetId'] == null && draft['localCover'] == null
                       ? 'Добавить обложку'
                       : 'Заменить обложку',
                 ),
               ),
-              if (card['coverAssetId'] != null || draft['localCover'] != null)
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () {
-                          setState(() {
-                            card['coverAssetId'] = null;
-                            draft.remove('localCover');
-                            draft.remove('coverStatus');
-                          });
-                          scheduleSave();
-                        },
-                  child: const Text('Убрать обложку'),
-                ),
               if (draft['type'] != 'package' &&
                   draft['embeddedRoot'] != true &&
                   draft['remoteOnly'] != true)
@@ -600,7 +682,15 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
                     onPressed: busy ? null : () => save(),
                     child: const Text('Сохранить черновик'),
                   ),
-                  if (draft['etag'] != null) ...[
+                  if (useP22 && p22ContentId != null)
+                    TextButton(
+                      onPressed: busy || transferring ? null : () => Navigator.push<void>(context, MaterialPageRoute(
+                        builder: (_) => Catalog22BatchScreen(controller: widget.service.controller,
+                          initialContentId: p22ContentId!),
+                      )),
+                      child: const Text('Правка опубликованных метаданных P22'),
+                    ),
+                  if (draft['etag'] != null && !useP22) ...[
                     if (draft['status'] == 'published')
                       TextButton(
                         onPressed: busy ? null : () => transition('withdraw'),
@@ -621,20 +711,16 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
                       ),
                     ),
                   ],
-                  if (draft['type'] == 'package' &&
-                      widget.service.controller.p22Media != null)
-                    OutlinedButton(
-                      onPressed:
-                          busy || transferring || card['visibility'] != 'public'
-                          ? null
-                          : () => save(publishP22: true),
-                      child: const Text('В каталог P22'),
-                    ),
                   FilledButton(
-                    onPressed: busy || transferring
+                    onPressed: busy || transferring ||
+                            (useP22 && card['visibility'] != 'public')
                         ? null
-                        : () => save(publish: true),
-                    child: const Text('Добавить в каталог'),
+                        : () => useP22
+                            ? save(publishP22: true)
+                            : save(publish: true),
+                    child: Text(useP22
+                        ? 'Добавить в каталог P22'
+                        : 'Добавить в каталог'),
                   ),
                 ],
               ),
@@ -804,6 +890,19 @@ class _AlchemistCatalogScreenState extends State<AlchemistCatalogScreen> {
                       icon: const Icon(Icons.playlist_add),
                       label: const Text('Текущая сессия'),
                     ),
+                    if (widget.service.controller.p22Media != null || widget.service.controller.project22 != null)
+                      TextButton.icon(
+                        icon: const Icon(Icons.checklist),
+                        label: Text(widget.service.controller.p22Media != null ? 'Метаданные P22' : 'Массовые операции'),
+                        onPressed: () async {
+                          await Navigator.push<void>(context, MaterialPageRoute(
+                            builder: (_) => Catalog22BatchScreen(
+                              controller: widget.service.controller,
+                            ),
+                          ));
+                          if (mounted) await load();
+                        },
+                      ),
                     TextButton.icon(
                       onPressed: createCollection,
                       icon: const Icon(Icons.add),

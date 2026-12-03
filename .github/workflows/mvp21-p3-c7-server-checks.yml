@@ -1,0 +1,26 @@
+name: MVP21 C7 controlled P22 server checks
+on:
+  pull_request:
+    branches: [feat/task27-p22-integration]
+    paths:
+      - 'server/alchemist/onreza26/**'
+      - '.github/workflows/mvp21-p3-c7-server-checks.yml'
+permissions:
+  contents: read
+jobs:
+  sql-http:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: server/alchemist/onreza26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+      - run: npm ci --no-audit --no-fund
+      - run: node --test --test-concurrency=2 test/*.test.mjs

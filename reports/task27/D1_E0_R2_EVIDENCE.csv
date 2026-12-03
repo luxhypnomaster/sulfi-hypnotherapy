@@ -1,0 +1,11 @@
+gate,scope,status,evidence
+R2-CODE,fixed 005-008 migration,PASS_CONTROLLED,bd3a45d targeted 4 PASS and CI 8/8
+R2-DEPLOY,STAGING runtime,PASS_CLOSED,generation 60 active with A and B denied
+R2-B,managed migration,NOT_RUN,generation 61 queued before operator invocation
+R2-E0,managed acceptance and NORMAL,NOT_RUN,prior schema has no 005-008
+TST-005,MASTER upload,NOT_RUN,live E0 window not opened
+TST-005,CLIENT download,NOT_RUN,live E0 window not opened
+TST-005,CLIENT read sync,NOT_RUN,live E0 window not opened
+TST-005,MASTER download,NOT_RUN,live E0 window not opened
+G27-10,backup full profile,PASS_CONTROLLED,encrypted readback and isolated PGlite restore
+G27-10,live archive and managed restore,BLOCKED,no verified private binding independent keys durable ledger or isolated managed target

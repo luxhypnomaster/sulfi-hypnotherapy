@@ -1,0 +1,455 @@
+{
+  "schemaVersion": 1,
+  "source": "authoritative-sql",
+  "scope": "client:public",
+  "observedAt": "2026-11-25T09:46:40.000Z",
+  "updatedAt": "2026-11-25T09:46:40.000Z",
+  "coverageSince": "2026-11-25T09:46:40.000Z",
+  "catalogRevision": null,
+  "pendingCatalogProjectionEvents": 0,
+  "sections": [
+    {
+      "id": "publications",
+      "metrics": {
+        "activePublications": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "DIARY_AUTHORITY_UNAVAILABLE"
+        },
+        "scheduledPublications": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "DIARY_AUTHORITY_UNAVAILABLE"
+        },
+        "drafts": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "DIARY_AUTHORITY_UNAVAILABLE"
+        },
+        "publicationErrors": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "DIARY_AUTHORITY_UNAVAILABLE"
+        },
+        "showcaseErrors": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "DIARY_AUTHORITY_UNAVAILABLE"
+        }
+      },
+      "state": "unknown"
+    },
+    {
+      "id": "catalog",
+      "metrics": {
+        "programs": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "CATALOG_HEAD_UNAVAILABLE"
+        },
+        "drafts": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "LOCAL_DRAFTS_OUTSIDE_SCOPE"
+        },
+        "catalogErrors": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "sql-catalog-integrity",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "INCIDENT_COVERAGE_PARTIAL",
+          "resolvedWithinCoverage": true
+        },
+        "lastIntegrityCheck": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "INTEGRITY_NOT_VERIFIED"
+        }
+      },
+      "state": "unknown"
+    },
+    {
+      "id": "statistics",
+      "metrics": {
+        "confirmedProgramInstalls": {
+          "value": 0,
+          "source": "authoritative-sql",
+          "scope": "client:public",
+          "period": {
+            "kind": "since",
+            "from": "2026-11-25T09:46:40.000Z"
+          },
+          "coverage": "v2-program-and-v1-course-exact-receipts",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "verified",
+          "quality": "verified"
+        },
+        "receivedRatings": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "EVENT_INGEST_DISABLED"
+        },
+        "unseenContactTransitions": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "EVENT_INGEST_DISABLED"
+        }
+      },
+      "state": "unknown"
+    },
+    {
+      "id": "operations",
+      "metrics": {
+        "queued": {
+          "value": 0,
+          "source": "authoritative-sql",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "capsule-proof-jobs",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "verified",
+          "quality": "verified"
+        },
+        "running": {
+          "value": 0,
+          "source": "authoritative-sql",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "capsule-proof-jobs",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "verified",
+          "quality": "verified"
+        },
+        "activeIncidents": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "catalog-transfer-and-owner-composition",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "INCIDENT_COVERAGE_PARTIAL",
+          "resolvedWithinCoverage": true
+        }
+      },
+      "state": "unknown"
+    },
+    {
+      "id": "server",
+      "metrics": {
+        "apiAvailability": {
+          "value": "AVAILABLE",
+          "source": "authoritative-sql",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "verified",
+          "quality": "verified"
+        },
+        "databaseAvailability": {
+          "value": "AVAILABLE",
+          "source": "authoritative-sql",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "verified",
+          "quality": "verified"
+        },
+        "storageAvailability": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "STORAGE_OBSERVATION_UNAVAILABLE"
+        },
+        "costs": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "PROVIDER_BILLING_UNAVAILABLE"
+        },
+        "kv": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "NATIVE_KV_OBSERVATION_UNAVAILABLE"
+        },
+        "drive": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "DRIVE_QUOTA_NOT_COLLECTED"
+        },
+        "resourceLimits": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "PROVIDER_LIMITS_UNAVAILABLE"
+        }
+      },
+      "state": "unknown"
+    },
+    {
+      "id": "users",
+      "metrics": {
+        "registeredAccounts": {
+          "value": 2,
+          "source": "authoritative-sql",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "canonical-verified-issuer",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "verified",
+          "quality": "verified"
+        },
+        "newAccounts48h": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "ACCOUNT_WINDOW_NOT_COVERED"
+        },
+        "vip": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "VIP_NOT_CONNECTED"
+        },
+        "vipNew": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "VIP_NOT_CONNECTED"
+        },
+        "iamErrors": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "configured-owner-composition",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "INCIDENT_COVERAGE_PARTIAL",
+          "resolvedWithinCoverage": true
+        }
+      },
+      "state": "unknown"
+    },
+    {
+      "id": "backups",
+      "metrics": {
+        "lastBackup": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "BACKUP_OBSERVATION_UNAVAILABLE"
+        },
+        "integrity": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "BACKUP_OBSERVATION_UNAVAILABLE"
+        },
+        "lastRestoreTest": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "BACKUP_OBSERVATION_UNAVAILABLE"
+        },
+        "lastRealRecovery": {
+          "value": null,
+          "source": "unavailable",
+          "scope": "client:public",
+          "period": {
+            "kind": "current"
+          },
+          "coverage": "p22",
+          "observedAt": "2026-11-25T09:46:40.000Z",
+          "state": "unavailable",
+          "quality": "unavailable",
+          "reasonCode": "BACKUP_OBSERVATION_UNAVAILABLE"
+        }
+      },
+      "state": "unknown"
+    }
+  ]
+}

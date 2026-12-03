@@ -56,7 +56,7 @@ async function browser(t,windowMs=15*60_000,{rotate=false,failRefresh=false}={})
    assert.equal((await vault.load()).refreshToken,'fixture-ref-never-in-html');
    if (failRefresh) throw Object.assign(Error('provider detail'),{code:'DRIVE_AUTH_REQUIRED'});
   }}:{})});
- const server=createServer(handler({driveSetup:setup}));
+ const server=createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},driveSetup:setup}));
  server.listen(0,'127.0.0.1');
  await once(server,'listening');
  t.after(()=>{server.closeAllConnections();server.close();});
@@ -147,7 +147,7 @@ test('rotation fingerprint reads one exact vault revision and requires authorize
   P22_DRIVE_ROTATION_PIN_CAP_SHA256:createHash('sha256').update(cap).digest('hex')};
  const window=driveRotationPinWindow(env,now), fingerprint='a'.repeat(64);
  assert.equal(driveRotationPinWindow({...env,P22_ENVIRONMENT:'production'},now),null);
- const server=createServer(handler({rotationPin:driveRotationPin(window,async()=>{calls++;return fingerprint;},()=>now)}));
+ const server=createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},rotationPin:driveRotationPin(window,async()=>{calls++;return fingerprint;},()=>now)}));
  server.listen(0,'127.0.0.1');
  await once(server,'listening');
  t.after(()=>{server.closeAllConnections();server.close();});

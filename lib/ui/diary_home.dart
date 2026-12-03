@@ -16,26 +16,25 @@ enum ManagementSignal {
   final Color color;
   final String label;
 
-  static ManagementSignal fromOverview(Map? overview, DateTime now) {
+  static ManagementSignal fromOverview(Map? overview, DateTime now, {bool stale = false,
+      bool p22Problem = false, bool? p22OverviewFresh}) {
+    if (p22Problem) return problem;
+    // P22 has its own authorized, persisted success timestamp. Do not mix it
+    // with an unrelated experimental/legacy overview or require all providers
+    // to return data before showing that the common overview was refreshed.
+    if (p22OverviewFresh != null) return p22OverviewFresh ? healthy : unknown;
     final sections = overview?['sections'];
     if (sections is! List) return unknown;
-    if (sections.any(
-      (section) => section is Map && section['state'] == 'problem',
-    )) {
+    if (sections.any((section) => section is Map && adminKnownProblem22(section))) {
       return problem;
     }
-    final updatedAt = overview?['updatedAt'];
-    final timestamp = updatedAt is String ? DateTime.tryParse(updatedAt) : null;
-    if (timestamp == null ||
-        timestamp.isAfter(now) ||
-        now.difference(timestamp) >= const Duration(minutes: 60) ||
-        sections.length != 7 ||
-        sections.any(
-          (section) => section is! Map || section['state'] != 'healthy',
-        )) {
+    if (stale || !adminOverviewFresh22(overview, now) || sections.length != 7) {
       return unknown;
     }
-    return healthy;
+    return admin22Sections.every((item) =>
+        adminApprovedState22(item.$1, adminSection22(overview, item.$1), stale: false) == 'healthy')
+        ? healthy
+        : unknown;
   }
 }
 

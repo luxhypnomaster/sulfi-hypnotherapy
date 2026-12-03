@@ -1,5 +1,12 @@
 # Names only. Supply values via protected STAGING runtime, never in Git or chat.
 P22_ENVIRONMENT=staging
+# Deployment configuration outside PostgreSQL. Only an explicit NORMAL opens admission.
+P22_SERVICE_MODE=NORMAL
+# Public optional metadata. Unset dates are omitted, and time never reopens admission.
+# P22_SERVICE_RETRY_AFTER_SECONDS=300
+# P22_SERVICE_UPDATE_ID=
+# P22_SERVICE_STARTED_AT=
+# P22_SERVICE_PLANNED_END_AT=
 P22_STAGING_SYNTHETIC=disabled
 P22_STAGE26_DATABASE_URL=
 P22_SYNTHETIC_IDENTITY_KEY=
@@ -11,6 +18,7 @@ P22_GOOGLE_WEB_AUDIENCE=
 P22_GOOGLE_OWNER_SUBJECTS=
 P22_GOOGLE_SESSION_KEY=
 # Only an isolated synthetic operator window may run the fixed DDL bundle.
+# Issue technical windows for 172800 seconds. Set the epoch-second deadline to 0 to close.
 P22_MIGRATION_MODE=off
 P22_MIGRATION_UNTIL=0
 P22_MIGRATION_SHA256=
@@ -41,3 +49,37 @@ P22_PACKAGE_MEDIA=disabled
 P22_PACKAGE_MEDIA_MIGRATION=disabled
 
 P22_STAGING_ADMIN=disabled
+
+# C7 profile. Additive migration and activation are explicit, separately from IAM writes and events.
+P22_ADMIN_V1=disabled
+P22_ADMIN_V1_MIGRATION=disabled
+P22_ADMIN_EVENTS=disabled
+P22_ADMIN_IAM_WRITES=disabled
+# Optional separate protected HMAC key for exact verified-email lookup.
+P22_IAM_LOOKUP_KEY=
+
+# G27-10. Explicit STAGING-only activation after checking private destination
+# and a persistent 0700 ledger mount outside the database recovery scope.
+P22_BACKUP=disabled
+P22_BACKUP_PRIVATE_FOLDER_ID=
+P22_BACKUP_LEDGER_DIR=
+P22_BACKUP_LEDGER_KEY=
+P22_BACKUP_ENCRYPTION_KEY=
+
+# P1 staging courses stay disabled until contract review. Requires package media.
+P22_COURSES=off
+
+# P1-C5 capability. Keep both switches disabled until reviewed integration.
+P22_CAPSULE_V2=disabled
+P22_CAPSULE_V2_MIGRATION=disabled
+
+# D1-E0, temporary closed ONREZA runtime. Set only after exact target readback.
+# Issue A and B independently for 172800 seconds; each requires its own nonexpired deadline.
+# P22_E0_PROFILE=E0_PREFLIGHT
+# P22_E0_TARGET_BINDING=
+# P22_E0_PREFLIGHT_SHA256=
+# P22_E0_PREFLIGHT_UNTIL=
+# Upgrade only after evidence review, with a different capability and its own expiry.
+# P22_E0_UPGRADE_SHA256=
+# P22_E0_UPGRADE_UNTIL=
+# P22_E0_APPROVED_COUNTS_SHA256=

@@ -1,0 +1,656 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
+
+import '../data/content_revision_store.dart';
+import '../models/content_revision.dart';
+import 'alchemist_errors.dart';
+import 'capsule_service.dart';
+import 'local_content_catalog.dart';
+import 'p22_capsule_meta.dart';
+import 'p22_package_transfer.dart';
+import 'p22_staging_client.dart';
+
+typedef P22Checkpoint = Future<void> Function(Map<String, dynamic> state);
+
+class P22V2Transfer {
+  P22V2Transfer(this.client, this.capsules, this.transfer);
+  final P22StagingClient client;
+  final CapsuleService capsules;
+  final P22PackageTransfer transfer;
+  Database get _db => capsules.database;
+
+  static String installedKey(String owner, Map pin) =>
+      'p22-v2-installed:${contentDigest([owner, pin])}';
+  static Directory publicationDirectory(
+    CapsuleService capsules,
+    String owner,
+    String draftId,
+  ) => Directory(
+    p.join(
+      capsules.library.directory.parent.path,
+      'alchemist_packages',
+      'v2',
+      contentDigest(owner),
+      draftId,
+    ),
+  );
+
+  Future<bool> installed(
+    Map<String, dynamic> pin,
+    RevisionKey root, {
+    Map<String, dynamic>? course,
+  }) async {
+    final owner = client.owner(), generation = client.epoch();
+    if (owner == null || owner == 'public') return false;
+    final rows = await _db.query(
+      'app_settings',
+      where: 'name=?',
+      whereArgs: [installedKey(owner, pin)],
+    );
+    if (rows.isEmpty) return false;
+    final evidence = p22Map(jsonDecode(rows.single['value'] as String));
+    if (!p22Equal(evidence['pin'], pin) ||
+        !p22Equal(evidence['root'], root.toMap()) ||
+        evidence['receipt']?['status'] != 'INSTALLED' ||
+        (course != null &&
+            !p22List(evidence['courseSteps'])
+                .any((item) => p22Equal(item, course)))) {
+      return false;
+    }
+    final revision = await ContentRevisionStore(_db).get(root);
+    return revision != null &&
+        await LocalCatalogSource.installedRevision(
+          capsules,
+          revision,
+          allowRetainedModels: true,
+        ) &&
+        owner == client.owner() &&
+        generation == client.epoch();
+  }
+
+  Future<Map<String, String>> _remainingFiles(
+    String owner,
+    List<Map<String, dynamic>> descriptors,
+    Map candidates,
+  ) async {
+    final result = <String, String>{};
+    final library = capsules.library.directory;
+    final transferFolder = Directory(
+      p.join(
+        library.parent.path,
+        'alchemist_transfers',
+        P22PackageTransfer.scopedCacheOwner(owner),
+      ),
+    );
+    final roots = <String>[];
+    for (final folder in [library, transferFolder]) {
+      if (await folder.exists()) roots.add(await folder.resolveSymbolicLinks());
+    }
+    for (final file in descriptors) {
+      final hash = file['sha256'];
+      final candidate = candidates[hash];
+      final paths = candidate is Iterable
+          ? candidate.whereType<String>()
+          : candidate is String
+          ? [candidate]
+          : const <String>[];
+      for (final path in paths) {
+        try {
+          final resolved = await File(path).resolveSymbolicLinks();
+          if (!roots.any((dir) => p.isWithin(dir, resolved))) continue;
+          final source = File(resolved);
+          if (await source.length() == file['byteLength'] &&
+              (await sha256.bind(source.openRead()).first).toString() == hash) {
+            result[hash] = resolved;
+            break;
+          }
+        } on FileSystemException {
+          // Another same-owner copy can still supply this hash.
+        }
+      }
+    }
+    return result;
+  }
+
+  Future<List<Map<String, dynamic>>> _authorizedLocal(String owner) async {
+    final rows = await _db.query(
+      'app_settings',
+      where: 'name=?',
+      whereArgs: ['p22-v2-local-files:${contentDigest(owner)}'],
+    );
+    return rows.isEmpty
+        ? []
+        : p22List(jsonDecode(rows.single['value'] as String))
+              .map(p22Map)
+              .toList();
+  }
+
+  String _modelKey(String owner) =>
+      'p22-v2-local-models:${contentDigest(owner)}';
+
+  Future<Map<String, String>> _previousCatalogModels(String owner) async {
+    final rows = await _db.query(
+      'app_settings',
+      where: 'name=?',
+      whereArgs: [_modelKey(owner)],
+    );
+    if (rows.isEmpty) return {};
+    return Map<String, String>.from(
+      p22Map(jsonDecode(rows.single['value'] as String)),
+    );
+  }
+
+  Future<Map<String, List<String>>> _candidates(
+    List<Map<String, dynamic>> descriptors,
+    Map saved,
+  ) async {
+    final paths = <String, List<String>>{};
+    final hashes = descriptors.map((f) => f['sha256']).toSet();
+    for (final asset in await capsules.library.repository.list()) {
+      if (hashes.contains(asset.contentHash)) {
+        paths
+            .putIfAbsent(asset.contentHash!, () => [])
+            .add(capsules.library.fileFor(asset).path);
+      }
+    }
+    for (final hash in hashes.whereType<String>()) {
+      final path = saved[hash];
+      if (path is String) paths.putIfAbsent(hash, () => []).add(path);
+    }
+    return paths;
+  }
+
+  Future<Map<String, dynamic>> execute(
+    Map<String, dynamic> intent,
+    Map<String, dynamic> state, {
+    required P22Checkpoint checkpoint,
+    required bool Function() interrupted,
+    required void Function(String) stage,
+    required void Function(int, int) progress,
+  }) async {
+    final owner = client.owner(), generation = client.epoch();
+    bool stopped() =>
+        interrupted() ||
+        owner == null ||
+        owner == 'public' ||
+        client.owner() != owner ||
+        client.epoch() != generation;
+    void check() {
+      if (stopped()) throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+    }
+
+    Future<void> save() async {
+      check();
+      await checkpoint({...state});
+      check();
+    }
+
+    check();
+    final capabilities = await client.contentCapabilities();
+    final upload = intent['direction'] == 'upload';
+    final course = intent['course'] as Map<String, dynamic>?;
+    if (!capabilities.contains(p22FilesCapability) ||
+        (course != null && !capabilities.contains(p22CoursesCapability))) {
+      throw AlchemistFailure.server(409, 'V2_CAPABILITY_REQUIRED');
+    }
+    if (upload && !capsules.library.policy.isAuthor) {
+      throw AlchemistFailure.server(403, 'PUBLISH_DENIED');
+    }
+    final pin = p22Map(intent['pin']);
+    final uploadMeta = intent['meta'] as Map<String, dynamic>?;
+    final savedFiles = (state['verifiedFiles'] ??= <String, dynamic>{}) as Map;
+    final authorized = upload
+        ? <Map<String, dynamic>>[]
+        : await _authorizedLocal(owner!);
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final round = state['round'] as int? ?? 0;
+        final requestId = 'c6-${contentDigest([intent['requestId'], round])}';
+        var headId = state['snapshotId'];
+        if (state['plan'] == null) {
+          stage('catalog_checking');
+          Map<String, dynamic>? head;
+          try {
+            head = await client.head(P22StagingClient.scope);
+          } on AlchemistFailure catch (failure) {
+            if (!upload || failure.code != 'HEAD_UNAVAILABLE') rethrow;
+          }
+          check();
+          headId = head?['snapshotId'];
+          final discovered = state['descriptors'];
+          final allowed = {
+            ...authorized.map((file) => file['sha256']),
+            ...savedFiles.keys,
+          };
+          final candidates = discovered == null
+              ? authorized.take(64).toList()
+              : p22List(discovered)
+                    .map(p22Map)
+                    .where((file) => allowed.contains(file['sha256']))
+                    .toList();
+          final presentPaths = upload
+              ? <String, String>{}
+              : await _remainingFiles(
+                  owner!,
+                  candidates,
+                  await _candidates(candidates, savedFiles),
+                );
+          final present = [
+            for (final f in candidates)
+              if (presentPaths.containsKey(f['sha256'])) f,
+          ];
+          final body = <String, dynamic>{
+            'requestId': requestId,
+            'snapshotId': headId,
+            if (upload) ...{
+              'contentId': pin['contentId'],
+              'meta': uploadMeta,
+            } else ...{
+              'present': present,
+              if (course == null)
+                'pin': pin
+              else
+                for (final key in ['courseId', 'courseRevisionId', 'stepId'])
+                  key: course[key],
+            },
+          };
+          // Freeze the request first. A response lost before storing its plan must be replayed byte-for-byte.
+          if (state['request'] == null) {
+            state['request'] = body;
+            state['snapshotId'] = headId;
+            state['expectedRevision'] = head?['catalogRevision'] ?? 0;
+            await save();
+          }
+          final exact = p22Map(state['request']);
+          headId = exact['snapshotId'];
+          final received = await client.contentV2(
+            upload
+                ? P22ContentAction.uploadPlan
+                : course == null
+                ? P22ContentAction.downloadPlan
+                : P22ContentAction.courseAdmit,
+            exact,
+          );
+          check();
+          state['plan'] = received;
+          await save();
+        }
+        final offered = upload
+            ? <String>{}
+            : p22List(p22Map(state['request'])['present'])
+                  .map((f) => f['sha256'] as String)
+                  .toSet();
+        final plan = P22VerifiedPlan(
+          p22Map(state['plan']),
+          direction: upload ? 'upload' : 'download',
+          head: headId,
+          expectedPin: pin,
+          uploadMeta: uploadMeta,
+          course: course,
+          offered: offered,
+        );
+        stage(upload ? 'publishing' : 'installing');
+        final pending = state['pending'] as Map<String, dynamic>?;
+        if (pending != null) {
+          if (!upload &&
+              !await LocalCatalogSource.installedRevision(
+                capsules,
+                plan.meta.root,
+                allowRetainedModels: true,
+              )) {
+            throw AlchemistFailure.server(409, 'V2_REPLAN_LOCAL');
+          }
+          // Reconcile an unknown outcome before replanning against a newer HEAD.
+          final receipt = await client.contentV2(
+            upload ? P22ContentAction.publish : P22ContentAction.install,
+            pending,
+          );
+          _validateReceipt(
+            receipt,
+            plan,
+            pending,
+            upload ? 'PUBLISHED' : 'INSTALLED',
+          );
+          check();
+          if (!upload) {
+            await _recordInstall(owner!, plan, course, receipt, check);
+          }
+          return receipt;
+        }
+        final candidateHashes = {
+          ...authorized.map((f) => f['sha256']),
+          ...savedFiles.keys,
+        };
+        final local = upload
+            ? <String, String>{}
+            : await _remainingFiles(
+                owner!,
+                plan.meta.files,
+                await _candidates(
+                  plan.meta.files
+                      .where((f) => candidateHashes.contains(f['sha256']))
+                      .toList(),
+                  savedFiles,
+                ),
+              );
+        final reused = p22List(plan.raw['reused']);
+        if (!upload &&
+            (reused.any((f) => !local.containsKey(f['sha256'])) ||
+                (state['transferReceipt'] == null &&
+                    p22List(plan.raw['missing']).any(
+                      (f) =>
+                          local.containsKey(f['sha256']) &&
+                          !savedFiles.containsKey(f['sha256']),
+                    )))) {
+          throw AlchemistFailure.server(409, 'V2_REPLAN_LOCAL');
+        }
+        final command = plan.transfer;
+        Object? transferId = state['transferReceipt'];
+        if (command != null && transferId == null) {
+          stage('transferring');
+          final result = await transfer.execute(
+            command,
+            serverAdmitted: true,
+            localFiles: upload
+                ? await _uploadPaths(owner!, intent, plan.meta.files)
+                : const {},
+            interrupted: stopped,
+            progress: progress,
+            onDownloaded: (hash, path) async {
+              savedFiles[hash] = path;
+              await save();
+            },
+          );
+          transferId = result.receipt['receiptId'];
+          local.addAll(result.downloaded);
+          state['transferReceipt'] = transferId;
+          await save();
+        }
+        check();
+        final body = plan.finalize(transferId);
+        if (upload) {
+          stage('publishing');
+          final ready = await client.contentV2(P22ContentAction.prepare, body);
+          _validateReceipt(ready, plan, body, 'VERIFIED');
+          state['pending'] = {
+            ...body,
+            'requestId': requestId,
+            'expectedRevision': state['expectedRevision'],
+          };
+        } else {
+          stage('installing');
+          final verified = await _remainingFiles(
+            owner!,
+            plan.meta.files,
+            local,
+          );
+          if (verified.length != plan.meta.files.length) {
+            throw AlchemistFailure.server(409, 'V2_REPLAN_LOCAL');
+          }
+          final current = await client.head(P22StagingClient.scope);
+          if (current['snapshotId'] != headId) {
+            throw AlchemistFailure.server(409, 'V2_HEAD_CHANGED');
+          }
+          check();
+          final previousModels = await _previousCatalogModels(owner);
+          check();
+          final preview = await capsules.inspectDetached(
+            plan.meta.importManifest(pin['contentId']),
+            verified,
+            cancelled: stopped,
+            repairExactAudio: true,
+            replaceCatalogModels: previousModels,
+          );
+          try {
+            await capsules.restore(
+              preview,
+              cancelled: stopped,
+              repairExactAudio: true,
+              replaceCatalogModels: previousModels,
+            );
+          } finally {
+            await preview.close();
+          }
+          check();
+          if (!await LocalCatalogSource.installedRevision(
+            capsules,
+            plan.meta.root,
+            allowRetainedModels: true,
+          )) {
+            throw const FormatException('V2_LOCAL_INSTALL_NOT_READY');
+          }
+          state['pending'] = {
+            ...body,
+            'localCommit': {
+              'pin': pin,
+              'files': plan.meta.files,
+              'atomicCommit': true,
+            },
+          };
+        }
+        await save();
+        final finalBody = p22Map(state['pending']);
+        final receipt = await client.contentV2(
+          upload ? P22ContentAction.publish : P22ContentAction.install,
+          finalBody,
+        );
+        _validateReceipt(
+          receipt,
+          plan,
+          finalBody,
+          upload ? 'PUBLISHED' : 'INSTALLED',
+        );
+        check();
+        if (!upload) await _recordInstall(owner!, plan, course, receipt, check);
+        return receipt;
+      } on AlchemistFailure catch (failure) {
+        if (!const {
+          'V2_HEAD_CHANGED',
+          'PACKAGE_SNAPSHOT_CHANGED',
+          'V2_PLAN_EXPIRED',
+          'PACKAGE_NOT_ACTIVE',
+          'V2_STORAGE_VERSION_CHANGED', // Compatibility with older server releases.
+          'V2_STORAGE_BINDING_CHANGED',
+          'V2_LEASE_LOST',
+          'V2_PLAN_CANCELLED',
+          'V2_REPLAN_LOCAL',
+        }.contains(failure.code)) {
+          rethrow;
+        }
+        check();
+        final previous = state['plan'] as Map?;
+        if (previous != null) {
+          state['descriptors'] = previous['meta']?['files'];
+          if (previous['transfer'] != null) {
+            await client.transfer(P22TransferAction.cancel, {
+              'operationId': previous['operationId'],
+            });
+          }
+        }
+        state['round'] = (state['round'] as int? ?? 0) + 1;
+        for (final key in [
+          'request',
+          'plan',
+          'snapshotId',
+          'transferReceipt',
+          'pending',
+        ]) {
+          state.remove(key);
+        }
+        await save();
+      }
+    }
+    throw AlchemistFailure.server(503, 'V2_REPLAN_WAIT');
+  }
+
+  Future<Map<String, String>> _uploadPaths(
+    String owner,
+    Map intent,
+    List<Map<String, dynamic>> files,
+  ) async {
+    final id = intent['stageId'];
+    if (!p22Id(id)) throw const FormatException('V2_STAGE_ID');
+    final directory = publicationDirectory(capsules, owner, id);
+    final root = await directory.resolveSymbolicLinks();
+    final libraryRoot = await capsules.library.directory.parent
+        .resolveSymbolicLinks();
+    final expectedRoot = p.join(
+      libraryRoot,
+      'alchemist_packages',
+      'v2',
+      contentDigest(owner),
+      id as String,
+    );
+    if (expectedRoot != root) {
+      throw const FormatException('V2_STAGE_PATH');
+    }
+    final paths = <String, String>{};
+    for (final f in files) {
+      final hash = f['sha256'] as String;
+      final local = await File(p.join(root, 'blobs', hash))
+          .resolveSymbolicLinks();
+      if (!p.isWithin(root, local)) {
+        throw const FormatException('V2_STAGE_PATH');
+      }
+      paths[hash] = local;
+    }
+    return paths;
+  }
+
+  void _validateReceipt(
+    Map receipt,
+    P22VerifiedPlan plan,
+    Map body,
+    String status,
+  ) {
+    final kind = switch (status) {
+      'PUBLISHED' => 'publish',
+      'VERIFIED' => 'prepare',
+      _ => 'install',
+    };
+    final id = receipt['receiptId'];
+    if (receipt['source'] != 'authoritative-sql' ||
+        receipt['status'] != status ||
+        id is! String ||
+        !RegExp('^v2-$kind:[a-f0-9]{64}\$').hasMatch(id) ||
+        receipt['operationId'] != body['operationId'] ||
+        receipt['planHash'] != body['planHash'] ||
+        receipt['transferReceiptId'] != body['transferReceiptId'] ||
+        !p22Equal(receipt['pin'], plan.pin)) {
+      throw const FormatException('V2_FINAL_RECEIPT');
+    }
+    if (status == 'PUBLISHED') {
+      final head = p22Map(receipt['head']);
+      final rev = head['catalogRevision'];
+      if (head['scope'] != P22StagingClient.scope ||
+          !p22Sha(head['snapshotHash']) ||
+          head['snapshotId'] != 'sha256-${head['snapshotHash']}' ||
+          rev is! int ||
+          rev < body['expectedRevision'] ||
+          rev > body['expectedRevision'] + 1) {
+        throw const FormatException('V2_FINAL_RECEIPT');
+      }
+    }
+    if (status == 'INSTALLED' &&
+        receipt['localEvidence'] != 'client-reported-atomic-commit') {
+      throw const FormatException('V2_FINAL_RECEIPT');
+    }
+  }
+
+  Future<void> _recordInstall(
+    String owner,
+    P22VerifiedPlan plan,
+    Map<String, dynamic>? course,
+    Map<String, dynamic> receipt,
+    void Function() check,
+  ) async {
+    if (!await LocalCatalogSource.installedRevision(
+      capsules,
+      plan.meta.root,
+      allowRetainedModels: true,
+    )) {
+      throw AlchemistFailure.server(409, 'V2_REPLAN_LOCAL');
+    }
+    check();
+    await _db.transaction((tx) async {
+      check();
+      final key = installedKey(owner, plan.pin);
+      final rows = await tx.query(
+        'app_settings',
+        where: 'name=?',
+        whereArgs: [key],
+      );
+      final previously = rows.isEmpty
+          ? null
+          : p22Map(jsonDecode(rows.single['value'] as String));
+      final steps = p22List(previously?['courseSteps'] ?? []);
+      await tx.insert('app_settings', {
+        'name': key,
+        'value': jsonEncode({
+          'pin': plan.pin,
+          'root': plan.meta.root.key.toMap(),
+          'receipt': receipt,
+          'courseSteps': [
+            ...steps,
+            if (course != null && !steps.any((v) => p22Equal(v, course)))
+              course,
+          ],
+        }),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      final modelsKey = _modelKey(owner);
+      final loaded = await tx.query(
+        'app_settings',
+        where: 'name=?',
+        whereArgs: [modelsKey],
+      );
+      final known = loaded.isEmpty
+          ? <String, dynamic>{}
+          : p22Map(jsonDecode(loaded.single['value'] as String));
+      for (final revision in plan.meta.revisions) {
+        final type = revision.key.content.type;
+        if (type == ContentType.track) continue;
+        final table = LocalCatalogSource.table(type),
+            id = revision.key.content.id;
+        final current = await tx.query(table, where: 'id=?', whereArgs: [id]);
+        if (current.isNotEmpty &&
+            p22Equal(
+              jsonDecode(current.single['payload'] as String),
+              revision.payload,
+            )) {
+          known['$table:$id'] = contentDigest(revision.payload);
+        }
+      }
+      await tx.insert('app_settings', {
+        'name': modelsKey,
+        'value': jsonEncode(known),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      final filesKey = 'p22-v2-local-files:${contentDigest(owner)}';
+      final prior = await tx.query(
+        'app_settings',
+        where: 'name=?',
+        whereArgs: [filesKey],
+      );
+      final descriptors = {
+        for (final file
+            in (prior.isEmpty
+                    ? []
+                    : p22List(jsonDecode(prior.single['value'] as String)))
+                .map(p22Map))
+          file['sha256']: file,
+      };
+      for (final f in plan.meta.files) {
+        descriptors.remove(f['sha256']);
+        descriptors[f['sha256']] = f;
+      }
+      await tx.insert('app_settings', {
+        'name': filesKey,
+        'value': jsonEncode(descriptors.values.toList().reversed.toList()),
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      check();
+    });
+  }
+}

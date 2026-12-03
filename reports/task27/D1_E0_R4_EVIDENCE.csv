@@ -1,0 +1,16 @@
+gate,scope,status,evidence
+R4-SOURCE,residual provider-version gates,PASS,"81294abdd1b1cf056378de00059fe820ef287a66; exact CI 8/8; domain and integrity gates retained"
+R4-LEGACY,stored locator-free plan and DTO,PASS_CONTROLLED,"Original planHash preserved; NULL version accepted; locator hidden; actual rebind rejected; unchanged HEAD"
+R4-DEPLOY,STAGING NORMAL,PASS,"e7715b77fb4003cf61632aeee0221d94288449b6; deploy 01a23ca8-0bdf-72b8-884b-2b626affd89c; gen66; 681bdbba-e246-4d39-ae5b-2cffc630bf43; activeEverywhere"
+R4-DENY,operator windows and synthetic admission,PASS,"A 404; B 403; unauthenticated 401; Google off; exact binding"
+TST-005,MASTER upload,PASS_LIVE_SYNTHETIC,"X upload and publish from R3; R4 Y reuse both files transfer=null; Y prepare/publish/receipt replay PASS"
+TST-005,CLIENT download,PASS_LIVE_SYNTHETIC,"X then Y exact SHA; missing-byte selection and repeat install receipt"
+TST-005,CLIENT read sync,PASS_LIVE_SYNTHETIC,"SQL HEAD revision 4 and exact snapshot after course publish"
+TST-005,MASTER download,PASS_LIVE_SYNTHETIC,"Y both files exact SHA; transfer receipt replay"
+R4-E0,course and synthetic acceptance,PASS_LIVE_SYNTHETIC,"Two courses with shared media; next step and ACL; CLIENT rating; MASTER stats; local offline MP3 decode"
+D2,owner-only signed pair,BLOCKED,"No trusted existing-key signer for exact R4 and private delivery; APK build/sign/physical upgrade NOT_RUN"
+E1-E2,external and public release,HOLD,No activation
+D2-CLEAN,release and prior upgrade,NOT_REQUIRED,APK29 upgrade waived only for clean-install baseline
+D2-CLEAN,protected new key and recovery,BLOCKED,No owner-controlled protected runner and independent encrypted recovery destination
+D2-CLEAN,pair certificate verifier,PASS_CONTROLLED,Expected SHA-256 pin checked independently; no APK signatures verified
+D2-CLEAN,actual signed APK delivery,NOT_RUN,No approved build/signing and owner-only delivery path

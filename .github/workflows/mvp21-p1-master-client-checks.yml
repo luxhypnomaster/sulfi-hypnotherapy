@@ -1,0 +1,39 @@
+name: MVP21 P1 MASTER client checks
+on:
+  pull_request:
+    branches: [feat/task27-mvp21-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  admin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: flutter/flutter
+          ref: '3.47.9'
+          path: .tooling/flutter
+          persist-credentials: false
+      - name: Verify pinned Flutter SDK
+        run: |
+          test "$(git -C .tooling/flutter rev-parse HEAD)" = c197ca5199e9ee5661e865596c9c07294dfab51c
+          git -C .tooling/flutter switch --create stable
+          echo "$GITHUB_WORKSPACE/.tooling/flutter/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            .tooling/flutter/bin/cache
+          key: flutter-3.47.9-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+      - run: flutter config --no-analytics
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --fatal-infos lib/services/p22_catalog_metadata.dart lib/ui/p22_catalog_metadata_panel.dart lib/ui/catalog22_batch_screen.dart lib/ui/alchemist_catalog_screen.dart test/mvp21_p22_metadata_test.dart lib/services/p22_admin_signals.dart lib/services/session_controller.dart lib/models/admin22_presentation.dart lib/ui/diary_home.dart lib/ui/home_composition.dart test/mvp21_admin_signals_test.dart lib/services/p22_backup_commands.dart lib/services/p22_staging_client.dart lib/ui/admin22_screen.dart test/mvp21_backup_commands_test.dart test/task27_p22_staging_client_test.dart
+      - run: flutter test test/mvp21_p22_metadata_test.dart
+      - run: flutter test test/mvp21_backup_commands_test.dart test/task27_p22_staging_client_test.dart
+      - run: flutter test test/mvp21_admin_signals_test.dart test/mvp21_admin_scaffold_test.dart test/task27_management_test.dart test/task22_widgets_test.dart

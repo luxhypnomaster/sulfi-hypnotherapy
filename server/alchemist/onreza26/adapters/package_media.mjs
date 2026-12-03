@@ -1,7 +1,10 @@
 import {createCipheriv,createDecipheriv,createHmac,randomBytes,createHash} from 'node:crypto';
 import {driveChunkBytes} from './drive_binary.mjs';
+import {packageMediaReceiptKey} from '../core/package_manifest.mjs';
 import {digest} from '../core/contracts.mjs';
 import {fail} from '../core/security.mjs';
+import {v2Operation} from './package_admission.mjs';
+import {recordTransfer,recordTransferFailure,transferFailureCodes} from './admin_facts.mjs';
 
 export const packageMediaRoutes=new Set(['open-upload','upload-offset','upload-chunk','commit-upload','read-chunk','finish-download','finish-package']);
 const prefix='/_staging/transfer/';
@@ -129,7 +132,18 @@ export class PackageMedia {
   const fields=dataFields[action];
   if (!fields || !exact(body,[...refFields,...fields])) fail('PACKAGE_OPERATION_INVALID',422);
   const ref=Object.fromEntries(refFields.map(key=>[key,body[key]]));
-  const result=await (action==='open-upload'?this.#open(claims,ref):this.#transfer(claims,action,ref,body));
+  let result;
+  try {result=await (action==='open-upload'?this.#open(claims,ref):this.#transfer(claims,action,ref,body));}
+  catch(error) {
+   const repository=this.admission.repository;
+   if(repository.adminV1&&transferFailureCodes.has(error.code)) {
+    // The failed transport transaction has rolled back. Record only a fresh,
+    // authorized observation of the exact admitted operation, never request bytes.
+    await this.admission.withFile(claims,ref,null,(db,actor,admit)=>
+     recordTransferFailure(repository,db,actor,admit,error.code));
+   }
+   throw error;
+  }
   // Recheck authoritative state after I/O, before disclosing bytes or provider capability.
   await this.admission.authorizeFile(claims,ref);
   return result;
@@ -137,7 +151,7 @@ export class PackageMedia {
  async #finish(claims,body) {
   if (!exact(body,['operationId','manifestHash'])) fail('PACKAGE_OPERATION_INVALID',422);
   return this.admission.withPackage(claims,body,null,async(db,actor,admit,files)=>{
-   const key='package-media:'+digest([actor.uid,actor.iid,admit.operationId]);
+   const key=packageMediaReceiptKey(actor,admit.operationId);
    const prior=(await db.query('SELECT payload FROM p22_stage26.receipts WHERE key=$1',[key])).rows[0];
    if (prior) return prior.payload;
    const states=new Map();
@@ -151,6 +165,10 @@ export class PackageMedia {
     }
     if (!row?.verified) fail('PACKAGE_TRANSFER_INCOMPLETE',409);
     const spec=[file.contentId,file.revisionId,file.sha256,file.byteLength,file.mime];
+    if (v2Operation(admit.operationId)) {
+     await this.admission.v2.commitBlob(db,actor,admit,file,row.drive_file_id);
+     continue;
+    }
     await db.query('INSERT INTO p22_stage26.published_media VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING',[...spec,row.drive_file_id]);
     const persisted=(await db.query(
      'SELECT 1 FROM p22_stage26.published_media WHERE content_id=$1 AND revision_id=$2 AND sha256=$3 AND byte_length=$4 AND mime=$5',spec,
@@ -160,6 +178,7 @@ export class PackageMedia {
    const receipt={receiptId:key,operationId:admit.operationId,manifestHash:admit.manifestHash,
     direction:admit.direction,files:files.length,verified:true};
    await db.query('INSERT INTO p22_stage26.receipts(key,fingerprint,payload) VALUES ($1,$2,$3)',[key,admit.manifestHash,receipt]);
+   await recordTransfer(this.admission.repository,db,actor,receipt);
    return receipt;
   });
  }

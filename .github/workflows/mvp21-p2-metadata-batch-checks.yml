@@ -1,0 +1,67 @@
+name: MVP21 P2 metadata batch checks
+on:
+  pull_request:
+    branches: [feat/task27-mvp21-integration, feat/task27-p22-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  admin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: flutter/flutter
+          ref: '3.47.9'
+          path: .tooling/flutter
+          persist-credentials: false
+      - name: Verify pinned Flutter SDK
+        run: |
+          test "$(git -C .tooling/flutter rev-parse HEAD)" = c197ca5199e9ee5661e865596c9c07294dfab51c
+          git -C .tooling/flutter switch --create stable
+          echo "$GITHUB_WORKSPACE/.tooling/flutter/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            .tooling/flutter/bin/cache
+          key: flutter-3.47.9-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+      - run: flutter config --no-analytics
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --fatal-infos lib/services/p22_catalog_metadata_batch.dart lib/ui/p22_catalog_metadata_batch_panel.dart lib/ui/p22_catalog_metadata_panel.dart test/mvp21_p22_metadata_batch_test.dart
+      - run: flutter test test/mvp21_p22_metadata_batch_test.dart test/mvp21_p22_metadata_test.dart
+      - name: Analyze K4 application bindings and HTTP tests
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: flutter analyze --fatal-infos lib/services/p22_metadata_journal.dart lib/services/p22_staging_client.dart lib/ui/catalog22_batch_screen.dart test_driver/task27_metadata_k4_wire_test.dart
+      - name: Check G1–G3 after integration
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          flutter test test/mvp21_backup_commands_test.dart test/task27_p22_staging_client_test.dart
+          test/mvp21_admin_signals_test.dart test/mvp21_admin_scaffold_test.dart
+          test/task27_management_test.dart test/task22_widgets_test.dart
+      - uses: actions/setup-node@v4
+        if: github.base_ref == 'feat/task27-p22-integration'
+        with:
+          node-version: '24.19.0'
+      - if: github.base_ref == 'feat/task27-p22-integration'
+        run: npm ci --no-audit --no-fund
+        working-directory: server/alchemist/onreza26
+      - name: Check P22 metadata transactions and V2 contracts
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          node --test --test-concurrency=2 test/catalog_metadata27.test.mjs
+          test/catalog_metadata_batch_p1.test.mjs test/capsule_v2_c5.test.mjs
+          test/course_p1.test.mjs
+        working-directory: server/alchemist/onreza26
+      - name: Check K4 and C6 through local HTTP and SQL
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          flutter test --concurrency=1 --timeout 90s --dart-define=SULFI_P22_PACKAGE_MEDIA=true
+          --dart-define=SULFI_P22_FILES_V2=true --dart-define=SULFI_P22_CATALOG_READ=true
+          --dart-define=SULFI_P22_CLIENT_EVENTS=true --dart-define=SULFI_P22_EVENT_POLICY_APPROVED=true
+          test_driver/task27_metadata_k4_wire_test.dart test_driver/task27_content_v2_wire_test.dart

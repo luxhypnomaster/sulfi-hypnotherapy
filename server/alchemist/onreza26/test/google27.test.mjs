@@ -24,7 +24,7 @@ test('verified Google signature binds issuer, audience, subject and current SQL 
  const repo = new PostgresRepository(data.pool,{
   googleAudience: audience, ownerSubjects: parseOwnerSubjects('["owner-sub"]'),
  });
- const server = createServer(handler({repository: repo, sessionKey: data.key, enabled: true, verifyGoogleIdentity}));
+ const server = createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},repository: repo, sessionKey: data.key, enabled: true, verifyGoogleIdentity}));
  t.after(() => new Promise(resolve => server.close(resolve)));
  server.listen(0,'127.0.0.1');
  await once(server,'listening');
@@ -85,22 +85,30 @@ test('migration operation denies unauthorized or expired calls before the reposi
  let calls = 0, now = 1000;
  const invoke = migrationOperation({
   repository: {async migrate(){ calls++; }},
-  sha256, until: 1100, clock: () => now,
+  sha256, until: 173800, clock: () => now,
  });
  await assert.rejects(invoke(undefined),{code:'MIGRATION_AUTH_REQUIRED'});
  assert.equal(calls,0);
  assert.equal((await invoke(token)).status,'SCHEMA_MIGRATED');
- now = 1100;
+ now = 4600;
+ assert.equal((await invoke(token)).status,'SCHEMA_MIGRATED');
+ now = 173800;
  await assert.rejects(invoke(token),{code:'MIGRATION_WINDOW_CLOSED'});
- assert.equal(calls,1);
+ assert.equal(calls,2);
 });
 
 test('the runtime synthetic window expires before credentials or SQL are accessed', async t => {
- const server = createServer(handler({enabled:true,repository:{},syntheticUntil:999,clock:()=>1000}));
+ let now=1000;
+ const server = createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},enabled:true,repository:{},syntheticUntil:173800,clock:()=>now}));
  t.after(() => new Promise(resolve => server.close(resolve)));
  server.listen(0,'127.0.0.1');
  await once(server,'listening');
- const response = await fetch('http://127.0.0.1:'+server.address().port+'/_staging/session/restore',{method:'POST'});
+ const restore=()=>fetch('http://127.0.0.1:'+server.address().port+'/_staging/session/restore',{method:'POST'});
+ assert.equal((await restore()).status,401);
+ now=4600;
+ assert.equal((await restore()).status,401);
+ now=173800;
+ const response=await restore();
  assert.equal(response.status,403);
  assert.equal((await response.json()).error,'STAGING_WINDOW_CLOSED');
 });

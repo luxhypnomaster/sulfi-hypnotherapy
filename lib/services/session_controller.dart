@@ -20,9 +20,17 @@ import 'metadata_runtime.dart';
 import 'metadata_gateway.dart';
 import 'project22_runtime.dart';
 import 'p22_staging_client.dart';
+import 'p22_admin_signals.dart';
 import 'p22_package_transfer.dart';
+import 'p22_capsule_meta.dart';
+import 'p22_v2_transfer.dart';
+import 'p22_v2_course.dart';
 import 'drive_direct_transfer.dart';
 import 'feedback22_store.dart';
+import 'p22_client_events.dart';
+import 'p22_event_dispatch.dart';
+import 'playback22_evidence.dart';
+
 
 import 'dart:convert';
 import 'dart:async';
@@ -60,6 +68,8 @@ class SessionController extends ChangeNotifier {
     this.metadataRpc,
     this.project22Rpc,
     this.requireP22NetworkLease,
+    this.p22Request,
+    this.p22Clock,
     bool? project22Enabled,
     bool? metadataEnabled,
   }) : project22Enabled =
@@ -106,14 +116,18 @@ class SessionController extends ChangeNotifier {
   final bool project22Enabled;
   final MetadataRpc? project22Rpc;
   final Future<void> Function()? requireP22NetworkLease;
+  final DiaryRequest? p22Request;
+  final DateTime Function()? p22Clock;
   Project22Runtime? _project22;
   Feedback22Store? get feedback22 => capsules == null
       ? null
       : Feedback22Store(
           capsules!.database,
           owner: () => transferOwner,
+          epoch: () => diary?.api?.identityGeneration ?? 0,
           runtime: project22,
           queue: cloudQueue,
+          clientEvents: p22ClientEvents,
         );
   Project22Runtime? get project22 {
     if (!project22Enabled || capsules == null || catalog.api == null) {
@@ -126,6 +140,7 @@ class SessionController extends ChangeNotifier {
       owner: () => transferOwner,
       epoch: () => diary?.api?.identityGeneration ?? 0,
       scope: policy.clientEdition ? 'client:public' : 'master:public',
+      readAdminOverview: () => p22Admin == null,
     );
     result.addListener(_notify);
     diary?.addListener(result.identityChanged);
@@ -179,14 +194,287 @@ class SessionController extends ChangeNotifier {
       epoch: () => api.identityGeneration,
       googleCredential: api.verifiedIdentityToken,
       requireNetworkLease: requireP22NetworkLease,
+      request: p22Request,
+      clock: p22Clock,
     );
   }
 
   P22StagingClient? get p22Admin =>
       P22StagingClient.adminEnabled && !policy.clientEdition ? _p22 : null;
 
+  P22AdminSignals? _p22AdminSignals;
+  P22AdminSignals? get p22AdminSignals {
+    if (backgroundWorker || isEditor) return null;
+    final client = p22Admin;
+    if (client == null) return null;
+    if (_p22AdminSignals case final existing?) return existing;
+    final signals = P22AdminSignals(client, clock: p22Clock, allowed: () =>
+        !policy.clientEdition && (policy.isAuthor || project22?.admin == true),
+      readApprovedOverview: P22StagingClient.adminV1Enabled ? client.adminOverviewV1 : null);
+    _p22AdminSignals = signals;
+    signals.addListener(_notify);
+    diary?.addListener(_refreshAdminIdentity);
+    policy.addListener(_refreshAdminIdentity);
+    _project22?.addListener(_refreshAdminIdentity);
+    return signals;
+  }
+
+  void _refreshAdminIdentity() {
+    final signals = _p22AdminSignals;
+    if (signals == null) return;
+    final changed = signals.updateIdentity();
+    if (changed && signals.available) {
+      unawaited(signals.restoreCached().catchError((Object _) {}));
+    }
+  }
+
+  static const _clientEventsEnabled = bool.fromEnvironment(
+    'SULFI_P22_CLIENT_EVENTS',
+  );
+  static const _eventPolicyApproved = bool.fromEnvironment(
+    'SULFI_P22_EVENT_POLICY_APPROVED',
+  );
+  P22ClientEvents? _clientEvents;
+  P22EventDispatch? _eventDispatch;
+  P22RatingCache? _ratingCache;
+  (String?, int)? _lastEventIdentity;
+  Future<void>? _eventRecovery;
+
+  bool get _verifiedClient =>
+      policy.clientEdition &&
+      diary?.api?.verifiedRole == 'CLIENT' &&
+      transferOwner != null &&
+      transferOwner != 'public';
+
+  P22ClientEvents? get p22ClientEvents {
+    if (!_clientEventsEnabled ||
+        !_eventPolicyApproved ||
+        !policy.clientEdition ||
+        isEditor ||
+        _p22 == null) {
+      return null;
+    }
+    return _clientEvents ??= P22ClientEvents(
+      capsules!.database,
+      deployment: 'https://${P22StagingClient.host}/_staging',
+      owner: () => transferOwner,
+      generation: () => _p22!.epoch(),
+      canCapture: () => !backgroundWorker && _verifiedClient,
+      canDeliver: () => _verifiedClient,
+      clock: p22Clock,
+      wake: (urgent) => recoverP22ClientEvents(immediate: urgent),
+      stageDispatch: (tx, b, event) => _dispatchEvents!.stage(tx, b, event),
+    );
+  }
+
+  P22EventDispatch? get _dispatchEvents {
+    final events = p22ClientEvents;
+    final client = _p22;
+    if (events == null || client == null) return null;
+    return _eventDispatch ??= P22EventDispatch(
+      events,
+      client.clientEventRpc,
+      android: nativeTransfers || backgroundWorker,
+    );
+  }
+
+  P22RatingCache? get p22RatingCache {
+    final events = p22ClientEvents;
+    if (events == null || backgroundWorker) return null;
+    return _ratingCache ??= P22RatingCache(
+      events,
+      canRead: (_) => _verifiedClient,
+      rpc: _p22!.clientEventRpc,
+    );
+  }
+
+  P22RatingPin? ratingPinForCatalog(Map item) {
+    final metadata = item['capsuleV2'],
+        roots = metadata is Map ? metadata['roots'] : null;
+    if (roots is! List ||
+        roots.length != 1 ||
+        roots.single is! Map ||
+        roots.single['type'] != 'template' ||
+        roots.single['logicalId'] is! String) {
+      return null;
+    }
+    try {
+      return P22RatingPin(roots.single['logicalId'] as String, p22Pin(item));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<P22RatingOverlay?> readP22CatalogProgramRating(
+    P22RatingPin pin,
+  ) async {
+    final cache = p22RatingCache;
+    final binding = cache?.events.capture();
+    if (cache == null || binding == null) return null;
+    try {
+      return await cache.refresh(binding, pin);
+    } catch (_) {
+      // An ACL/withdraw receipt marks this exact pointer unavailable in the cache.
+      // A transport failure may fall back to the last verified same-account value.
+      return cache.cached(binding, pin);
+    }
+  }
+
+  Future<void> freezeP22ProgramRating(SessionRun run) async {
+    final rating = p22RatingCache, transport = p22V2;
+    final b = rating?.events.capture(), id = run.snapshot.baseTemplateId;
+    if (rating == null || b == null || transport == null || id == null) return;
+    final origin = policy.catalogOrigins
+        .where(
+          (o) =>
+              o['sourceEndpoint'] ==
+                  'https://${P22StagingClient.host}/_staging' &&
+              o['key']['type'] == 'template' &&
+              o['key']['logicalId'] == id,
+        )
+        .singleOrNull;
+    if (origin == null) return;
+    final root = RevisionKey.fromMap(
+      Map<String, dynamic>.from(origin['key'] as Map),
+    );
+    final view = await p22Catalog?.lastGood(P22StagingClient.scope);
+    if (!rating.events.current(b) || view == null) return;
+    final items = view['snapshot']['items'] as List;
+    final slots = items
+        .where(
+          (o) =>
+              o is Map &&
+              ratingPinForCatalog(o)?.programId == id &&
+              contentDigest(o['capsuleV2']['roots'].single) ==
+                  contentDigest(root.toMap()),
+        )
+        .cast<Map>()
+        .toList();
+    if (slots.isEmpty || slots.length > 32) return;
+    final selected = slots
+        .where((o) => o['contentId'] == origin['catalogItemId'])
+        .singleOrNull;
+    if (selected == null) return;
+    final pin = ratingPinForCatalog(selected)!;
+    final names = [
+      for (final slot in slots)
+        P22V2Transfer.installedKey(b.owner, ratingPinForCatalog(slot)!.pin),
+    ];
+    final installs = await capsules!.database.query(
+      'app_settings',
+      columns: ['name'],
+      where: 'name IN (${List.filled(names.length, '?').join(',')})',
+      whereArgs: names,
+    );
+    if (installs.length != 1 ||
+        installs.single['name'] !=
+            P22V2Transfer.installedKey(b.owner, pin.pin) ||
+        !rating.events.current(b)) {
+      return;
+    }
+    if (!await transport.installed(pin.pin, root) || !rating.events.current(b)) {
+      return;
+    }
+    final exact = await ContentRevisionStore(capsules!.database).get(root);
+    if (exact == null || !rating.events.current(b)) return;
+    final factory = SessionTemplate.fromMap(exact.payload).plan;
+    await freezeP22Rating22(
+      rating.events,
+      rating,
+      b,
+      run,
+      pin,
+      isVerifiedFactoryExecution: (execution, selected) =>
+          selected.programId == root.content.id &&
+          matchesFactoryRatingPlan22(execution.snapshot.plan, factory),
+    );
+  }
+
+  void _recoverP22EventIdentity() {
+    final identity = (transferOwner, diary?.api?.identityGeneration ?? 0);
+    if (_lastEventIdentity == identity) return;
+    _lastEventIdentity = identity;
+    unawaited(recoverP22ClientEvents().catchError((Object _) {}));
+  }
+
+  Future<void> recoverP22ClientEvents({bool immediate = false}) {
+    if (backgroundWorker || !(_clientEventsEnabled && _eventPolicyApproved)) {
+      return Future.value();
+    }
+    final pending = _eventRecovery;
+    if (pending != null) {
+      // A HANDOFF committed during a concurrent cold/resume wake must still get
+      // its own priority hint at the next safe dispatch boundary.
+      return immediate
+          ? pending.then((_) => recoverP22ClientEvents(immediate: true))
+          : pending;
+    }
+    final task = _resumeP22Events(immediate: immediate);
+    _eventRecovery = task;
+    return task.whenComplete(() {
+      if (identical(_eventRecovery, task)) _eventRecovery = null;
+    });
+  }
+
+  Future<void> _resumeP22Events({required bool immediate}) async {
+    final dispatch = _dispatchEvents;
+    final events = dispatch?.events;
+    final binding = events?.binding();
+    if (binding == null || events == null || !events.canDeliver()) return;
+    await cloudQueue.refresh();
+    if (!events.current(binding) || !events.canDeliver()) return;
+    final rows = cloudQueue.rows
+        .where(
+          (row) =>
+              row['download']?['kind'] == P22EventDispatch.kind &&
+              const [
+                'queued',
+                'waiting_auth',
+                'waiting_network',
+                'retry_scheduled',
+                'waiting_policy',
+              ].contains(row['_work']?['phase']),
+        )
+        .toList();
+    if (rows.isEmpty) return;
+    if (nativeTransfers) {
+      await _authorizeTransfer();
+      if (!events.current(binding) || !events.canDeliver()) return;
+      await NativeTransferBridge.wakeExisting(
+        binding.owner,
+        urgent:
+            immediate ||
+            rows.any(
+              (row) =>
+                  row['download']['urgent'] == true &&
+                  row['_work']?['phase'] == 'queued',
+            ),
+      );
+    } else {
+      for (final row in rows) {
+        if (!events.current(binding) || !events.canDeliver()) return;
+        if (row['_work']?['phase'] == 'queued' &&
+            row['_work']?['runnerEpoch'] == null) {
+          await cloudQueue.enqueue(row['_name'] as String);
+        }
+      }
+    }
+  }
+
   P22StagingClient? get p22Media =>
       P22StagingClient.transferEnabled ? _p22 : null;
+
+  P22V2Transfer? get p22V2 {
+    final transport = p22Media, store = capsules;
+    if (!P22StagingClient.filesV2Enabled || transport == null || store == null) return null;
+    return P22V2Transfer(transport, store, P22PackageTransfer(transport, store,
+      directDrive: DriveDirectTransfer.enabled ? const DriveDirectTransfer() : null));
+  }
+
+  P22V2Course? get p22CoursesV2 {
+    final v2 = p22V2;
+    return v2 == null ? null : P22V2Course(v2);
+  }
 
   CatalogSnapshotSync? _p22Catalog;
   CatalogSnapshotSync? get p22Catalog {
@@ -409,6 +697,12 @@ class SessionController extends ChangeNotifier {
     worker: backgroundWorker,
   );
   Future<void> prepareCloudTask(String name, Map<String, dynamic> row) async {
+    if (row['download']?['kind'] == P22EventDispatch.kind) {
+      final dispatch = _dispatchEvents;
+      if (dispatch == null) throw AlchemistFailure.server(403,'P22_EVENT_POLICY_REQUIRED');
+      dispatch.checkAvailable();
+      return;
+    }
     if (name.startsWith('alchemist_download:') ||
         name.startsWith('alchemist_read_sync_queue:')) {
       return;
@@ -423,6 +717,13 @@ class SessionController extends ChangeNotifier {
     void Function(String) stage,
     void Function(int, int) progress,
   ) async {
+    if (value['download']?['kind'] == P22EventDispatch.kind) {
+      final dispatch = _dispatchEvents;
+      if (dispatch == null) throw AlchemistFailure.server(403,'P22_EVENT_POLICY_REQUIRED');
+      stage('p22_event_sending');
+      await dispatch.execute(name,value,stop);
+      return;
+    }
     if (value['download']?['kind'] == 'feedback22') {
       final store = feedback22;
       if (store == null || project22 == null) {
@@ -437,6 +738,59 @@ class SessionController extends ChangeNotifier {
       if (runtime == null) throw const FormatException('PROJECT22_UNAVAILABLE');
       stage('catalog_checking');
       await runtime.execute(value, stop);
+      return;
+    }
+    if (value['download']?['kind'] == 'p22CoursePublishV2') {
+      final courses = p22CoursesV2, account = transferOwner;
+      if (courses == null || !policy.isAuthor || account == null || account != value['ownerBinding']) {
+        throw AlchemistFailure.server(403,'PUBLISH_DENIED');
+      }
+      if (stop()) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+      stage('publishing');
+      final receipt = await courses.publish(p22Map(value['download']['body']));
+      if (stop() || account != transferOwner) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+      await capsules!.database.transaction((tx) async {
+        final rows = await tx.query('app_settings',where:'name=?',whereArgs:[name]);
+        if (rows.isEmpty || stop()) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+        final row = p22Map(jsonDecode(rows.single['value'] as String));
+        final work = p22Map(row['_work']);
+        if (row['ownerBinding'] != account || work['revision'] != value['_work']?['revision']) {
+          throw const FormatException('P22_JOB_CHANGED');
+        }
+        row['_work'] = {...work,'receipt':receipt};
+        await tx.update('app_settings',{'value':jsonEncode(row)},where:'name=?',whereArgs:[name]);
+        if (stop()) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+      });
+      stage('catalog_committed');
+      return;
+    }
+    if (value['download']?['kind'] == 'p22FilesV2') {
+      final transport = p22V2, account = transferOwner;
+      if (transport == null) throw AlchemistFailure.server(409, 'V2_CAPABILITY_REQUIRED');
+      if (account == null || account != value['ownerBinding']) {
+        throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+      }
+      final epoch = transport.client.epoch(), intent = p22Map(value['download']);
+      final state = Map<String, dynamic>.from(value['_work']?['p22V2'] ?? {});
+      bool interrupted() => stop() || transferOwner != account || epoch != transport.client.epoch();
+      Future<void> save(Map<String, dynamic> state, {Map<String,dynamic>? receipt}) async {
+        await capsules!.database.transaction((tx) async {
+          final rows = await tx.query('app_settings', where:'name=?', whereArgs:[name]);
+          if (rows.isEmpty || interrupted()) throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+          final row = p22Map(jsonDecode(rows.single['value'] as String));
+          final work = p22Map(row['_work']);
+          if (row['ownerBinding'] != account || work['revision'] != value['_work']?['revision']) {
+            throw const FormatException('P22_JOB_CHANGED');
+          }
+          row['_work'] = {...work, 'p22V2':state, 'receipt':?receipt};
+          await tx.update('app_settings', {'value':jsonEncode(row)}, where:'name=?', whereArgs:[name]);
+          if (interrupted()) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+        });
+      }
+      final receipt = await transport.execute(intent,state,checkpoint:save,
+        interrupted:interrupted,stage:stage,progress:progress);
+      await save(state,receipt:receipt);
+      stage(intent['direction'] == 'upload' ? 'catalog_committed' : 'installed');
       return;
     }
     if (value['download']?['kind'] == 'p22Package') {
@@ -783,6 +1137,41 @@ class SessionController extends ChangeNotifier {
     return name;
   }
 
+  Future<String> queueP22V2(Map<String, dynamic> intent) async {
+    final v2 = p22V2, account = transferOwner;
+    if (v2 == null || account == null || account == 'public') {
+      throw AlchemistFailure.server(401, 'AUTH_REQUIRED');
+    }
+    if (intent['direction'] == 'upload' && !policy.isAuthor) {
+      throw AlchemistFailure.server(403, 'PUBLISH_DENIED');
+    }
+    final epoch = v2.client.epoch();
+    final fingerprint = contentDigest(intent['direction'] == 'upload'
+        ? intent : [intent['pin'],intent['course']]);
+    final prefix = 'alchemist_download:$account:p22-v2:$fingerprint';
+    await cloudQueue.refresh();
+    final existing = cloudQueue.rows.where((row) => row['ownerBinding'] == account &&
+      (row['_name'] == prefix || (row['_name'] as String).startsWith('$prefix:')) &&
+      !(const ['complete','cancelled','failed_permanent'].contains(row['_work']?['phase']))).firstOrNull;
+    if (account != transferOwner || epoch != v2.client.epoch()) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+    if (existing != null) return existing['_name'] as String;
+    final upload = intent['direction'] == 'upload';
+    final identity = upload ? fingerprint : newId();
+    final name = upload ? prefix : '$prefix:$identity';
+    await cloudQueue.enqueueDownload(name, {'kind':'p22FilesV2',...intent,'requestId':identity});
+    return name;
+  }
+
+  Future<String> queueP22CoursePublication(Map<String,dynamic> body, String title) async {
+    final account = transferOwner;
+    if (p22CoursesV2 == null || account == null || !policy.isAuthor) {
+      throw AlchemistFailure.server(403,'PUBLISH_DENIED');
+    }
+    final name = 'alchemist_download:$account:p22-v2-course:${body['requestId']}';
+    await cloudQueue.enqueueDownload(name, {'kind':'p22CoursePublishV2','title':title,'body':body});
+    return name;
+  }
+
   Future<String> installInBackground(Map<String, dynamic> card) async {
     final name =
         'alchemist_download:$transferOwner:install:${card['catalogItemId']}:${card['immutableRevisionId']}';
@@ -915,6 +1304,14 @@ class SessionController extends ChangeNotifier {
     if (extension != null) {
       await extension.restore();
       unawaited(extension.refresh(cloudQueue).catchError((Object _) {}));
+    }
+    final signals = p22AdminSignals;
+    if (signals != null) {
+      await signals.restoreCached().catchError((Object _) {});
+    }
+    if (p22ClientEvents != null) {
+      diary?.addListener(_recoverP22EventIdentity);
+      _recoverP22EventIdentity();
     }
     final runtime = metadata;
     if (runtime != null) {
@@ -1563,6 +1960,12 @@ class SessionController extends ChangeNotifier {
     _cloudQueue?.dispose();
     _snapshotSync?.dispose();
     _p22Catalog?.dispose();
+    diary?.removeListener(_refreshAdminIdentity);
+    diary?.removeListener(_recoverP22EventIdentity);
+    policy.removeListener(_refreshAdminIdentity);
+    _project22?.removeListener(_refreshAdminIdentity);
+    _p22AdminSignals?.removeListener(_notify);
+    _p22AdminSignals?.dispose();
     if (_project22 != null) diary?.removeListener(_project22!.identityChanged);
     _project22?.removeListener(_notify);
     _project22?.dispose();

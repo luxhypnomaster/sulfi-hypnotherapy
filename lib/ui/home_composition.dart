@@ -169,7 +169,7 @@ class HomeComposition extends StatelessWidget {
                     _NavButton(
                       label: BookingConfig.label.replaceFirst(' к ', '\nк '),
                       master: true,
-                      onPressed: busy ? null : () => showBooking(context),
+                      onPressed: busy ? null : () => showBooking(context, events: controller.p22ClientEvents),
                     ),
                     _NavButton(
                       label: 'Библиотека',
@@ -177,7 +177,9 @@ class HomeComposition extends StatelessWidget {
                       onPressed: busy ? null : onLibrary,
                     ),
                     _NavButton(
-                      label: 'Программы\nи модули',
+                      label: controller.policy.clientEdition && controller.capsules != null
+                          ? 'Мои курсы'
+                          : 'Программы\nи модули',
                       icon: Icons.layers_outlined,
                       onPressed: busy ? null : onTemplates,
                     ),
@@ -275,12 +277,16 @@ class HomeComposition extends StatelessWidget {
                     ignoring: previewEntry != null,
                     child: DiaryHomeBoard(
                       diary: homeDiary,
-                      management: controller.policy.clientEdition
-                          ? null
-                          : homeDiary,
+                      management: !controller.policy.clientEdition &&
+                              (controller.policy.isAuthor || controller.project22?.admin == true)
+                          ? homeDiary
+                          : null,
                       managementSignal: ManagementSignal.fromOverview(
                         controller.project22?.overview,
                         DateTime.now(),
+                        stale: controller.project22?.stale ?? true,
+                        p22Problem: controller.p22AdminSignals?.hasProblem ?? false,
+                        p22OverviewFresh: controller.p22AdminSignals?.overviewFresh,
                       ),
                       child: LayoutBuilder(
                         builder: (context, content) {

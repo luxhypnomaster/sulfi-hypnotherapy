@@ -1,0 +1,56 @@
+name: MVP21 P3 admin presentation checks
+on:
+  pull_request:
+    branches: [feat/task27-mvp21-integration, feat/task27-p22-integration]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  admin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: flutter/flutter
+          ref: '3.47.9'
+          path: .tooling/flutter
+          persist-credentials: false
+      - name: Verify pinned Flutter SDK
+        run: |
+          test "$(git -C .tooling/flutter rev-parse HEAD)" = c197ca5199e9ee5661e865596c9c07294dfab51c
+          git -C .tooling/flutter switch --create stable
+          echo "$GITHUB_WORKSPACE/.tooling/flutter/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            .tooling/flutter/bin/cache
+          key: flutter-3.47.9-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+      - run: flutter config --no-analytics
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --fatal-infos lib/models/admin22_presentation.dart lib/services/p22_admin_signals.dart lib/ui/admin22_screen.dart lib/ui/diary_home.dart lib/ui/home_composition.dart test/mvp21_p3_admin_presentation_test.dart
+      - run: flutter test test/mvp21_p3_admin_presentation_test.dart test/mvp21_admin_signals_test.dart test/mvp21_admin_scaffold_test.dart
+      - run: flutter test test/mvp21_backup_commands_test.dart test/task27_p22_staging_client_test.dart test/task27_management_test.dart test/task22_widgets_test.dart
+      - uses: actions/setup-node@v4
+        if: github.base_ref == 'feat/task27-p22-integration'
+        with:
+          node-version: '24.19.0'
+      - if: github.base_ref == 'feat/task27-p22-integration'
+        run: npm ci --no-audit --no-fund
+        working-directory: server/alchemist/onreza26
+      - name: Analyze K6 contract bindings
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          flutter analyze --fatal-infos lib/services/p22_admin_commands.dart lib/services/p22_admin_overview.dart
+          lib/services/p22_staging_client.dart lib/services/project22_runtime.dart lib/services/session_controller.dart
+          lib/ui/p22_admin_details.dart test_driver/task27_admin_k6_wire_test.dart
+      - name: Verify the P22 dashboard through authenticated local HTTP, SQL and the encrypted ledger
+        if: github.base_ref == 'feat/task27-p22-integration'
+        run: >-
+          flutter test --dart-define=SULFI_P22_ADMIN_READ=true --dart-define=SULFI_P22_ADMIN_V1=true
+          test_driver/task27_admin_k6_wire_test.dart

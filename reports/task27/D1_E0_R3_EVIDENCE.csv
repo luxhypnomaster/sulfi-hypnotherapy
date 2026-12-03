@@ -1,0 +1,14 @@
+gate,scope,status,evidence
+R3-TARGET,STAGING target and managed binding,PASS,"Generation 61 release 391e3000-9af3-434e-b11b-365a7886cb89 and exact binding"
+R3-DENY,prior admission,PASS,"health 200; user 503; A and B 403"
+R3-WINDOW,technical windows,PASS_CONTROLLED,"366552f; 3 targeted PASS"
+R3-PACKAGE,curated package,WAIT_EXTERNAL,"fd4f9c46aaf14ad6f2151b0fe9f091ee23d31965; deploy 01a23c12-3149-7fcb-b53e-79fe0bc1399a queued"
+R3-CI,exact source jobs,PASS,8/8 SUCCESS confirmed by submit gate
+R3-A-B,managed schema and migration,PASS,"B 200 applied 005-008; independent A verified 001 and 003-008; 002 missing"
+R3-E0,NORMAL and synthetic acceptance,PARTIAL,"generation 65 NORMAL; closed A/B; Y prepare 409 V2_STORAGE_VERSION_CHANGED"
+TST-005,MASTER upload,PARTIAL,"X upload and stable publication receipt PASS; Y prepare 409"
+TST-005,CLIENT download,NOT_RUN,no live E0
+TST-005,CLIENT read sync,PARTIAL,"SQL HEAD and matching snapshot PASS; end-to-end course sync NOT_RUN"
+TST-005,MASTER download,NOT_RUN,no live E0
+R3-DRIVE-VERSION,metadata-only drift,PASS_CONTROLLED,"Two targeted reproductions; version-only change replan verified without transfer"
+R3-DRIVE-VERSION,live attribution,BLOCKED,"Both hashes and memberships verified; exact pinned and provider numeric versions unavailable"

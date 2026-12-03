@@ -36,3 +36,27 @@ test('authoritative installation control checks roles and makes old package unus
  await assert.rejects(packages.lookup(f.claims(reauth),{operationId:'send'}),{code:'PACKAGE_REVOKED'});
  assert.equal((await admin.overview(owner,{})).blockedInstallations,0);
 });
+
+test('Drive quota is queried only after SQL authorization and discarded after role loss',async t=>{
+ const f=await fixture();
+ t.after(f.close);
+ let called=0,mode='available';
+ const bytes={usedBytes:'850',limitBytes:'1000'};
+ const admin=new StagingAdmin(f.repo,{driveQuota:async()=>{
+  called++;
+  if (mode==='disabled') throw Error('provider details');
+  if (mode==='revoked') await f.repo.revoke(f.session.sid);
+  return bytes;
+ }});
+ const claims=f.claims(f.session);
+ await assert.rejects(admin.overview(claims,{}),{code:'ADMIN_SCOPE_DENIED'});
+ assert.equal(called,0);
+ await f.owner();
+ const current=await admin.overview(claims,{});
+ assert.deepEqual(current.driveQuota,{...bytes,source:'google-drive',observedAt:current.observedAt});
+ mode='disabled';
+ assert.equal((await admin.overview(claims,{})).driveQuota,null);
+ mode='revoked';
+ await assert.rejects(admin.overview(claims,{}),{code:'SESSION_REVOKED'});
+ assert.equal(called,3);
+});

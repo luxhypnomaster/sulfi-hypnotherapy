@@ -13,9 +13,10 @@ export const transferDescriptor = file =>
  Number.isSafeInteger(file.byteLength) && file.byteLength>0 && file.byteLength<=maxTotalBytes &&
  typeof file.mime==='string' && mime.test(file.mime);
 export const packageScope = 'client:public';
+export const packageMediaReceiptKey=(actor,operationId)=>'package-media:'+digest([actor.uid,actor.iid,operationId]);
 export const revisionId = value =>
  typeof value === 'string' && /^sha256-[a-f0-9]{64}$/.test(value);
-const exact = (object, keys) =>
+export const exactFields = (object, keys) =>
  object && typeof object === 'object' && !Array.isArray(object) &&
  Object.keys(object).length === keys.size && Object.keys(object).every(key => keys.has(key));
 
@@ -30,17 +31,17 @@ export function packageManifest(body) {
  const manifest=body.manifest;
  const fieldsForManifest=body.direction==='download'
   ? new Set(['schemaVersion','root','files']) : new Set(['schemaVersion','files']);
- if (!exact(manifest,fieldsForManifest) || manifest.schemaVersion!==1 ||
+ if (!exactFields(manifest,fieldsForManifest) || manifest.schemaVersion!==1 ||
      !Array.isArray(manifest.files) || !manifest.files.length || manifest.files.length>maxFiles) {
   fail('PACKAGE_MANIFEST_INVALID',422);
  }
  if (body.direction==='download' &&
-     (!exact(manifest.root,new Set(['contentId','revisionId','sha256'])) ||
+     (!exactFields(manifest.root,new Set(['contentId','revisionId','sha256'])) ||
       !identifier(manifest.root.contentId) || !identifier(manifest.root.revisionId) ||
       !checksum(manifest.root.sha256))) fail('PACKAGE_ROOT_INVALID',422);
  const references=new Set(),physical=new Map();
  for (const file of manifest.files) {
-  if (!exact(file,fileFields) || !identifier(file.contentId) || !identifier(file.revisionId) ||
+  if (!exactFields(file,fileFields) || !identifier(file.contentId) || !identifier(file.revisionId) ||
       !checksum(file.sha256) || !transferDescriptor(file)) fail('PACKAGE_FILE_INVALID',422);
   const exactRef=file.contentId+':'+file.revisionId;
   if (references.has(exactRef)) fail('PACKAGE_DUPLICATE_REVISION',422);
