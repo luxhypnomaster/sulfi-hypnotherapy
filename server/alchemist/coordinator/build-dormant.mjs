@@ -23,7 +23,8 @@ export function buildDormant(sourceSha){
   if(!/^[a-f0-9]{40}$/.test(sourceSha||''))fail('SOURCE_SHA_REQUIRED');
   const bundle=moduleSource('core.mjs','Gas7Core',[],['createCoordinatorCore'])
     +moduleSource('storage.mjs','Gas7Storage',[["import {createCoordinatorCore} from './core.mjs';","const {createCoordinatorCore}=Gas7Core;"]],['createSnapshotStore','createGasStorePort','validateSnapshot'])
-    +moduleSource('orchestration.mjs','Gas7Orchestration',[],['createOrchestrator']);
+    +moduleSource('orchestration.mjs','Gas7Orchestration',[],['createOrchestrator'])
+    +moduleSource('runtime.mjs','Gas7Runtime',[["import {createOrchestrator} from './orchestration.mjs';","const {createOrchestrator}=Gas7Orchestration;"]],['createCycleBudget','runCoordinatorTick','createBudgetedFetch']);
   // Intentionally no activation path. No access to queue, properties, network, or secrets.
   const runtime='var GAS7_RELEASE = '+JSON.stringify(sourceSha)+';\n'+
     'function gas7Json_(v){return ContentService.createTextOutput(JSON.stringify(v)).setMimeType(ContentService.MimeType.JSON);}\n'+

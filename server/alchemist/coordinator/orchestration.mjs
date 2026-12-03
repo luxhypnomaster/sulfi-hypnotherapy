@@ -22,7 +22,7 @@ export function createOrchestrator({store,executor,clock=()=>Date.now()}){
   }
   return {
     enqueue(request,authority){const s=store.read();return store.apply({type:'ENQUEUE',request},{authority},s.revision);},
-    claimAndDispatch(jobId,executionGrant){
+    claimAndDispatch(jobId,executionGrant,io){
       const s=store.read();
       // The commit and readback MUST return before any network side effect.
       const job=internal({type:'CLAIM',jobId},{executionGrant},s.revision);
@@ -31,24 +31,27 @@ export function createOrchestrator({store,executor,clock=()=>Date.now()}){
         if(executionGrant.expiresAt<=clock())return uncertain(job);
         // Adapter must enforce exact scope/fence, current policy, deadline and idempotency
         // at receiver. No generic remote command or arbitrary destination.
-        result=executor.dispatch(job,executionGrant);
+        result=executor.dispatch(job,executionGrant,io);
       }catch{return uncertain(job);}
       if(result?.kind!=='ACCEPTED'||!validRun(result.runRef))return uncertain(job);
       try{return record(job,'DISPATCHED',{runRef:result.runRef});}
       catch{return uncertain(job);}
     },
-    reconcile(jobId){
+    reconcile(jobId,io){
       const s=store.read(),job=lookup(s,jobId);
       if(!active.has(job.status))return job;
       // Read-only observation. Absence, timeout or ambiguous result is NOT evidence
       // that the remote operation did not happen. Never redispatch from this path.
-      let observation;try{observation=executor.observe(job);}catch{return job;}
+      let observation;try{observation=executor.observe(job,io);}catch{return job;}
       if(observation?.kind==='FINAL'){
         // proof is trusted independent receipt verifier output, not raw HTTP JSON.
         return record(job,'RESOLVE',{receipt:observation.receipt},{verifiedReceipt:observation.proof});
       }
-      if(observation?.kind==='ACCEPTED'&&validRun(observation.runRef)&&job.status==='CLAIMED')
-        return record(job,'DISPATCHED',{runRef:observation.runRef});
+
+      if(observation?.kind==='ACCEPTED'||observation?.kind==='PROGRESS'){
+        // A found run after a lost response must be independently correlated to the job/fence.
+        return record(job,'OBSERVED',{runRef:observation.runRef,stage:observation.stage||'ACCEPTED'},{verifiedObservation:observation.proof});
+      }
       if(observation?.kind==='UNKNOWN')return uncertain(job);
       return job;
     }

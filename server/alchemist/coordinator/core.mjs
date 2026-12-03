@@ -2,6 +2,7 @@
 export function createCoordinatorCore() {
   const OPS = new Set(["backup.tick","backup.create","backup.verify","backup.restore-test","backup.maintenance","recovery.redeploy","recovery.restore","recovery.failover"]);
   const ACTIVE = new Set(["CLAIMED","DISPATCHED","UNKNOWN"]);
+  const STAGES = new Set(["ACCEPTED","QUEUED","RUNNING","WAITING","COMPLETED_UNVERIFIED"]);
   const FAIL = code => { throw new Error(code); };
   const id = (v, max=96) => typeof v==="string" && v.length<=max && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(v);
   const time = v => Number.isSafeInteger(v) && v>=0;
@@ -69,7 +70,7 @@ export function createCoordinatorCore() {
       const r=normalizeRequest(event.request),a=ctx.authority;authorityOK(a,r,now);
       const old=s.jobs.find(j=>j.id===key(r));
       if(old){if(JSON.stringify(old.request)!==JSON.stringify(r)||old.principalRef!==a.principalRef||old.mode!==a.mode) FAIL("IDEMPOTENCY_CONFLICT");return done(old,false);}
-      const j={id:key(r),request:r,mode:a.mode,principalRef:a.principalRef,policyRevision:a.policyRevision,status:"QUEUED",createdAt:now,updatedAt:now,fence:null,runRef:null,receipt:null};
+      const j={id:key(r),request:r,mode:a.mode,principalRef:a.principalRef,policyRevision:a.policyRevision,status:"QUEUED",createdAt:now,updatedAt:now,fence:null,runRef:null,receipt:null,nextCheckAt:null,pollCount:0,remoteStage:null};
       s.jobs.push(j);return done(j);
     }
     // The following transition calls are internal to the trusted coordinator.
@@ -82,16 +83,32 @@ export function createCoordinatorCore() {
       if(!obj(a)||a.verified!==true||a.jobId!==j.id||a.policyRevision!==j.policyRevision||!time(a.expiresAt)||a.expiresAt<=now) FAIL("EXECUTION_RECHECK_REQUIRED");
       if(s.jobs.some(x=>x.id!==j.id&&sameScope(x.request,j.request)&&ACTIVE.has(x.status))) FAIL("SERVER_BUSY_OR_UNKNOWN");
       if(!Number.isSafeInteger(s.nextFence+1))FAIL("FENCE_EXHAUSTED");
-      j.fence=s.nextFence++;j.status="CLAIMED";j.updatedAt=now;return done(j);
+      j.fence=s.nextFence++;j.status="CLAIMED";j.updatedAt=now;
+      if(!time(now+60000))FAIL("CLOCK_RANGE");j.nextCheckAt=now+60000;return done(j);
     }
     if(event.type==="CANCEL_QUEUED"){
       if(j.status!=="QUEUED")FAIL("NOT_QUEUED");j.status="CANCELLED";j.updatedAt=now;return done(j);
     }
     if(j.fence===null||event.fence!==j.fence)FAIL("STALE_FENCE");
+    if(event.type==="POLL_RESERVE"){
+      if(!ACTIVE.has(j.status)||!time(j.nextCheckAt)||j.nextCheckAt>now)FAIL("POLL_NOT_DUE");
+      if(!Number.isSafeInteger(j.pollCount+1))FAIL("POLL_COUNT_EXHAUSTED");
+      // Persist next attempt before read-only IO. No tight poll or duplicate wake on restart.
+      const delay=Math.min(3600000,300000*Math.pow(2,Math.min(j.pollCount,4)));
+      if(!time(now+delay))FAIL("CLOCK_RANGE");
+      j.pollCount++;j.nextCheckAt=now+delay;return done(j);
+    }
+    if(event.type==="OBSERVED"){
+      const p=ctx.verifiedObservation;
+      if(!ACTIVE.has(j.status)||!obj(p)||p.verified!==true||p.jobId!==j.id||p.fence!==j.fence||p.runRef!==event.runRef||p.stage!==event.stage||!id(event.runRef,128)||!STAGES.has(event.stage)||(j.runRef!==null&&j.runRef!==event.runRef))FAIL("VERIFIED_OBSERVATION_REQUIRED");
+      if(j.status==="DISPATCHED"&&j.runRef===event.runRef&&j.remoteStage===event.stage)return done(j,false);
+      j.runRef=event.runRef;j.remoteStage=event.stage;j.status="DISPATCHED";j.updatedAt=now;
+      return done(j);
+    }
     if(event.type==="DISPATCHED"){
       if(j.status==="DISPATCHED"&&j.runRef===event.runRef)return done(j,false);
       if(j.status!=="CLAIMED"||!id(event.runRef,128))FAIL("DISPATCH_STATE");
-      j.runRef=event.runRef;j.status="DISPATCHED";j.updatedAt=now;return done(j);
+      j.runRef=event.runRef;j.status="DISPATCHED";j.remoteStage="ACCEPTED";j.updatedAt=now;return done(j);
     }
     if(event.type==="UNKNOWN"){
       if(j.status==="UNKNOWN")return done(j,false);
@@ -108,7 +125,7 @@ export function createCoordinatorCore() {
         return done(j,false);
       }
       if(!ACTIVE.has(j.status))FAIL("NOT_ACTIVE");
-      j.runRef=v.runRef;j.receipt=copy(v);j.status=v.status;j.updatedAt=now;return done(j);
+      j.runRef=v.runRef;j.receipt=copy(v);j.status=v.status;j.updatedAt=now;j.nextCheckAt=null;j.remoteStage=null;return done(j);
     }
     FAIL("UNKNOWN_EVENT");
   }

@@ -16,10 +16,13 @@ export function validateSnapshot(s){
   if(!keysOK(s,['version','revision','nextFence','jobs'])||s.version!==1||!nat(s.revision)||!nat(s.nextFence)||s.nextFence<1||!Array.isArray(s.jobs))fail('STATE_INVALID');
   const ids=new Set(),fences=new Set(),scopes=new Set();
   for(const j of s.jobs){
-    if(!keysOK(j,['id','request','mode','principalRef','policyRevision','status','createdAt','updatedAt','fence','runRef','receipt']))fail('STATE_JOB_INVALID');
+    if(!keysOK(j,['id','request','mode','principalRef','policyRevision','status','createdAt','updatedAt','fence','runRef','receipt','nextCheckAt','pollCount','remoteStage']))fail('STATE_JOB_INVALID');
     let r;try{r=core.normalizeRequest(j.request);}catch{fail('STATE_REQUEST_INVALID');}
     const key=r.serverId+':'+r.environment+':'+r.requestId,scope=r.serverId+':'+r.environment;
     if(j.id!==key||ids.has(key)||JSON.stringify(r)!==JSON.stringify(j.request)||!statuses.has(j.status)||!['AUTO','MANUAL'].includes(j.mode)||!ident(j.principalRef)||!nat(j.policyRevision)||j.policyRevision<1||!nat(j.createdAt)||!nat(j.updatedAt)||j.updatedAt<j.createdAt)fail('STATE_JOB_INVALID');
+    if(!nat(j.pollCount)||!([null,'ACCEPTED','QUEUED','RUNNING','WAITING','COMPLETED_UNVERIFIED'].includes(j.remoteStage))|| (active.has(j.status)?!nat(j.nextCheckAt):j.nextCheckAt!==null))fail('STATE_POLL_INVALID');
+    if(j.remoteStage!==null&&j.runRef===null)fail('STATE_STAGE_INVALID');
+    if(!active.has(j.status)&&j.remoteStage!==null)fail('STATE_STAGE_INVALID');
     ids.add(key);
     if(j.fence!==null){if(!nat(j.fence)||j.fence<1||j.fence>=s.nextFence||fences.has(j.fence))fail('STATE_FENCE_INVALID');fences.add(j.fence);}
     if(active.has(j.status)){if(j.fence===null||scopes.has(scope))fail('STATE_ACTIVE_INVALID');scopes.add(scope);}
@@ -74,7 +77,7 @@ export function createSnapshotStore(port,{clock=()=>Date.now(),prefix='gas7.queu
     const projected={...s,revision:max,nextFence:max,jobs:s.jobs.map(j=>{
       if(!['QUEUED','CLAIMED','DISPATCHED','UNKNOWN'].includes(j.status))return j;
       const r=j.request;
-      return {...j,updatedAt:max,fence:max,runRef,status:'PASS',
+      return {...j,updatedAt:max,fence:max,runRef,status:'PASS',pollCount:max,nextCheckAt:max,remoteStage:'COMPLETED_UNVERIFIED',
         receipt:{receiptId,jobId:j.id,fence:max,operation:r.operation,serverId:r.serverId,environment:r.environment,status:'PASS',runRef,final:true}};
     })};
     if(chunks(JSON.stringify(projected)).length>maxChunks)fail('STORE_CAPACITY');
