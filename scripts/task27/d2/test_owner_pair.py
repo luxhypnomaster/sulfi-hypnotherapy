@@ -18,7 +18,9 @@ def approval():
             "d1Generation": 52, "p22Host": d.HOST,
             "legacyApi": "https://script.google.com/macros/s/test/exec",
             "googleWebClientId": d.WEB,
-            "flags": {e: dict(flags) for e in d.PACKAGES}}
+            "flags": {e: dict(flags) for e in d.PACKAGES},
+            "applications": list(d.PACKAGES),
+            "previousVersionCodes": {e: 29 for e in d.PACKAGES}}
 
 class Gates(unittest.TestCase):
     def test_explicit_config(self):
@@ -55,6 +57,47 @@ class Gates(unittest.TestCase):
         del a["flags"]["master"]["SULFI_P22_FILES_V2"]
         with self.assertRaises(d.GateError):
             d.validate_approval(a)
+
+    def test_selection_and_monotonic_version(self):
+        for apps in (["master"], ["client"], ["master", "client"]):
+            a = approval()
+            a["applications"] = apps
+            a["flags"] = {e: a["flags"][e] for e in apps}
+            a["previousVersionCodes"] = {e: 29 for e in apps}
+            self.assertEqual(d.selected(d.validate_approval(a)), apps)
+            for e in apps:
+                self.assertEqual(d.defines(a, e)["SULFI_EDITION"], e)
+            a["previousVersionCodes"][apps[0]] = 30
+            with self.assertRaisesRegex(d.GateError, "VERSION_NOT_ABOVE_RECORDED_MAXIMUM"):
+                d.validate_approval(a)
+        for apps in ([], ["pro"], ["master", "master"], ["client", "master"], [42]):
+            a = approval()
+            a["applications"] = apps
+            with self.assertRaises(d.GateError):
+                d.validate_approval(a)
+
+    def test_single_app_receipt_rejects_pair_or_other_edition(self):
+        a = approval()
+        a["applications"] = ["client"]
+        a["flags"] = {"client": a["flags"]["client"]}
+        a["previousVersionCodes"] = {"client": 29}
+        d.validate_approval(a)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            row = {"edition": "client", "sha256": "a" * 64}
+            receipt = {"approvalSHA256": d.object_digest(a), "sourceSha": a["sourceSha"],
+                       "configuration": {"client": d.defines(a, "client")},
+                       "pipelineVersion": d.PIPELINE_VERSION, "toolchain": d.TOOLCHAIN,
+                       "pair": [row], "status": "UNSIGNED_QUARANTINE", "distributable": False}
+            f = path / "unsigned-receipt.json"
+            d.write_json(f, receipt)
+            with patch.object(d, "inspect_apk", return_value=row):
+                d.verified_pair(path, a, d.sha(f))
+            f.unlink()
+            receipt["pair"].append({"edition": "master"})
+            d.write_json(f, receipt)
+            with self.assertRaisesRegex(d.GateError, "EXACT_PAIR_REQUIRED"):
+                d.verified_pair(path, a, d.sha(f))
 
     def test_signing_guard_fail_closed(self):
         with self.assertRaises(d.GateError):
@@ -98,6 +141,7 @@ class Gates(unittest.TestCase):
             def fixture(extra=None, markers=True):
                 with zipfile.ZipFile(p, "w") as z:
                     z.writestr("AndroidManifest.xml", b"fixture")
+                    z.writestr("lib/arm64-v8a/libflutter.so", b"fixture")
                     z.writestr("lib/arm64-v8a/libapp.so",
                                "|".join([a["legacyApi"], a["googleWebClientId"], a["p22Host"]])
                                if markers else "wrong")
@@ -109,6 +153,10 @@ class Gates(unittest.TestCase):
             def cmd(args, **kw):
                 if str(args[0]).endswith("/aapt"):
                     return good
+                if str(args[0]).endswith("/aapt2"):
+                    if args[2] == "resources":
+                        return b"resource 0x7f010001 mipmap/ic_launcher\n"
+                    return b"A: android:icon(0x01010002)=@0x7f010001\n"
                 if str(args[0]).endswith("/apksigner"):
                     return ("Signer #1 certificate SHA-256 digest: " + d.CERT + "\n").encode()
                 return b""
@@ -122,6 +170,9 @@ class Gates(unittest.TestCase):
                     d.inspect_apk(p, "client", a, signed=False, android_tools=Path("/fixture"))
                 fixture("META-INF/OLD.RSA")
                 with self.assertRaisesRegex(d.GateError, "UNSIGNED_INPUT_REQUIRED"):
+                    d.inspect_apk(p, "master", a, signed=False, android_tools=Path("/fixture"))
+                fixture("private/test.keystore")
+                with self.assertRaisesRegex(d.GateError, "UNSAFE_ZIP_CONTENT"):
                     d.inspect_apk(p, "master", a, signed=False, android_tools=Path("/fixture"))
                 fixture("assets/flutter_assets/kernel_blob.bin")
                 with self.assertRaisesRegex(d.GateError, "RELEASE_AOT_REQUIRED"):
@@ -137,6 +188,7 @@ class Gates(unittest.TestCase):
             rows = [{"edition": e, "sha256": "a" * 64} for e in d.PACKAGES]
             r = {"approvalSHA256": d.object_digest(a), "sourceSha": a["sourceSha"],
                  "configuration": {e: d.defines(a, e) for e in d.PACKAGES},
+                 "pipelineVersion": d.PIPELINE_VERSION, "toolchain": d.TOOLCHAIN,
                  "pair": rows, "status": "UNSIGNED_QUARANTINE", "distributable": False}
             path = p / "unsigned-receipt.json"
             d.write_json(path, r)

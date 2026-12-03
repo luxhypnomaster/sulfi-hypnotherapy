@@ -26,6 +26,13 @@ HOST = "protocol22-staging-protokol22.onreza.app"
 WEB = "325102995568-07pk1fcqvfnkp27kkmv7ple39enin31d.apps.googleusercontent.com"
 PACKAGES = {"master": "ru.sulfi.sulfi_hypnotherapy",
             "client": "ru.sulfi.sulfi_hypnotherapy.clienttest"}
+# PRO deliberately unregistered until its source, ID, signing and config are approved.
+PIPELINE_VERSION = "1.0-preparation"
+TOOLCHAIN = {"flutter": "3.47.9", "frameworkRevision": FLUTTER,
+             "engineRevision": "89c39edfdfae2949f6806e4a315c0c08522238b7",
+             "dartSdkVersion": "3.13.7", "buildTools": "36.0.0"}
+ICONS = {"master": "ic_launcher", "client": "ic_launcher_client"}
+SCOPED_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "NRZ_TOKEN")
 FLAGS = frozenset({
     "SULFI_PROJECT22", "SULFI_METADATA_V1", "SULFI_P22_CATALOG_READ",
     "SULFI_P22_PACKAGE_MEDIA", "SULFI_P22_FILES_V2", "SULFI_P22_ADMIN_READ",
@@ -67,16 +74,28 @@ def write_json(path, value):
 def valid_hash(value, size=64):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{%d}" % size, value) is not None
 
+def selected(a):
+    apps = a.get("applications")
+    require(isinstance(apps, list) and bool(apps) and
+            all(isinstance(e, str) and e in PACKAGES for e in apps) and
+            apps == [e for e in PACKAGES if e in apps], "APPLICATION_SELECTION_INVALID")
+    return apps
+
 def validate_approval(a):
     expected = {"authorization", "sourceSha", "versionCode", "versionName",
                 "d1Status", "d1ReleaseId", "d1Generation", "p22Host",
-                "legacyApi", "googleWebClientId", "flags"}
+                "legacyApi", "googleWebClientId", "flags", "applications", "previousVersionCodes"}
     require(isinstance(a, dict) and set(a) == expected, "APPROVAL_FIELDS")
     require(a["authorization"] == BUILD_CONFIRM and a["d1Status"] == "PASS",
             "D1_AND_OWNER_APPROVAL_REQUIRED")
     require(valid_hash(a["sourceSha"], 40), "SOURCE_PIN_REQUIRED")
     require(type(a["versionCode"]) is int and 29 < a["versionCode"] < 2100000000,
             "VERSION_MUST_EXCEED_29")
+    apps = selected(a)
+    previous = a["previousVersionCodes"]
+    require(isinstance(previous, dict) and set(previous) == set(apps) and
+            all(type(v) is int and 29 <= v < a["versionCode"] for v in previous.values()),
+            "VERSION_NOT_ABOVE_RECORDED_MAXIMUM")
     require(isinstance(a["versionName"], str) and
             re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", a["versionName"]) is not None,
             "VERSION_NAME_INVALID")
@@ -91,7 +110,7 @@ def validate_approval(a):
     require(u.scheme == "https" and u.netloc == "script.google.com"
             and re.fullmatch(r"/macros/s/[A-Za-z0-9_-]+/exec", u.path)
             and not u.query and not u.fragment, "LEGACY_API_INVALID")
-    require(isinstance(a["flags"], dict) and set(a["flags"]) == set(PACKAGES),
+    require(isinstance(a["flags"], dict) and set(a["flags"]) == set(apps),
             "EDITION_FLAGS_REQUIRED")
     for edition, flags in a["flags"].items():
         require(isinstance(flags, dict) and set(flags) == FLAGS and
@@ -113,7 +132,7 @@ def validate_approval(a):
     return a
 
 def defines(a, edition):
-    require(edition in PACKAGES, "EDITION_INVALID")
+    require(edition in selected(a), "EDITION_INVALID")
     result = {"SULFI_EDITION": edition, "SULFI_ALCHEMIST_API": a["legacyApi"],
               "SULFI_GOOGLE_WEB_CLIENT_ID": a["googleWebClientId"]}
     result.update({k: str(v).lower() for k, v in sorted(a["flags"][edition].items())})
@@ -124,7 +143,7 @@ def command(args, *, cwd=None, env=None, capture=True, timeout=1800):
     # explicit minimal keytool/apksigner signing environment may carry passwords.
     if env is None:
         env = {k: v for k, v in os.environ.items()
-               if k not in KEYS and not k.startswith("SULFI_SIGNING_")}
+               if k not in KEYS and k not in SCOPED_TOKENS and not k.startswith("SULFI_SIGNING_")}
     try:
         r = subprocess.run([str(x) for x in args], cwd=cwd, env=env,
                            stdout=subprocess.PIPE if capture else None,
@@ -145,7 +164,7 @@ def private_folder(path, *, create=False):
 
 def tools():
     p = Path(os.environ.get("ANDROID_HOME", "")) / "build-tools" / "36.0.0"
-    require(all((p / k).is_file() for k in ("aapt", "apksigner", "zipalign")),
+    require(all((p / k).is_file() for k in ("aapt", "aapt2", "apksigner", "zipalign")),
             "ANDROID_BUILD_TOOLS_36_REQUIRED")
     return p
 
@@ -170,11 +189,15 @@ def inspect_apk(path, edition, a, *, signed, android_tools=None):
         require(len(names) == len(set(names)) and len(names) <= 50000, "APK_ZIP_ENTRIES")
         require(sum(x.file_size for x in z.infolist()) <= 2 * MAX_APK,
                 "APK_ZIP_EXPANSION")
+        require(not any(n.startswith("/") or ".." in n.split("/") or
+                        re.search(r"\.(?:jks|keystore|p12)$|(?:^|/)\.env(?:$|\.)", n, re.I)
+                        for n in names), "UNSAFE_ZIP_CONTENT")
         require(z.testzip() is None, "APK_CRC")
         require("AndroidManifest.xml" in names and
                 "assets/flutter_assets/kernel_blob.bin" not in names, "RELEASE_AOT_REQUIRED")
         libraries = sorted(n for n in names if re.fullmatch(r"lib/[^/]+/libapp\.so", n))
-        require("lib/arm64-v8a/libapp.so" in libraries, "ARM64_AOT_REQUIRED")
+        require("lib/arm64-v8a/libapp.so" in libraries and
+                "lib/arm64-v8a/libflutter.so" in names, "ARM64_AOT_REQUIRED")
         # These are binary string evidence only, not proof of effective flag state.
         markers = (a["legacyApi"], a["googleWebClientId"], a["p22Host"])
         for n in libraries:
@@ -189,7 +212,21 @@ def inspect_apk(path, edition, a, *, signed, android_tools=None):
     require(re.search(r"^sdkVersion:'24'$", badging, re.M) is not None and
             re.search(r"^targetSdkVersion:'36'$", badging, re.M) is not None,
             "APK_SDK_MISMATCH")
-    require("application-debuggable" not in badging, "DEBUGGABLE_FORBIDDEN")
+    require("application-debuggable" not in badging and
+            "application-testOnly" not in badging, "DEBUGGABLE_FORBIDDEN")
+    resources = command([t / "aapt2", "dump", "resources", p], timeout=120).decode(errors="replace")
+    manifest = command([t / "aapt2", "dump", "xmltree", "--file", "AndroidManifest.xml", p],
+                       timeout=120).decode(errors="replace")
+    icon = re.search(rf"\bresource\s+(0x[0-9a-fA-F]+)\s+(?:[^\s:]+:)?mipmap/{ICONS[edition]}\b", resources)
+    reference = re.search(r"\bA:\s+(?:http://schemas\.android\.com/apk/res/)?android:icon"
+                          r"(?:\([^)]*\))?=@(0x[0-9a-fA-F]+)", manifest)
+    require(icon is not None and reference is not None and
+            int(icon.group(1), 16) == int(reference.group(1), 16) and
+            ("mipmap/ic_launcher_client" in resources) == (edition == "client"),
+            "APK_ICON_RESOURCE_DRIFT")
+    require(not any(re.search(r"(?:debuggable|testOnly|usesCleartextTraffic)", line) and
+                    re.search(r"(?:0xffffffff|=true)", line)
+                    for line in manifest.splitlines()), "UNSAFE_MANIFEST_FLAG")
     command([t / "zipalign", "-c", "-P", "16", "4", p], timeout=120)
     cert = None
     if signed:
@@ -205,11 +242,11 @@ def inspect_apk(path, edition, a, *, signed, android_tools=None):
             "versionName": a["versionName"], "sha256": sha(p), "bytes": p.stat().st_size,
             "certificateSHA256": cert, "signed": signed, "debuggable": False,
             "minSdk": 24, "targetSdk": 36, "abis": [n.split("/")[1] for n in libraries],
-            "zipCrc": "PASS", "publicConfigMarkers": "PASS",
+            "zipCrc": "PASS", "publicConfigMarkers": "PASS", "iconResource": "PASS",
             "effectiveRuntimeFlags": "NOT_RUN"}
 
 def source_preflight(source, a):
-    require(not any(k in os.environ for k in KEYS) and
+    require(not any(k in os.environ for k in (*KEYS, *SCOPED_TOKENS)) and
             not any(k.startswith("SULFI_SIGNING_") for k in os.environ),
             "BUILD_MUST_NOT_RECEIVE_SIGNING_KEYS")
     require(command(["git", "rev-parse", "HEAD"], cwd=source).decode().strip() ==
@@ -217,8 +254,10 @@ def source_preflight(source, a):
     require(not command(["git", "status", "--porcelain", "--untracked-files=normal"],
                         cwd=source).strip(), "SOURCE_NOT_CLEAN")
     flutter = json.loads(command(["flutter", "--version", "--machine"], cwd=source))
-    require(flutter.get("frameworkRevision") == FLUTTER and
-            flutter.get("frameworkVersion") == "3.47.9", "FLUTTER_PIN_MISMATCH")
+    require(all(flutter.get(k) == v for k, v in
+                {"frameworkVersion": TOOLCHAIN["flutter"], "frameworkRevision": FLUTTER,
+                 "engineRevision": TOOLCHAIN["engineRevision"],
+                 "dartSdkVersion": TOOLCHAIN["dartSdkVersion"]}.items()), "FLUTTER_PIN_MISMATCH")
     oauth = read_json(source / "server/alchemist/android-oauth-public.json")
     require(oauth["webClientId"] == WEB and oauth["signingSha256"] == CERT and
             oauth["authorPackage"] == PACKAGES["master"] and
@@ -233,7 +272,7 @@ def build(source, root, a):
     source_preflight(source, a)
     command(["flutter", "pub", "get", "--enforce-lockfile"], cwd=source, capture=False)
     records = []
-    for edition in PACKAGES:
+    for edition in selected(a):
         args = ["flutter", "build", "apk", "--release", "--no-pub",
                 "--build-name=" + a["versionName"], "--build-number=" + str(a["versionCode"])]
         args += ["--dart-define=" + k + "=" + v for k, v in defines(a, edition).items()]
@@ -247,7 +286,8 @@ def build(source, root, a):
     require(not command(["git", "diff", "--name-only", "HEAD"], cwd=source).strip(),
             "TRACKED_SOURCE_CHANGED")
     receipt = {"approvalSHA256": object_digest(a), "sourceSha": a["sourceSha"],
-               "configuration": {e: defines(a, e) for e in PACKAGES}, "pair": records,
+               "configuration": {e: defines(a, e) for e in selected(a)}, "pair": records,
+               "pipelineVersion": PIPELINE_VERSION, "toolchain": TOOLCHAIN,
                "status": "UNSIGNED_QUARANTINE", "distributable": False}
     write_json(root / "unsigned-receipt.json", receipt)
     return receipt
@@ -261,13 +301,15 @@ def verified_pair(root, a, expected_receipt_sha):
     receipt = read_json(receipt_path)
     require(receipt.get("approvalSHA256") == object_digest(a) and
             receipt.get("sourceSha") == a["sourceSha"] and
-            receipt.get("configuration") == {e: defines(a, e) for e in PACKAGES} and
+            receipt.get("configuration") == {e: defines(a, e) for e in selected(a)} and
+            receipt.get("pipelineVersion") == PIPELINE_VERSION and
+            receipt.get("toolchain") == TOOLCHAIN and
             receipt.get("status") == "UNSIGNED_QUARANTINE" and
             receipt.get("distributable") is False, "RECEIPT_CONTEXT_MISMATCH")
     require(isinstance(receipt.get("pair"), list) and
-            [r.get("edition") for r in receipt["pair"]] == list(PACKAGES),
+            [r.get("edition") for r in receipt["pair"]] == selected(a),
             "EXACT_PAIR_REQUIRED")
-    for edition, expected in zip(PACKAGES, receipt["pair"]):
+    for edition, expected in zip(selected(a), receipt["pair"]):
         actual = inspect_apk(root / (edition + "-unsigned.apk"), edition, a, signed=False)
         require(actual == expected, "UNSIGNED_PAIR_BYTES_CHANGED")
     return receipt
@@ -308,7 +350,7 @@ def sign(root, output, a, expected_receipt_sha):
                         "-alias", os.environ[KEYS[2]], "-storepass:env", KEYS[1]],
                        env=child_env, timeout=120)
         require(hashlib.sha256(cert).hexdigest() == CERT, "EXISTING_CERTIFICATE_MISMATCH")
-        for edition, expected in zip(PACKAGES, unsigned_receipt["pair"]):
+        for edition, expected in zip(selected(a), unsigned_receipt["pair"]):
             src = Path(temp) / (edition + "-input.apk")
             shutil.copyfile(root / (edition + "-unsigned.apk"), src)
             require(sha(src) == expected["sha256"], "UNSIGNED_PAIR_BYTES_CHANGED")
@@ -318,10 +360,12 @@ def sign(root, output, a, expected_receipt_sha):
                      "--v4-signing-enabled", "false", "--out", dst, src],
                     env=child_env, timeout=120)
             records.append(inspect_apk(dst, edition, a, signed=True, android_tools=t))
-        for edition in PACKAGES:
+        for edition in selected(a):
             shutil.move(Path(temp) / (edition + ".apk"), output / (edition + ".apk"))
     receipt = {"approvalSHA256": object_digest(a), "sourceSha": a["sourceSha"],
                "unsignedReceiptSHA256": expected_receipt_sha, "pair": records,
+               "pipelineVersion": PIPELINE_VERSION, "toolchain": TOOLCHAIN,
+               "configuration": {e: defines(a, e) for e in selected(a)},
                "status": "SIGNED_QUARANTINE", "distributable": False,
                "physicalAcceptance": "NOT_RUN", "nativeSafety": "NOT_RUN",
                "keyCleanup": "PASS"}
@@ -336,9 +380,13 @@ def main():
     parser.add_argument("--unsigned", type=Path)
     parser.add_argument("--signed", type=Path)
     parser.add_argument("--receipt-sha")
+    parser.add_argument("--approval-sha", help="Independently reviewed exact approval file SHA256")
     args = parser.parse_args()
     try:
         os.umask(0o077)
+        if args.action != "validate":
+            require(valid_hash(args.approval_sha) and sha(args.approval) == args.approval_sha,
+                    "APPROVAL_FILE_HASH_REQUIRED")
         a = validate_approval(read_json(args.approval))
         if args.action == "validate":
             print("APPROVAL_STRUCTURE_PASS; LIVE_AUTHORIZATION_NOT_PROVEN")

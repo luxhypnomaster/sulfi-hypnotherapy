@@ -4,6 +4,10 @@ Parallel preparation only. No signing authorization, APK build, release, deploy,
 
 The repository is PUBLIC (verified 03 Dec). Main is protected. Existing protected-main Task25 workflow is hard-coded to APK29/debug; it must not be dispatched for D2. Existing draft delivery helpers require a PRIVATE repository. Public GitHub Actions artifacts are not a private APK handoff. Do not copy the historical public quarantine approach or weaken its checks.
 
+## APK-02 / APK-03 preparation checkpoint — 03.12.2026
+Unified implementation extends existing Python helper in its original isolated preparation branch. Candidate application source is separately checked out at exact approved SHA; this branch is NOT the integration source. Historical reference 861856f JS proposal provides strict manifest, no scoped token and exact plan-hash checks; 94be065 verify_pair.py provides launcher resource verification. Actual new APK, signer, protected workflow and private transport remain NOT_RUN. Only credential-free static CI is intended.
+Approval schema now requires applications (canonical order: master, client; either individually or both), flags exactly for selected editions, previousVersionCodes exactly for selected editions (verified maxima from owner release ledger/device, not independently established by helper). PRO is rejected until separately registered. Current certificate remains APK29 pin; changing baseline requires explicit owner decision under §23.7–23.9, OAuth review and trusted signer changes. No change to keys.
+Exact approval SHA256 is required for build, verify-unsigned and sign. The receipt binds selected edition configuration, source, versions, toolchain and hashes. Icon resource ID is checked, not visual/approved source image hash; full binary/native/physical acceptance still pending. D1 evidence fields and context strings are not actual authority; trusted workflow must independently enforce authorization. Current scope is STAGING only. No public artifacts or release. 
 ## Prepared executable helper
 - validate: strict D1/owner approval record, source/version/release/generation, exact public Google ID, separate legacy GAS endpoint and fixed P22 host, explicit flags per edition; no implicit defaults or client admin flags. Approval fields are structural checks, not proof of actual authority.
 - build: separate credential-free checkout of approved SHA and pinned Flutter 3.47.9; release builds via current unsigned Gradle config. No key, no debug fallback. Local private output with exact hash manifest.
@@ -12,9 +16,9 @@ The repository is PUBLIC (verified 03 Dec). Main is protected. Existing protecte
 
 Commands for the approved future operator (not now):
     python3 owner_pair.py validate --approval approved.json
-    python3 owner_pair.py build --approval approved.json --source /trusted/app --unsigned /private/d2-unsigned
-    python3 owner_pair.py verify-unsigned --approval approved.json --unsigned /private/d2-unsigned --receipt-sha APPROVED_SHA256
-    python3 owner_pair.py sign --approval approved.json --unsigned /private/d2-unsigned --signed /private/d2-signed --receipt-sha APPROVED_SHA256
+    python3 owner_pair.py build --approval approved.json --approval-sha APPROVED_PLAN_SHA256 --source /trusted/app --unsigned /private/d2-unsigned
+    python3 owner_pair.py verify-unsigned --approval approved.json --approval-sha APPROVED_PLAN_SHA256 --unsigned /private/d2-unsigned --receipt-sha APPROVED_SHA256
+    python3 owner_pair.py sign --approval approved.json --approval-sha APPROVED_PLAN_SHA256 --unsigned /private/d2-unsigned --signed /private/d2-signed --receipt-sha APPROVED_SHA256
 
 The signing step copies the verified input to its own private temporary directory and rechecks its hash before signing. Non-signing subprocesses strip key-related environment variables. The signing guard expects protected main owner workflow .github/workflows/sulfi-d2-owner.yml; this workflow deliberately does not exist yet. Final trusted workflow must pin its helper hashes, not execute PR app/build scripts with secrets, and validate actual current D1, source CI and owner approval independently before any signing secret is made available. A string/boolean in a JSON or environment cannot establish authorization. Private transfer between jobs and owner-only delivery must be separately verified before activation; no public artifact containing either APK, no public Release, no new key, no permission change. Existing private delivery path may be reused only if actually private; otherwise stop with exact blocker. The build helper currently writes only local files.
 
