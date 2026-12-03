@@ -30,6 +30,25 @@ void main() {
         {'retry-after':'-1'})!.retryAtMs, 301000);
   });
 
+  test('validated maintenance metadata persists without inventing timestamps', () {
+    final response = const DiaryResponse(503,
+      '{"error":"P22_MAINTENANCE","mode":"MAINTENANCE","retryAfterSeconds":60,"updateId":"u2-s-example","startedAt":"2026-12-03T10:00:00Z","plannedEndAt":"2026-12-03T10:05:00.000Z"}');
+    final now = DateTime.utc(2026,12,3,10).millisecondsSinceEpoch;
+    final status = P22MaintenanceFailure.fromResponse(response, now)!;
+    final stored = P22MaintenanceFailure.fromCache(jsonEncode(status.toCache()))!;
+    expect(stored.mode, 'MAINTENANCE');
+    expect(stored.updateId, 'u2-s-example');
+    expect(stored.startedAt, DateTime.utc(2026,12,3,10));
+    expect(stored.plannedEndAt, DateTime.utc(2026,12,3,10,5));
+    expect(stored.observedAtMs, now);
+    expect(P22MaintenanceFailure.fromCache('301000')!.retryAtMs,301000);
+    final invalid = P22MaintenanceFailure.fromResponse(const DiaryResponse(503,
+      '{"error":"P22_MAINTENANCE","updateId":"https://private.example","startedAt":"2026-02-31T10:00:00Z"}'), now)!;
+    expect(invalid.updateId,isNull);
+    expect(invalid.startedAt,isNull);
+    expect(invalid.plannedEndAt,isNull);
+  });
+
   test('cooldown survives fresh client; never starts auth before due; owner isolation', () async {
     final fixture = await Fixture15.open();
     addTearDown(fixture.close);

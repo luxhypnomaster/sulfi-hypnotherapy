@@ -21,6 +21,7 @@ import 'rating22_summary.dart';
 import 'vitrine_settings_screen.dart';
 import 'rating_policy22_screen.dart';
 import 'p22_admin_details.dart';
+import 'p22_maintenance_panel.dart';
 
 export '../models/admin22_presentation.dart';
 
@@ -343,6 +344,7 @@ class MetricDashboard22 extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       children: [
         const Text('Ресурсные показатели используют общую сводку. Обновление не чаще одного раза в час при входе или вручную.'),
+        if (signals case final source?) P22MaintenancePanel(signals: source),
         AdminMetricGrid22(id: 'server', signals: signals, detailed: true),
         const Text('KV: занятый объём / применимый лимит. Порог внимания 80%, критический порог прибора 95%. Без двух измерений процент не рассчитывается.'),
         if (signals == null && section == null)
@@ -1302,6 +1304,8 @@ class AdminOverviewRow22 extends StatelessWidget {
                   const Icon(Icons.chevron_right),
                 ]),
                 const SizedBox(height: 8),
+                if (id == 'server' && signals?.maintenance != null)
+                  const Text('Последний ответ: технические работы'),
                 AdminMetricGrid22(id: id, section: section, signals: signals),
                 if (state == 'problem')
                   const Text('Подтверждена нерешённая проблема'),

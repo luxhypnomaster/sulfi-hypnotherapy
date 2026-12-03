@@ -9,6 +9,7 @@ import '../models/admin22_presentation.dart';
 import 'alchemist_errors.dart';
 import 'p22_admin_overview.dart';
 import 'p22_staging_client.dart';
+import 'p22_maintenance.dart';
 
 export 'p22_admin_overview.dart' show P22ApprovedOverview22;
 
@@ -86,14 +87,20 @@ class P22AdminSignals extends ChangeNotifier {
       (_values['driveProblem'] == true || observation('server', 'drive')?.problem('drive') == true);
   bool get backupProblem => available && _binding == _current && !_authorityDenied &&
       (_values['recoveryAlert'] == true || _values['backupFailure'] == true || _approvedProblem('backups'));
+  P22MaintenanceFailure? get maintenance => available && _binding == _current && !_authorityDenied
+      ? P22MaintenanceFailure.fromCache(_values['maintenance']) : null;
+  bool get maintenanceOverdue {
+    final end = maintenance?.plannedEndAt;
+    return end != null && !clock().isBefore(end);
+  }
   bool get hasProblem => available && _binding == _current &&
-      (driveProblem || backupProblem || admin22Sections.any((v) => _approvedProblem(v.$1)));
+      (driveProblem || backupProblem || maintenanceOverdue || admin22Sections.any((v) => _approvedProblem(v.$1)));
 
   DateTime? get lastSuccessfulOverviewAt => available && _binding == _current
       ? _date(_values['overviewSuccessAt']) : null;
   DateTime? get lastAttemptAt => available && _binding == _current
       ? _date(_values['overviewAttemptAt']) : null;
-  bool get overviewFresh => _fresh(lastSuccessfulOverviewAt);
+  bool get overviewFresh => maintenance == null && _fresh(lastSuccessfulOverviewAt);
   bool get overviewLoading => available && _pending != null;
   bool get v1DetailsAvailable => available && !_authorityDenied && _binding == _current &&
       readApprovedOverview != null && _values['overviewMode'] == 'v1';
@@ -105,6 +112,7 @@ class P22AdminSignals extends ChangeNotifier {
     return [if (success == null) 'Сводка ещё не получена' else
       '${overviewFresh ? 'Обновлено' : 'Устарело'}: ${success.toLocal()}',
       if (attempt != null) 'Попытка: ${attempt.toLocal()}',
+      if (maintenance != null) 'Последний ответ: технические работы',
       if (overviewLoading) 'Обновление…',
       if (_values['overviewFailed'] == true) 'Последний опрос не подтверждён',
     ].join(' · ');
@@ -115,6 +123,8 @@ class P22AdminSignals extends ChangeNotifier {
     _expiryTimer?.cancel();
     final now = clock();
     final deadlines = <DateTime>[
+      if (maintenance?.plannedEndAt case final end?) end,
+      if (maintenance case final status?) DateTime.fromMillisecondsSinceEpoch(status.retryAtMs),
       if (lastSuccessfulOverviewAt case final at?) at.add(const Duration(hours: 1)),
       for (final section in admin22Sections)
         for (final slot in adminSlots22[section.$1]!)
@@ -297,7 +307,7 @@ class P22AdminSignals extends ChangeNotifier {
   }
 
   bool sectionProblem(String id) =>
-      (id == 'server' && driveProblem) || (id == 'backups' && backupProblem) ||
+      (id == 'server' && (driveProblem || maintenanceOverdue)) || (id == 'backups' && backupProblem) ||
       _approvedProblem(id);
 
   /// The startup and identity-change hook must call this method, not refresh.
@@ -385,6 +395,7 @@ class P22AdminSignals extends ChangeNotifier {
     _values['overviewSuccessAt'] = clock().toIso8601String();
     _values['overviewMode'] = approved == null ? 'legacy' : 'v1';
     _values.remove('overviewFailed');
+    _values.remove('maintenance');
     _values.remove('authorityDenied');
     if (approved != null) {
       _mergeApproved(approved.observations, skip: {
@@ -527,6 +538,12 @@ class P22AdminSignals extends ChangeNotifier {
       await _observeOverview(overview, read, identity, version, backupFence);
     } catch (error) {
       if (await _denied(identity, error)) return;
+      if (_active(identity) && authority == _authorityFence && error is P22MaintenanceFailure) {
+        _values['maintenance'] = error.toCache();
+        _scheduleExpiry();
+        _changed();
+        await _save(identity);
+      }
       return; // failure is not a reason to wake a second protected endpoint
     }
     if (!_active(identity) || _authorityDenied) return;

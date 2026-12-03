@@ -148,12 +148,11 @@ class P22StagingClient implements CatalogSnapshotTransport {
       whereArgs: [_maintenanceKey(account)],
     );
     _check(binding);
-    final raw = rows.firstOrNull?['value'];
-    final due = raw is String ? int.tryParse(raw) : null;
+    final hint = P22MaintenanceFailure.fromCache(rows.firstOrNull?['value']);
     final now = _clock().millisecondsSinceEpoch;
     // Ignore malformed/implausible hints after a wall-clock change.
-    if (due != null && due > now && due <= now + 900000) {
-      throw P22MaintenanceFailure(due);
+    if (hint != null && hint.retryAtMs > now && hint.retryAtMs <= now + 900000) {
+      throw hint;
     }
   }
 
@@ -168,16 +167,15 @@ class P22StagingClient implements CatalogSnapshotTransport {
       final rows = await tx.query(
         'app_settings', where: 'name=?', whereArgs: [key],
       );
-      final raw = rows.firstOrNull?['value'];
-      final old = raw is String ? int.tryParse(raw) : null;
+      final old = P22MaintenanceFailure.fromCache(rows.firstOrNull?['value']);
       final now = _clock().millisecondsSinceEpoch;
-      final due = old != null && old > failure.retryAtMs &&
-              old <= now + 900000
+      final hint = old != null && old.retryAtMs > failure.retryAtMs &&
+              old.retryAtMs <= now + 900000 && old.updateId == failure.updateId
           ? old
-          : failure.retryAtMs;
+          : failure;
       _check(binding);
       await tx.insert('app_settings', {
-        'name': key, 'value': due.toString(),
+        'name': key, 'value': jsonEncode(hint.toCache()),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
       _check(binding);
     });

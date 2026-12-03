@@ -18,6 +18,7 @@ class SignalFixture {
   bool allowed = true, denied = false, offline = false, unseen = true;
   String? used = '8000000000000000000', limit = '10000000000000000000';
   bool denyOverview = false;
+  bool maintenance = false;
   Completer<void>? holdBackup, backupStarted;
 
   P22StagingClient client() => P22StagingClient(
@@ -35,6 +36,12 @@ class SignalFixture {
       }
       if (action == 'overview') {
         overviewCalls++;
+        if (maintenance) return DiaryResponse(503, jsonEncode({
+          'error':'P22_MAINTENANCE','mode':'MAINTENANCE','updateId':'test-update',
+          'startedAt':now.toUtc().toIso8601String(),
+          'plannedEndAt':now.add(const Duration(minutes:1)).toUtc().toIso8601String(),
+          'retryAfterSeconds':60,
+        }));
         if (denyOverview) return const DiaryResponse(403, '{"error":"ADMIN_SCOPE_DENIED"}');
         return response({'source': 'authoritative-sql', 'observedAt': now.toIso8601String(),
           'accounts': 2, 'blockedInstallations': 4, 'pendingProjectionEvents': 9,
@@ -66,6 +73,30 @@ class SignalFixture {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('planned status persists offline; expiry is not reopening; successful overview clears', () async {
+    final f = await Fixture15.open();
+    addTearDown(f.close);
+    final fixture = SignalFixture(f)..maintenance = true;
+    final first = fixture.signals();
+    await first.refresh(force:true);
+    expect(first.maintenance?.updateId,'test-update');
+    expect(first.overviewFresh,isFalse);
+    expect(first.sectionState('server'),'unknown');
+    expect(fixture.backupCalls,0);
+    first.dispose();
+    fixture.now = fixture.now.add(const Duration(minutes:2));
+    final second = fixture.signals();
+    addTearDown(second.dispose);
+    await second.restoreCached();
+    expect(second.maintenance?.updateId,'test-update');
+    expect(second.maintenanceOverdue,isTrue);
+    expect(second.sectionState('server'),'problem');
+    fixture.maintenance = false;
+    await second.refresh(force:true);
+    expect(second.maintenance,isNull);
+    expect(second.overviewFresh,isTrue);
+  });
 
   test('P22 shared refresh is single flight, exact 80% alert and no fabricated metrics', () async {
     final f = await Fixture15.open();
