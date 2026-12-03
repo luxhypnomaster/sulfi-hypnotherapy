@@ -1,0 +1,102 @@
+# DORMANT PROPOSAL — not installed in .github/workflows.
+# After D1, separate approval for trusted main workflow and exact plan/helper hashes.
+name: D2 credential-free release pair (proposal)
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        required: true
+        type: string
+      plan_sha256:
+        description: Reviewed D2 plan SHA-256
+        required: true
+        type: string
+      unsigned_handoff:
+        description: Explicitly approve public-repo unsigned artifact handoff only
+        required: false
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  build:
+    if: github.repository == 'luxhypnomaster/sulfi-hypnotherapy' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected == true && github.actor == 'luxhypnomaster' && github.triggering_actor == 'luxhypnomaster' && inputs.confirmation == 'BUILD_D2_UNSIGNED_NO_DEPLOY'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      D2_PLAN_SHA: ${{ inputs.plan_sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/task27/d2_pair.mjs
+            scripts/task27/d2-approved-plan.json
+          sparse-checkout-cone-mode: false
+      - name: Validate owner-approved immutable plan and reviewed helper
+        id: plan
+        run: |
+          cd trusted/scripts/task27
+          # Replace placeholder only at separately authorized installation on protected main.
+          test "$(sha256sum d2_pair.mjs | cut -d' ' -f1)" = REVIEWED_HELPER_SHA256_REQUIRED
+          python3 - <<'PY'
+          import hashlib,json,os,re,pathlib
+          p=pathlib.Path('d2-approved-plan.json')
+          assert re.fullmatch('[a-f0-9]{64}',os.environ['D2_PLAN_SHA'])
+          assert hashlib.sha256(p.read_bytes()).hexdigest()==os.environ['D2_PLAN_SHA']
+          s=json.loads(p.read_text())['sourceSHA']
+          assert re.fullmatch('[a-f0-9]{40}',s)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('source='+s+'\n')
+          PY
+          node d2_pair.mjs selftest
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ steps.plan.outputs.source }}
+          path: appsource
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: flutter/flutter
+          ref: 3.47.9
+          path: flutter-sdk
+          persist-credentials: false
+      - name: Pin Flutter
+        run: |
+          test "$(git -C flutter-sdk rev-parse HEAD)" = c197ca5199e9ee5661e865596c9c07294dfab51c
+          git -C flutter-sdk switch --create stable
+          echo "$GITHUB_WORKSPACE/flutter-sdk/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+      - name: Install pinned tools
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+      - name: Build unsigned release APKs
+        run: |
+          node trusted/scripts/task27/d2_pair.mjs build trusted/scripts/task27/d2-approved-plan.json "$D2_PLAN_SHA" "$GITHUB_WORKSPACE/appsource" "$RUNNER_TEMP/d2-unsigned"
+          node trusted/scripts/task27/d2_pair.mjs verify-unsigned trusted/scripts/task27/d2-approved-plan.json "$D2_PLAN_SHA" "$RUNNER_TEMP/d2-unsigned"
+      - name: Record non-secret manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: d2-unsigned-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/d2-unsigned/unsigned-manifest.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: false
+      - name: Handoff unsigned data only with explicit owner authorization
+        if: inputs.unsigned_handoff == true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: d2-unsigned-pair-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/d2-unsigned/*
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: false
+# Signer: separate protected, hash-pinned trusted job, approved exact unsigned manifest;
+# install only after private delivery channel and signing approval. No signed public artifact.

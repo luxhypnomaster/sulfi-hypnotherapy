@@ -73,7 +73,10 @@ function selftest(){
 
 const hash = data => crypto.createHash('sha256').update(data).digest('hex');
 const digest = file => hash(fs.readFileSync(file));
-function execute(cmd,args,{cwd,env=process.env,quiet=false,binary=false}={}){
+function publicEnv(){
+ return Object.fromEntries(Object.entries(process.env).filter(([k])=>!KEYS.includes(k)&&!k.startsWith('SULFI_SIGNING_')&&!['GH_TOKEN','GITHUB_TOKEN','NRZ_TOKEN'].includes(k)));
+}
+function execute(cmd,args,{cwd,env=publicEnv(),quiet=false,binary=false}={}){
  const r=spawnSync(cmd,args,{cwd,env,encoding:binary?null:'utf8',maxBuffer:32*1024*1024,timeout:20*60*1000});
  need(!r.error && r.status===0,'COMMAND_FAILED_'+path.basename(cmd));
  if(!quiet&&!binary)process.stdout.write(r.stdout);
@@ -102,14 +105,14 @@ function apk(file,edition,p,signed){
  // These are necessary binary markers, not proof of effective runtime behavior.
  const app=execute('unzip',['-p',file,'lib/arm64-v8a/libapp.so'],{quiet:true,binary:true});
  for(const value of [p.legacyApi,p.googleWebClientId,...(Object.values(p.flags[edition]).some(Boolean)?[p.p22Host]:[])])need(app.includes(Buffer.from(value)),'COMPILED_PUBLIC_CONFIG_MARKER_MISSING');
- const check=spawnSync(t.apksigner,['verify','--print-certs',file],{encoding:'utf8',timeout:120000});
+ const check=spawnSync(t.apksigner,['verify','--print-certs',file],{env:publicEnv(),encoding:'utf8',timeout:120000});
  need(!check.error&&Number.isInteger(check.status),'SIGNATURE_TOOL_FAILED');
  validateCert(check.stdout||'',check.status,signed);
  if(signed)execute(t.zipalign,['-c','-P','16','4',file],{quiet:true});
  return {edition,package:IDS[edition],versionCode:p.versionCode,versionName:p.versionName,minSdk:24,targetSdk:36,debuggable:false,signed,certificateSHA256:signed?CERT:null,sha256:digest(file),size,zipCRC:'PASS',compiledMarkers:'PASS'};
 }
 function noSecrets(){
- need(!KEYS.some(k=>process.env[k])&&!Object.entries(process.env).some(([k,v])=>k.startsWith('SULFI_SIGNING_')&&v),'BUILD_MUST_NOT_HAVE_SIGNING_SECRETS');
+ need(![...KEYS,'GH_TOKEN','GITHUB_TOKEN','NRZ_TOKEN'].some(k=>process.env[k])&&!Object.entries(process.env).some(([k,v])=>k.startsWith('SULFI_SIGNING_')&&v),'BUILD_MUST_NOT_HAVE_SIGNING_SECRETS_OR_SCOPED_TOKEN');
 }
 function sourceCheck(source,p){
  need(execute('git',['rev-parse','HEAD'],{cwd:source,quiet:true}).trim()===p.sourceSHA,'SOURCE_PIN_MISMATCH');
@@ -150,6 +153,7 @@ function checkPair(input,p,planHash,signed){
 function signingTrust(){
  const expected={GITHUB_REPOSITORY:REPO,GITHUB_REF:'refs/heads/main',GITHUB_REF_PROTECTED:'true',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_ACTOR:'luxhypnomaster',GITHUB_TRIGGERING_ACTOR:'luxhypnomaster',D2_SIGN_CONFIRMATION:'SIGN_OWNER_PAIR_NO_PUBLIC_DELIVERY'};
  need(Object.entries(expected).every(([k,v])=>process.env[k]===v),'OWNER_PROTECTED_MAIN_REQUIRED');
+ need(process.env.D2_PRIVATE_HANDOFF_APPROVED==='OWNER_CONFIRMED_PRIVATE_HANDOFF','PRIVATE_HANDOFF_APPROVAL_REQUIRED');
  need(KEYS.every(k=>process.env[k]),'EXISTING_SIGNING_BINDINGS_REQUIRED');
 }
 function sign(input,out,p,planHash,approvedManifest){
@@ -159,11 +163,12 @@ function sign(input,out,p,planHash,approvedManifest){
  const t=tools(), tmp=fs.mkdtempSync(path.join(process.env.RUNNER_TEMP||os.tmpdir(),'.sulfi-d2-'));
  fs.chmodSync(tmp,0o700);
  const key=path.join(tmp,'existing.keystore');
- const store=Buffer.from(process.env[KEYS[0]].replace(/\s/g,''),'base64');
- need(store.length>0&&store.length<=1024*1024,'KEYSTORE_SIZE');
+ const encoded=process.env[KEYS[0]].replace(/\s/g,'');
+ const store=Buffer.from(encoded,'base64');
  try{
+  need(store.length>0&&store.length<=1024*1024&&store.toString('base64')===encoded,'KEYSTORE_ENCODING_OR_SIZE');
   fs.writeFileSync(key,store,{mode:0o600,flag:'wx'});store.fill(0);
-  const env={PATH:process.env.PATH,HOME:process.env.HOME,JAVA_HOME:process.env.JAVA_HOME,[KEYS[1]]:process.env[KEYS[1]],[KEYS[3]]:process.env[KEYS[3]]};
+  const env=Object.fromEntries(Object.entries({PATH:process.env.PATH,HOME:process.env.HOME,JAVA_HOME:process.env.JAVA_HOME,[KEYS[1]]:process.env[KEYS[1]],[KEYS[3]]:process.env[KEYS[3]]}).filter(([,v])=>typeof v==='string'));
   const cert=execute('keytool',['-exportcert','-keystore',key,'-alias',process.env[KEYS[2]],'-storepass:env',KEYS[1]],{env,quiet:true,binary:true});
   need(hash(cert)===CERT,'HISTORICAL_CERT_MISMATCH');
   out=outputDir(out);const pair=[];
