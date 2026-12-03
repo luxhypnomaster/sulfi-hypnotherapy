@@ -3,6 +3,10 @@
 
 ## R3 · §22 · MVP25 — WAIT_EXTERNAL
 
+**Продолжение 03.12.2026, 13:22 UTC.** CI 8/8 SUCCESS. Пакет fd4f9c46aaf14ad6f2151b0fe9f091ee23d31965 отправлен один раз. ONREZA приняла deploy 01a23c12-3149-7fcb-b53e-79fe0bc1399a, последний статус сборки queued. Control plane: поколение 62, операция 01a23c12-240b-769d-bdd7-67ac474d2cab, релиз 92ed3cca-ffc8-41bf-b03b-c65a2483fb5a, EXECUTING. HTTPS ещё не подтвердил точный пакет R3, автоматический исполнитель B не запускал. Подготовленные временные допуски истекают 05.12.2026 13:22:28 UTC. Следующий шаг — python /workspace/scratch/p22-r3-migrate.py, один serving readback и запуск A/B при подтверждении пакета и admission. Submit повторять не требуется.
+
+### Предыдущая контрольная точка
+
 - Readback подтвердил target и binding §19.3. Gen61 FINISHED, activeEverywhere=true, release 391e3000-9af3-434e-b11b-365a7886cb89, deployment 01a23bcb-2050-71fa-8e46-cd2e5ea06aa7, пакет ef51aa18f127258f5e86c2ba3daf962d6ea83941. Live health 200, пользовательский POST 503 P22_MAINTENANCE, оба operator POST 403 E0_WINDOW_CLOSED. Effective MAINTENANCE/UPGRADE_005_008, synthetic enabled, Google disabled, A/B until=0, legacy migration и native probe off, Drive bootstrap/probe disabled.
 - Source 366552fc69e8ef135be37ee201188b6271f13a2b вводит максимум 48 ч для временных допусков E0 A/B, фиксированной legacy-миграции и gated synthetic STAGING. Адресно 3 PASS: полные 48 ч, положительный остаток после задержки, отказы и истечение срока. Curated package fd4f9c46aaf14ad6f2151b0fe9f091ee23d31965 локально собран на deployment ветке, runtime и manifest сверены. Пакет на ONREZA не отправлялся, новые окна не открывались.
 - Последний readback CI точного source 03.12.2026 12:59:18 UTC: 3 SUCCESS (sql-http, verify, client-events), 5 IN_PROGRESS. Идентификаторы Actions в карте R3. Наблюдение остановлено после трёх запросов, фонового ожидания нет.
