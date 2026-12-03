@@ -61,12 +61,16 @@ export class ContentV2 {
  }
  async #available(db,scope,file,{checkStorage=false}={}) {
   const row=await this.#blob(db,scope,file);
-  const locator=row?.storage_version && !row.lease && await this.#locator(db,file);
+  const locator=row && !row.lease && await this.#locator(db,file);
   if (!locator) fail('V2_BLOB_UNAVAILABLE',409);
-  if (checkStorage && await (await this.store()).verifiedObjectVersion(locator,file)!==row.storage_version) {
-   fail('V2_STORAGE_VERSION_CHANGED',409);
-  }
-  return row.storage_version;
+  // The provider version is diagnostic only; immutable bytes and the SQL binding are authoritative.
+  if (checkStorage) await (await this.store()).verifiedObjectVersion(locator,file);
+  return locator;
+ }
+ async #assertPlanBinding(db,p,file) {
+  // Older durable plans have no locator pins; revalidate the existing binding instead of comparing Drive counters.
+  const locator=await this.#available(db,p.scope,file,{checkStorage:!p.locators});
+  if (p.locators && locator!==p.locators[file.sha256]) fail('V2_STORAGE_BINDING_CHANGED',409);
  }
  async #saveBinding(db,scope,file,fileId,version) {
   // One stable transport alias per scope/hash. Logical ids and historical META refs remain untouched.
@@ -78,21 +82,18 @@ export class ContentV2 {
   await db.query(`UPDATE p22_stage26.v2_blobs SET storage_version=$4,lease=NULL
    WHERE scope=$1 AND sha256=$2 AND byte_length=$3`,[...blobKey(scope,file),version]);
  }
- async #version(fileId,file) {
+ async #verified(fileId,file) {
   if (!fileId) return null;
-  try {return await (await this.store()).verifiedObjectVersion(fileId,file);}
+  try {return {version:await (await this.store()).verifiedObjectVersion(fileId,file)};}
   catch (error) {if (error.code==='DRIVE_FILE_NOT_FOUND') return null;throw error;}
  }
  async #reserve(db,actor,scope,file,operationId,expiresAt) {
   await db.query(`INSERT INTO p22_stage26.v2_blobs(scope,sha256,byte_length,mime) VALUES($1,$2,$3,$4)
    ON CONFLICT DO NOTHING`,[...blobKey(scope,file),file.mime]);
   const row=await this.#blob(db,scope,file,true);
-  if (row.storage_version) {
-   const locator=await this.#locator(db,file),version=await this.#version(locator,file);
-   if (version) {
-    if (version!==row.storage_version) await this.#saveBinding(db,scope,file,locator,version);
-    return false;
-   }
+  if (!row.lease) {
+   const locator=await this.#locator(db,file);
+   if (await this.#verified(locator,file)) return false;
   }
   if (row.lease) {
    const old=(await db.query(`SELECT a.cancelled,m.drive_file_id FROM p22_stage26.package_admissions a
@@ -100,9 +101,9 @@ export class ContentV2 {
     WHERE (a.uid,a.iid,a.operation_id)=($1,$2,$3)`,[...row.lease.actor.slice(0,2),row.lease.operationId,file.sha256])).rows[0];
    // A previous response may have been lost after the provider committed exactly these bytes.
    if (row.lease.expiresAt>this.repository.clock() && old && !old.cancelled) fail('V2_BLOB_LEASE_HELD',409);
-   const version=await this.#version(old?.drive_file_id,file);
-   if (version) {
-    await this.#saveBinding(db,scope,file,old.drive_file_id,version);
+   const verified=await this.#verified(old?.drive_file_id,file);
+   if (verified) {
+    await this.#saveBinding(db,scope,file,old.drive_file_id,verified.version);
     return false;
    }
   }
@@ -178,14 +179,14 @@ export class ContentV2 {
     if (!item || item.sha256!==pin.sha256 || item.capsuleV2?.closureHash!==pin.closureHash) fail('V2_NOT_PUBLISHED',403);
     meta=await this.#meta(db,q.scope,pin);
    }
-   const versions={},missing=[],reused=[],expiresAt=this.repository.clock()+packageTtlSec;
+   const locators={},missing=[],reused=[],expiresAt=this.repository.clock()+packageTtlSec;
    const present=new Map(q.present?.map(file=>[file.sha256,file]));
    for (const file of meta.files) {
     if (write) {
      (await this.#reserve(db,actor,q.scope,file,operationId,expiresAt)?missing:reused).push(file);
     } else {
      // A local exact-byte hint suppresses transfer, but only after complete graph and ACL resolution.
-     versions[file.sha256]=await this.#available(db,q.scope,file,{checkStorage:!same(present.get(file.sha256),file)});
+     locators[file.sha256]=await this.#available(db,q.scope,file,{checkStorage:!same(present.get(file.sha256),file)});
      (same(present.get(file.sha256),file)?reused:missing).push(file);
     }
    }
@@ -196,7 +197,7 @@ export class ContentV2 {
     await this.admission.admitV2(db,actor,transfer,expiresAt);
    }
    const payload={capability,operationId,direction,scope:q.scope,snapshotId:q.snapshotId,actor:owner(actor),
-    expiresAt,pin,meta,course,missing,reused,transfer,versions};
+    expiresAt,pin,meta,course,missing,reused,transfer,locators};
    const planHash=digest(payload);
    await db.query(`INSERT INTO p22_stage26.v2_plans(uid,iid,operation_id,fingerprint,plan_hash,payload,role_version,installation_generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
     [...keyOf(actor,operationId),digest(q),planHash,payload,actor.roleVersion,actor.installationGeneration]);
@@ -204,7 +205,7 @@ export class ContentV2 {
   });
  }
  #view(row) {
-  const {actor,expiresAt,course,versions,...view}=row.payload;
+  const {actor,expiresAt,course,versions,locators,...view}=row.payload;
   const {previous,...courseView}=course??{};
   return {...view,expiresAt:expiresAt*1000,course:course?courseView:null,planHash:row.plan_hash};
  }
@@ -213,7 +214,7 @@ export class ContentV2 {
   await this.#stillCurrent(db,row);
   if (!same(p.transfer,admission.manifest) || p.transfer.manifestHash!==admission.manifest_hash) fail('V2_PLAN_INTEGRITY');
   if (p.direction==='download') {
-   for (const file of p.missing) if (await this.#available(db,p.scope,file)!==p.versions[file.sha256]) fail('V2_STORAGE_VERSION_CHANGED',409);
+   for (const file of p.missing) await this.#assertPlanBinding(db,p,file);
   } else {
    const done=await receipt(db,packageMediaReceiptKey(actor,p.operationId));
    if (!done) for (const file of p.missing) {
@@ -256,7 +257,7 @@ export class ContentV2 {
    } else if (q.transferReceiptId!==null) fail('V2_TRANSFER_RECEIPT_UNEXPECTED',422);
    if (install) {
     for (const file of p.meta.files) {
-     if (await this.#available(db,p.scope,file)!==p.versions[file.sha256]) fail('V2_STORAGE_VERSION_CHANGED',409);
+     await this.#assertPlanBinding(db,p,file);
     }
     const wanted={pin:p.pin,files:p.meta.files,atomicCommit:true};
     if (!same(wanted,q.localCommit)) fail('V2_LOCAL_COMMIT_MISMATCH',409);

@@ -129,13 +129,14 @@ test('publisher gate requires a scoped durable proof from the exact committed pr
     bodyGets++;
     if (mode==='offline') throw Error('controlled network');
     if (mode==='replace') version='2';
+    if (mode==='version-only') version='3';
     if (mode==='revoke') await f.repo.revoke(actor.sid);
     return new Response(mode==='wrong-bytes'?Buffer.alloc(a.length,7):a);
    }
    metadataGets++;
    assert.ok(uri.searchParams.get('fields').endsWith(',version'));
    return Response.json({id:driveId,parents:[folderId],trashed:false,shared,permissions,
-    mimeType:item.mime,size:String(a.length),sha256Checksum:item.sha256,version});
+    mimeType:item.mime,size:String(a.length),sha256Checksum:mode==='replace'&&version==='2'?'f'.repeat(64):item.sha256,version});
   },
  });
  const proofs=new CapsuleProofs(f.repo,async()=>drive);
@@ -184,13 +185,13 @@ test('publisher gate requires a scoped durable proof from the exact committed pr
  mode='wrong-bytes';
  await assert.rejects(proofs.prepare(actor,request),{code:'CAPSULE_OBJECT_MISMATCH'});
  mode='replace';
- await assert.rejects(proofs.prepare(actor,request),{code:'CAPSULE_STORAGE_BINDING_CHANGED'});
+ await assert.rejects(proofs.prepare(actor,request),{code:'DRIVE_CHECKSUM_MISMATCH'});
  assert.deepEqual(await publish(),[409,{error:'CAPSULE_PROOF_REQUIRED'}]);
  mode='revoke';
  await assert.rejects(proofs.prepare(actor,request),{code:'SESSION_REVOKED'});
  actor=f.claims(await f.repo.restore(f.proof(),f.session.iid,'new-auth',{allowNew:true}));
  assert.deepEqual(await publish(),[409,{error:'CAPSULE_PROOF_REQUIRED'}]);
- mode='normal';
+ mode='version-only';
  failPhase='afterCommit';
  await assert.rejects(proofs.prepare(actor,request),/controlled failure/);
  const n=bodyGets;
@@ -204,10 +205,13 @@ test('publisher gate requires a scoped durable proof from the exact committed pr
  const first=await publish();
  assert.equal(first[0],200,JSON.stringify(first));
  assert.deepEqual(await publish(),first);
- version='3';
- await assert.rejects(restarted.prepare(actor,request),{code:'CAPSULE_STORAGE_BINDING_CHANGED'});
- assert.deepEqual(await publish(),[409,{error:'CAPSULE_STORAGE_BINDING_CHANGED'}]);
- version='2';
+ version='4';
+ assert.deepEqual(await restarted.prepare(actor,request),proof);
+ assert.deepEqual(await publish(),first);
+ version=undefined;
+ assert.deepEqual(await restarted.prepare(actor,request),proof);
+ assert.deepEqual(await publish(),first);
+ mode='normal';
  await f.pool.query("UPDATE p22_stage26.published_media SET drive_file_id='other-source'");
  assert.equal((await publish())[0],409);
  await f.pool.query('UPDATE p22_stage26.published_media SET drive_file_id=$1',[driveId]);

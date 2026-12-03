@@ -308,15 +308,15 @@ export class AdminV1 {
      WHERE (scope,content_id,revision_id)=($1,$2,$3)`,base);
     if(!row||row.sha256!==item.sha256||digest(row.payload)!==item.sha256||
        row.closure_hash!==item.capsuleV2.closureHash||!same(row.payload.roots,item.capsuleV2.roots)) fail('CATALOG_V2_REGISTRY_INVALID');
-    const refs=(await db.query(`SELECT r.sha256,r.byte_length,b.storage_version,b.mime,m.sha256 AS bound_sha,
-     m.byte_length AS bound_length,m.mime AS bound_mime FROM p22_stage26.v2_blob_refs r
+    const refs=(await db.query(`SELECT r.sha256,r.byte_length,b.mime,m.sha256 AS bound_sha,
+     m.byte_length AS bound_length,m.mime AS bound_mime,m.drive_file_id AS bound_id FROM p22_stage26.v2_blob_refs r
      JOIN p22_stage26.v2_blobs b USING(scope,sha256,byte_length)
      LEFT JOIN p22_stage26.published_media m ON (m.content_id,m.revision_id)=('p22-v2-blob-'||r.sha256,r.sha256)
      WHERE (r.scope,r.content_id,r.revision_id)=($1,$2,$3) ORDER BY r.sha256`,base)).rows;
     const valid=refs.every((r,i)=>{
      const file=row.payload.files[i];
      return file&&file.sha256===r.sha256&&file.byteLength===Number(r.byte_length)&&r.bound_sha===r.sha256&&
-      file.byteLength===Number(r.bound_length)&&file.mime===r.bound_mime&&file.mime===r.mime&&r.storage_version;
+      file.byteLength===Number(r.bound_length)&&file.mime===r.bound_mime&&file.mime===r.mime&&Boolean(r.bound_id);
     });
     if(!valid||refs.length!==row.payload.files.length) fail('CATALOG_V2_REGISTRY_INVALID');
     checked+=refs.length;

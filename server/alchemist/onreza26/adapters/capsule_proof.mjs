@@ -7,7 +7,6 @@ import {checkSession,fail} from '../core/security.mjs';
 const requestFields=new Set(['scope','operationId','item']);
 const proofIdentityFields=['scope','catalogItemId','zipSha256','byteLength','validatorVersion'];
 const proofKey=pin=>'capsule-proof:'+digest(pin);
-const versionValue=value=>typeof value==='string' && /^[1-9][0-9]{0,19}$/.test(value);
 const readReceipt=async(db,key)=>(await db.query(
  'SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[key])).rows[0];
 
@@ -55,11 +54,12 @@ function checkProof(row,pin,roots,expectedBinding) {
  const {proof,storage}=row.payload;
  if (!proof || !storage || row.fingerprint!==digest(row.payload) || proof.proofId!==proofKey(pin) ||
      proofIdentityFields.some(key=>proof[key]!==pin[key]) || proof.transferReceiptId!==storage.uploadReceiptId ||
-     !capsuleSha(proof.manifestId) || !capsuleSha(proof.closureHash) || !versionValue(storage.version)) {
+     !capsuleSha(proof.manifestId) || !capsuleSha(proof.closureHash)) {
   fail('CAPSULE_PROOF_INTEGRITY');
  }
  if (digest(proof.roots)!==digest(roots)) fail('CAPSULE_ROOTS_MISMATCH',409);
- if (expectedBinding && digest({...expectedBinding,version:storage.version})!==digest(storage)) {
+ const {version:diagnosticVersion,...bindingIdentity}=storage;
+ if (expectedBinding && digest(expectedBinding)!==digest(bindingIdentity)) {
   fail('CAPSULE_STORAGE_BINDING_CHANGED',409);
  }
  return row.payload;
@@ -111,7 +111,6 @@ export class CapsuleProofs {
   try {
    const signal=AbortSignal.timeout(120000);
    const {stream,version}=await store.openCapsuleObject(source.driveFileId,capsuleDescriptor(pin),{signal});
-   if (!versionValue(version)) fail('CAPSULE_STORAGE_VERSION_INVALID');
    const result=await inspectCapsuleStream(stream,capsuleDescriptor(pin),{signal});
    if (digest(result.roots)!==digest(roots)) fail('CAPSULE_ROOTS_MISMATCH',409);
    const storage={...source,version};
@@ -123,7 +122,6 @@ export class CapsuleProofs {
     const duplicate=await readReceipt(db,key);
     if (duplicate) {
      const prepared=checkProof(duplicate,pin,roots,current);
-     if (prepared.storage.version!==version) fail('CAPSULE_STORAGE_BINDING_CHANGED',409);
      return prepared.proof;
     }
     const proof={source:'authoritative-sql',proofId:key,...pin,...result,
@@ -138,10 +136,9 @@ export class CapsuleProofs {
   } finally { this.#reading=false; }
  }
 
- async #readback(store,pin,{driveFileId,version}) {
-  if (await store.capsuleObjectVersion(driveFileId,capsuleDescriptor(pin))!==version) {
-   fail('CAPSULE_STORAGE_BINDING_CHANGED',409);
-  }
+ async #readback(store,pin,{driveFileId}) {
+  // Recheck identity, folder, privacy, size, MIME and SHA-256, not the provider counter.
+  await store.capsuleObjectVersion(driveFileId,capsuleDescriptor(pin));
  }
 
  // Invoked only by an explicitly enabled caller, inside the publication transaction.

@@ -39,7 +39,7 @@ function mediaIndex(snapshot) {
  const metaRefs=new Map();
  for (const row of (snapshot.tables.v2_blob_refs??[]).map(JSON.parse)) {
   const key=v2Key(row),media=blobs.get(row.sha256);
-  if (!metas.has(key) || !media || media.scope!==row.scope || media.byte_length!==row.byte_length || !media.storage_version) {
+  if (!metas.has(key) || !media || media.scope!==row.scope || media.byte_length!==row.byte_length) {
    fail('BACKUP_V2_REF_MISSING',422);
   }
   if (!metaRefs.has(key)) metaRefs.set(key,[]);

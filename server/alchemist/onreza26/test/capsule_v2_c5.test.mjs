@@ -136,6 +136,14 @@ test('HTTP and SQL reuse exact valid MP3 X/Y and AAC-LC without ZIP, with stale/
  assert.deepEqual(planY.missing,[other.file]);assert.deepEqual(planY.reused,[common.file]);
  const stale=await f.post(postContent+'download-plan',{scope,requestId:'stale-x',snapshotId:px.head.snapshotId,pin:px.pin,present:[]},f.client);
  const ty=await f.packet(planY,Y.content);
+ // Both reused and newly uploaded blobs can change metadata without changing bytes.
+ const sharedObject=[...f.drive.objects.values()].find(object=>hash(object.bytes)===common.file.sha256);
+ const otherObject=[...f.drive.objects.values()].find(object=>hash(object.bytes)===other.file.sha256);
+ sharedObject.version='2'; otherObject.version=undefined;
+ const oldBytes=otherObject.bytes;
+ otherObject.bytes=Buffer.alloc(oldBytes.length,7);
+ assert.equal((await f.post(postContent+'prepare',finalize(planY,ty),undefined,422)).error,'DRIVE_CHECKSUM_MISMATCH');
+ otherObject.bytes=oldBytes;
  const py=await publish(f,planY,ty,1);
  const staleFile=stale.transfer.manifest.files[0];
  assert.equal((await f.post(transfer+'read-chunk',{operationId:stale.operationId,manifestHash:stale.transfer.manifestHash,
@@ -152,7 +160,9 @@ test('HTTP and SQL reuse exact valid MP3 X/Y and AAC-LC without ZIP, with stale/
  assert.equal((await f.post(postContent+'course-admit',coursePlan('y','too-early',[]),f.client,409)).error,'COURSE_PREVIOUS_INSTALL_REQUIRED');
  const cache={};
  const dx=await f.post(postContent+'course-admit',coursePlan('x','first-x',[]),f.client);
+ sharedObject.version='3';
  const xd=await f.packet(dx,cache,f.client);
+ sharedObject.version=undefined;
  assert.equal((await f.post(postContent+'install',installRequest(dx,xd),f.client)).status,'INSTALLED');
  const dy=await f.post(postContent+'course-admit',coursePlan('y','first-y',[common.file]),f.client);
  assert.deepEqual(dy.reused,[common.file]);assert.deepEqual(dy.missing,[other.file]);
@@ -181,6 +191,8 @@ test('HTTP and SQL reuse exact valid MP3 X/Y and AAC-LC without ZIP, with stale/
  assert.deepEqual(cache[aac.file.sha256],aac.raw);
  await f.repo.revoke(f.client.sid);
  assert.equal((await f.post(postContent+'install',installRequest(aacPlan,aacReceipt),f.client,403)).error,'SESSION_REVOKED');
+ // The backup registry must not require diagnostic version metadata.
+ await f.pool.query('UPDATE p22_stage26.v2_blobs SET storage_version=NULL');
  const state=await capturePostgres(f.repo,async()=>{});
  assert.ok(state.migrations.some(x=>x.id==='007'));
  assert.equal(state.tables.v2_meta.length,3);assert.equal(state.tables.v2_blob_refs.length,4);
@@ -256,13 +268,14 @@ test('durable archive jobs recover a lost worker and gate legacy catalog and cou
  assert.equal(f.drive.counts.archiveReads,2);
  const object=[...f.drive.objects.values()][0];
  object.version='2';
- assert.equal((await f.post('/catalog/publish-committed',{requestId:'stale-proof',snapshot,expectedRevision:0},undefined,409)).error,'CAPSULE_STORAGE_BINDING_CHANGED');
+ const originalBytes=object.bytes;
+ object.bytes=Buffer.alloc(originalBytes.length,7);
+ assert.equal((await f.post('/catalog/publish-committed',{requestId:'stale-proof',snapshot,expectedRevision:0},undefined,422)).error,'DRIVE_CHECKSUM_MISMATCH');
+ object.bytes=originalBytes;
  const wrong=structuredClone(submit);wrong.requestId='wrong-root';wrong.item.capsuleRoots[0].digest=wrong.item.capsuleRoots[0].revision='b'.repeat(64);
  await f.post(postProof+'submit',wrong);
  assert.equal((await f.post(postProof+'run',{requestId:wrong.requestId})).error,'CAPSULE_ROOTS_MISMATCH');
- const replacement={...submit,requestId:'proof-version-two'};
- await f.post(postProof+'submit',replacement);
- assert.equal((await f.post(postProof+'run',{requestId:replacement.requestId})).state,'verified');
+ // A counter-only change does not require another archive proof.
  const head=await f.post('/catalog/publish-committed',{requestId:'ready',snapshot,expectedRevision:0});
  assert.equal(head.catalogRevision,1);
  const course={scope,courseId:'legacy-course',requestId:'course-pub',expectedCatalogRevision:1,
@@ -270,7 +283,9 @@ test('durable archive jobs recover a lost worker and gate legacy catalog and cou
    {stepId:'x',programId:item.capsuleRoots[0].logicalId,programRevisionId:item.capsuleRoots[0].revision,
     catalogItemId:item.contentId,zipSha256:item.sha256}]}};
  object.version='3';
- assert.equal((await f.post('/course/publish',course,undefined,409)).error,'CAPSULE_STORAGE_BINDING_CHANGED');
+ object.bytes=Buffer.alloc(originalBytes.length,8);
+ assert.equal((await f.post('/course/publish',course,undefined,422)).error,'DRIVE_CHECKSUM_MISMATCH');
+ object.bytes=originalBytes;
  const before=f.drive.counts.archiveReads;
  const next={...snapshot,catalogRevision:2,items:[{...item,title:'Новая подпись'}]};
  const unchanged=await f.post('/catalog/publish-committed',{requestId:'old-access',snapshot:next,expectedRevision:1});
@@ -280,6 +295,7 @@ test('durable archive jobs recover a lost worker and gate legacy catalog and cou
  const priorZip=await f.post(postProof+'run',{requestId:backfill.requestId});
  assert.equal(priorZip.state,'verified');assert.equal(priorZip.proof.transferReceiptId,null);
  assert.equal(f.drive.counts.archiveReads,before+1);
+ object.version=undefined;
  const legacyCourse=await f.post('/course/publish',{...course,expectedCatalogRevision:unchanged.catalogRevision});
  assert.equal(legacyCourse.head.catalogRevision,3);
 });

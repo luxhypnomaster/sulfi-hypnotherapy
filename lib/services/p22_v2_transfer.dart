@@ -453,7 +453,8 @@ class P22V2Transfer {
           'PACKAGE_SNAPSHOT_CHANGED',
           'V2_PLAN_EXPIRED',
           'PACKAGE_NOT_ACTIVE',
-          'V2_STORAGE_VERSION_CHANGED',
+          'V2_STORAGE_VERSION_CHANGED', // Compatibility with older server releases.
+          'V2_STORAGE_BINDING_CHANGED',
           'V2_LEASE_LOST',
           'V2_PLAN_CANCELLED',
           'V2_REPLAN_LOCAL',

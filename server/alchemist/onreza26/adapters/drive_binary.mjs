@@ -260,8 +260,8 @@ export class DriveBinaryStore {
   validateDescriptor(descriptor);
   await this.checkFolder();
   const {version}=await this.#checkFile(fileId,descriptor,true,false,true);
-  if (typeof version!=='string' || !/^[1-9][0-9]{0,19}$/.test(version)) fail('CAPSULE_STORAGE_VERSION_INVALID');
-  return version;
+  // Optional diagnostic metadata, not proof of byte identity or an admission condition.
+  return typeof version==='string' && /^[1-9][0-9]{0,19}$/.test(version) ? version : null;
  }
 
  async openCapsuleObject(fileId,descriptor,{signal}={}) {
