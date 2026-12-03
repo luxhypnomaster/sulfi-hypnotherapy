@@ -6,6 +6,7 @@ import {fail} from '../core/security.mjs';
 const required=schemaProfile({driveVault:true,capsulesV2:true,adminV1:true});
 const all=schemaProfile({driveVault:true,capsulesV2:true,adminV1:true,billing:true});
 const baseline=new Set(['001','003','004','005']);
+const admission=required.find(({id})=>id==='005');
 const suffix=required.filter(({id})=>['006','007','008'].includes(id));
 const objectName=key=>key.split('|',2).join('|');
 const expected=new Set(all.flatMap(({requires})=>requires.map(objectName)));
@@ -85,25 +86,34 @@ export async function inspectE0(pool) {
  }
 }
 
-export async function migrateE0(repository,approvedCounts) {
- const sql=await Promise.all(suffix.map(readMigration));
+export async function migrateE0(repository,approvedCounts,{includeMissingAdmission=false}={}) {
+ const candidates=includeMissingAdmission ? [admission,...suffix] : suffix;
+ const pinnedSql=await Promise.all(candidates.map(readMigration));
  return repository.transaction(async client=>{
   await limit(client);
   await verifySchemaTarget(client,e0Database);
   await client.query('SELECT pg_advisory_xact_lock(2726001)');
   const before=await evidence(client);
-  if (!before.baselineReady) fail('E0_BASELINE_INCOMPATIBLE',409);
+  const admissionMissing=before.schema.find(({id})=>id==='005').status==='missing';
+  const needAdmission=includeMissingAdmission && admissionMissing && before.suffixState==='missing';
+  const essentialReady=before.schema.filter(({id})=>baseline.has(id)&&id!=='005')
+   .every(({status})=>status==='compatible');
+  if (!before.baselineReady && !(needAdmission && essentialReady)) fail('E0_BASELINE_INCOMPATIBLE',409);
   if (before.unexpectedObjects || before.suffixState==='incompatible_or_partial') fail('E0_SCHEMA_INCOMPATIBLE',409);
   if (before.data.approvalDigest!==approvedCounts) fail('E0_DATA_REVIEW_REQUIRED',409);
+  if (includeMissingAdmission && (before.data.issuers?.google!=='0' || before.data.issuers?.other!=='0')) {
+   fail('E0_DATA_REVIEW_REQUIRED',409);
+  }
   if (before.suffixState==='compatible') {
    return {status:'SCHEMA_ALREADY_COMPATIBLE',applied:[],observed:before.schema};
   }
-  for(const statement of sql)await client.query(statement);
+  const skip=includeMissingAdmission && !needAdmission ? 1 : 0;
+  for(const statement of pinnedSql.slice(skip))await client.query(statement);
   await client.query(`INSERT INTO p22_stage26.admin_tracking VALUES('client:public',$1)
    ON CONFLICT DO NOTHING`,[repository.clock()*1000]);
   const observed=await probeSchema(client,required);
   if (!observed.compatible) fail('E0_SCHEMA_READBACK_FAILED');
-  return {status:'SCHEMA_MIGRATED',applied:suffix.map(({id})=>id),
+  return {status:'SCHEMA_MIGRATED',applied:candidates.slice(skip).map(({id})=>id),
    observed:observed.migrations.map(({id})=>({id,status:'compatible'}))};
  },{applyFailureInjection:false});
 }

@@ -14,7 +14,7 @@ export class PostgresRepository {
   this.ownerSubjects = new Set(ownerSubjects);
  }
  inspectE0(){return inspectE0(this.pool);}
- migrateE0(approvedCounts){return migrateE0(this,approvedCounts);}
+ migrateE0(approvedCounts,options){return migrateE0(this,approvedCounts,options);}
  async migrate({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false,adminV1=false} = {}) {
   const profile=schemaProfile({driveVault,packageAdmission,packageMedia,capsulesV2,adminV1});
   const sql=await Promise.all(profile.map(readMigration));

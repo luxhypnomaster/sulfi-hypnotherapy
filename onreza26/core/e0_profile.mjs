@@ -6,6 +6,7 @@ export const e0PreflightPath = '/_staging/ops/e0-preflight';
 
 const preflight='E0_PREFLIGHT';
 const upgrade='UPGRADE_006_008';
+const initialUpgrade='UPGRADE_005_008';
 
 // This deployment assertion is populated only after a fresh control-plane readback.
 // current_database() alone cannot attest which provider branch serves the connection.
@@ -21,7 +22,7 @@ const target=[
 
 const sha256=/^[a-f0-9]{64}$/;
 export function isE0Profile(env) {
- return [preflight,upgrade].includes(env.P22_E0_PROFILE);
+ return [preflight,upgrade,initialUpgrade].includes(env.P22_E0_PROFILE);
 }
 
 export function e0RuntimeAllowed(env) {
@@ -52,10 +53,12 @@ export function e0Operations({env,repository,clock=()=>Math.floor(Date.now()/100
    return repository.inspectE0();
   },
   async migrate(capability) {
-   if (env.P22_E0_PROFILE!==upgrade || !sha256.test(env.P22_E0_APPROVED_COUNTS_SHA256 ?? '') ||
+   if (![upgrade,initialUpgrade].includes(env.P22_E0_PROFILE) || !sha256.test(env.P22_E0_APPROVED_COUNTS_SHA256 ?? '') ||
        env.P22_E0_PREFLIGHT_SHA256===env.P22_E0_UPGRADE_SHA256) fail('E0_WINDOW_CLOSED',403);
    authorize(capability,env.P22_E0_UPGRADE_SHA256,Number(env.P22_E0_UPGRADE_UNTIL));
-   return repository.migrateE0(env.P22_E0_APPROVED_COUNTS_SHA256);
+   return repository.migrateE0(env.P22_E0_APPROVED_COUNTS_SHA256,{
+    includeMissingAdmission:env.P22_E0_PROFILE===initialUpgrade,
+   });
   },
  };
 }
