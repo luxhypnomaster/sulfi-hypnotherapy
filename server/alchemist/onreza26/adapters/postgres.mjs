@@ -1,3 +1,4 @@
+import {inspectE0,migrateE0} from './e0_postgres.mjs';
 import {randomUUID} from 'node:crypto';
 import {probeSchema,readMigration,schemaProfile,verifySchemaTarget} from '../core/schema_profile.mjs';
 import {digest,validateSnapshot} from '../core/contracts.mjs';
@@ -12,6 +13,8 @@ export class PostgresRepository {
   Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner,adminV1,iamLookupKey,expectedDatabase});
   this.ownerSubjects = new Set(ownerSubjects);
  }
+ inspectE0(){return inspectE0(this.pool);}
+ migrateE0(approvedCounts){return migrateE0(this,approvedCounts);}
  async migrate({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false,adminV1=false} = {}) {
   const profile=schemaProfile({driveVault,packageAdmission,packageMedia,capsulesV2,adminV1});
   const sql=await Promise.all(profile.map(readMigration));

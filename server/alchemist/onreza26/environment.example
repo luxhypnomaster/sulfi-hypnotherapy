@@ -71,3 +71,13 @@ P22_COURSES=off
 # P1-C5 capability. Keep both switches disabled until reviewed integration.
 P22_CAPSULE_V2=disabled
 P22_CAPSULE_V2_MIGRATION=disabled
+
+# D1-E0-R1, temporary closed ONREZA runtime. Set only after exact target readback.
+# P22_E0_PROFILE=E0_PREFLIGHT
+# P22_E0_TARGET_BINDING=
+# P22_E0_PREFLIGHT_SHA256=
+# P22_E0_PREFLIGHT_UNTIL=
+# Upgrade only after evidence review, with a different capability and its own expiry.
+# P22_E0_UPGRADE_SHA256=
+# P22_E0_UPGRADE_UNTIL=
+# P22_E0_APPROVED_COUNTS_SHA256=

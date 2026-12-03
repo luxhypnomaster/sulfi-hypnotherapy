@@ -1,3 +1,4 @@
+import {e0Database,e0Operations,e0PreflightPath,e0RuntimeAllowed,isE0Profile} from './core/e0_profile.mjs';
 import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
 import {sign,verify,secret,fail,checkSession} from './core/security.mjs';
@@ -34,7 +35,7 @@ const proofActions=new Set(['submit','status','run']);
 const publishCourseV2='/_staging/course/publish-v2';
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
-export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,capsuleProofs=null,contentV2=null,capsuleJobs=null,backup=null,admin=null,adminV1=null,env={},checkSchema=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,inspectE0=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,capsuleProofs=null,contentV2=null,capsuleJobs=null,backup=null,admin=null,adminV1=null,env={},checkSchema=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
  if ((capsuleProofs || contentV2 || capsuleJobs) && !packageMedia) fail('CAPSULE_CAPABILITY_REQUIRES_MEDIA');
  if (contentV2 && (!capsuleJobs || !packageGate)) fail('CAPSULE_V2_CONFIG_REQUIRED');
  if (contentV2) packageGate.v2=contentV2;
@@ -45,6 +46,10 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
    if (driveProbe && req.url===driveProbePath) return driveProbe(req,reply);
    if (driveSetup && req.url?.startsWith(driveSetupPath) && await driveSetup(req,res)) return;
    if(req.url==='/healthz'){if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});return reply(200,{status:'ok',environment:'staging'});}
+   if (inspectE0 && req.url===e0PreflightPath) {
+    if(req.method!=='POST')return reply(405,{error:'METHOD_NOT_ALLOWED'});
+    return reply(200,await callMigrationOperator(req,inspectE0));
+   }
    const contentAction=contentV2 && req.url?.startsWith(v2Prefix) && req.url.slice(v2Prefix.length);
    const proofAction=capsuleJobs && req.url?.startsWith(proofPrefix) && req.url.slice(proofPrefix.length);
    const courseV2=courses && contentV2 && req.url===publishCourseV2;
@@ -66,14 +71,11 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
         syntheticUntil > clock() + 1200)) {
     fail('STAGING_WINDOW_CLOSED',403);
    }
-   const bearer=req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_.-]+)$/)?.[1];
    if (req.url === '/_staging/ops/migrate') {
     if (!applyMigration) fail('MIGRATION_WINDOW_CLOSED',403);
-    if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] ?? 0) !== 0) {
-     fail('INVALID_MIGRATION_REQUEST',422);
-    }
-    return reply(200,await applyMigration(bearer));
+    return reply(200,await callMigrationOperator(req,applyMigration));
    }
+   const bearer=operatorBearer(req);
    // Validate before reading request body, invoking SQL, or trusting forwarded headers.
    const googleRestore = req.url==='/_staging/session/google';
    const syntheticRestore = req.url==='/_staging/session/restore';
@@ -154,7 +156,43 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
   }
  };
 }
+function operatorBearer(req) {
+ return req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_.-]+)$/)?.[1];
+}
+
+function callMigrationOperator(req,operation) {
+ if (req.headers['transfer-encoding'] || Number(req.headers['content-length'] ?? 0)!==0) {
+  fail('INVALID_MIGRATION_REQUEST',422);
+ }
+ return operation(operatorBearer(req));
+}
+
+function listen(env,application) {
+ const port=Number(env.PORT||3000);
+ if(!Number.isSafeInteger(port)||port<1||port>65535)fail('INVALID_PORT');
+ return createServer(application).listen(port,'0.0.0.0');
+}
+
 export async function start(env=process.env) {
+ if (env.P22_E0_PROFILE && !isE0Profile(env)) fail('E0_WINDOW_CLOSED',403);
+ if (isE0Profile(env)) {
+  if (!e0RuntimeAllowed(env)) fail('E0_WINDOW_CLOSED',403);
+  let database;
+  try {
+   const url=new URL(env.P22_STAGE26_DATABASE_URL);
+   if (['postgres:','postgresql:'].includes(url.protocol)) database=decodeURIComponent(url.pathname.slice(1));
+  } catch {}
+  if (database!==e0Database) fail('SCHEMA_TARGET_MISMATCH');
+  const {Pool}=await import('pg');
+  const {PostgresRepository}=await import('./adapters/postgres.mjs');
+  const pool=new Pool({connectionString:env.P22_STAGE26_DATABASE_URL,max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:1000});
+  const repository=new PostgresRepository(pool,{expectedDatabase:database});
+  const operator=e0Operations({env,repository});
+  const server=listen(env,handler({env:{P22_SERVICE_MODE:'MAINTENANCE'},repository,enabled:true,
+   inspectE0:operator.inspect,applyMigration:operator.migrate}));
+  server.once('close',()=>void pool.end());
+  return server;
+ }
  let repository,identityKey,sessionKey,verifyGoogleIdentity,driveSetup,rotationPin,pool,checkSchema;
  const synthetic=env.P22_STAGING_SYNTHETIC==='enabled';
  const google=env.P22_STAGING_GOOGLE==='enabled';
@@ -278,7 +316,7 @@ export async function start(env=process.env) {
   const {createStagingBackup}=await import('./adapters/backup_runtime.mjs');
   backup=createStagingBackup(env,{pool,repository});
  }
- const server=createServer(handler({
+ return listen(env,handler({
   repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,rotationPin,driveProbe:driveProbeControl(env),enabled,env,checkSchema,
   admin:enabled && env.P22_STAGING_ADMIN==='enabled' ? new StagingAdmin(repository,{driveQuota}) : null,
   adminV1:adminV1Enabled ? new AdminV1(repository,{key:sessionKey,backup,driveQuota,
@@ -288,7 +326,5 @@ export async function start(env=process.env) {
   courses:packageMedia && env.P22_COURSES==='enabled' ? new CourseApi(repository,packageGate,{capsuleJobs,contentV2}) : null,
   syntheticUntil:synthetic ? Number(env.P22_MIGRATION_UNTIL) : null,
  }));
- const port=Number(env.PORT||3000);if(!Number.isSafeInteger(port)||port<1||port>65535)fail('INVALID_PORT');
- server.listen(port,'0.0.0.0');return server;
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)start().catch(()=>{console.error('STAGING_START_FAILED');process.exitCode=1;});

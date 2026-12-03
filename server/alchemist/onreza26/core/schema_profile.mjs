@@ -54,6 +54,10 @@ export async function verifySchemaTarget(client,expectedDatabase) {
 export async function probeSchema(client,profile,{expectedDatabase}={}) {
  await verifySchemaTarget(client,expectedDatabase);
  const {rows}=await client.query(schemaInventorySql);
+ return compareSchema(rows,profile);
+}
+
+export function compareSchema(rows,profile) {
  const actual=new Set(rows.map(schemaEvidenceKey));
  const migrations=profile.map(({id,requires})=>({
   id, missing:requires.filter(key=>!actual.has(key)),
