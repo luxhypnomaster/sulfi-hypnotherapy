@@ -1,6 +1,16 @@
 # №27 · D1-E0 и D1-E0-R1 · PostgreSQL и целевой P22
 
 
+
+## R4 · §23 · MVP25 — STAGING и synthetic E0 PASS, D2 BLOCKED
+
+- PR №93, source 81294abdd1b1cf056378de00059fe820ef287a66, CI 8/8 SUCCESS. Дешёвый контроль репозитория не нашёл оставшегося функционального gate по Drive Files.version или SQL storage_version. Остались необязательная диагностика, nullable колонка, тесты и обработка старого error code в Flutter. Domain revisions, хэши, private ACL, HEAD/CAS, leases и locator binding сохранены. Из существующего CI взяты drift/missing version, bad checksum, ACL/HEAD/lease/revoke и legacy proof. Дополнительный локальный тест PASS: старый durable download plan без locators сохранил planHash, скачался и установился при NULL version, DTO скрыл locators/versions, подмена locator для нового плана отклонена, лишней передачи/HEAD revision не было.
+- Exact curated package e7715b77fb4003cf61632aeee0221d94288449b6. runtime bytes, manifest и 48h fixes сверены. Единственный Git deploy 01a23ca8-0bdf-72b8-884b-2b626affd89c. Поколение 66, release 681bdbba-e246-4d39-ae5b-2cffc630bf43, activeEverywhere, HTTPS pin совпал. Binding §19.3 прежний. NORMAL, synthetic enabled и Google disabled. A/B expiry=0, P22_E0_PROFILE пуст, legacy migration off, live A 404/B 403, пользователь без допуска 401. Последний managed schema readback R3: 001/003–008 compatible, 002 вне профиля. Миграции и A/B не запускались.
+- Принят существующий HEAD revision 2 и закреплённый X. Прежний план Y от прогона 13:46 UTC к 16:07 UTC истёк. Новый requestId использовал те же META, contentId и HEAD, оба Drive файла вошли в reused, transfer=null. Prepare/publish Y и replay публикационной квитанции PASS. Повтор X и загрузка прежних файлов не потребовались.
+- Все четыре направления TST-005 на live HTTP API PASS в synthetic E0: MASTER upload X (R3) и завершение Y без передачи (R4), CLIENT download и установка X/Y с SHA и квитанциями, CLIENT read sync по SQL HEAD revision 4 и его snapshot, MASTER download Y с SHA и transfer receipt. Подтверждены отрицательный ACL и ранний запрет Y до установки X, повтор install и publication receipts, общий файл в двух курсах без передачи, рейтинг CLIENT и чтение MASTER, offline decode полученных MP3 локальным ffmpeg. Реальные identities, Android playback/upgrade и физические устройства NOT_RUN.
+- D2 BLOCKED после успешного E0. Доверенный маршрут APK29 жёстко привязан к защищённому main и старому кандидату. Подходящий signer с тем же сертификатом для exact R4 и закрытой выдачей недоступен. SD-002/003/004 и E1/E2 HOLD. SD-004: Drive version остаётся диагностикой, сравнение контента и действующий SQL locator сохраняются; controlled и live E0 evidence в карте. Резервирование вне R4. [D2](D2_MVP23_27.md) · [Карта доказательств](D1_E0_R4_EVIDENCE.csv)
+
+
 ## R3 · §22 · MVP25 — NORMAL PASS / LIVE E2E PARTIAL
 
 Поколение 65, релиз d783d051-ab81-496a-8a2c-64ebaf5ae6ee, пакет fd4f9c46, активен на всех узлах в синтетическом NORMAL с Google off. Live A вернул 404, B — 403 MIGRATION_WINDOW_CLOSED. Неавторизованный пользовательский запрос вернул 401. Managed миграции 005–008 подтверждены предыдущим независимым readback.
