@@ -1,0 +1,22 @@
+name: D2 preparation — credential-free helper tests
+on:
+  push:
+    branches: [feat/task27-d2-build-preparation]
+    paths:
+      - 'scripts/task27/d2/**'
+      - '.github/workflows/d2-preparation-checks.yml'
+permissions:
+  contents: read
+jobs:
+  d2-static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Python syntax and controlled gate tests only
+        run: |
+          python3 -m py_compile scripts/task27/d2/owner_pair.py scripts/task27/d2/test_owner_pair.py
+          cd scripts/task27/d2
+          python3 -m unittest -v test_owner_pair

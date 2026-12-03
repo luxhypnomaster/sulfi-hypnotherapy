@@ -1,0 +1,143 @@
+import copy
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import owner_pair as d
+
+def approval():
+    flags = {k: False for k in d.FLAGS}
+    flags["SULFI_P22_CATALOG_READ"] = True
+    flags["SULFI_P22_PACKAGE_MEDIA"] = True
+    return {"authorization": d.BUILD_CONFIRM, "sourceSha": "a" * 40,
+            "versionCode": 30, "versionName": "0.4.22",
+            "d1Status": "PASS", "d1ReleaseId": "11111111-2222-3333-4444-555555555555",
+            "d1Generation": 52, "p22Host": d.HOST,
+            "legacyApi": "https://script.google.com/macros/s/test/exec",
+            "googleWebClientId": d.WEB,
+            "flags": {e: dict(flags) for e in d.PACKAGES}}
+
+class Gates(unittest.TestCase):
+    def test_explicit_config(self):
+        a = d.validate_approval(approval())
+        self.assertEqual(d.defines(a, "master")["SULFI_EDITION"], "master")
+        self.assertEqual(d.defines(a, "client")["SULFI_P22_ADMIN_READ"], "false")
+        self.assertEqual(len(d.defines(a, "client")), len(d.FLAGS) + 3)
+
+    def test_reject_approval_and_version(self):
+        for key, value in (("d1Status", "BLOCKED"), ("authorization", "DRAFT"),
+                           ("sourceSha", "main"), ("versionCode", 29),
+                           ("versionCode", True), ("p22Host", "other.invalid"),
+                           ("legacyApi", "https://other.invalid/exec"),
+                           ("legacyApi", "https://script.google.com/macros/s/test/exec?x=y"),
+                           ("googleWebClientId", "other")):
+            with self.subTest(key=key):
+                a = approval()
+                a[key] = value
+                with self.assertRaises(d.GateError):
+                    d.validate_approval(a)
+
+    def test_reject_flags(self):
+        for key, value in (("SULFI_P22_ADMIN_READ", True),
+                           ("SULFI_P22_ADMIN_IAM_WRITES", True),
+                           ("SULFI_P22_CLIENT_EVENTS", True),
+                           ("SULFI_P22_CATALOG_READ", False),
+                           ("SULFI_P22_PACKAGE_MEDIA", "true"),
+                           ("SULFI_NEW_UNKNOWN", True)):
+            a = approval()
+            a["flags"]["client"][key] = value
+            with self.assertRaises(d.GateError):
+                d.validate_approval(a)
+        a = approval()
+        del a["flags"]["master"]["SULFI_P22_FILES_V2"]
+        with self.assertRaises(d.GateError):
+            d.validate_approval(a)
+
+    def test_signing_guard_fail_closed(self):
+        with self.assertRaises(d.GateError):
+            d.signing_guard({})
+        env = {"GITHUB_REPOSITORY": d.REPO, "GITHUB_EVENT_NAME": "workflow_dispatch",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
+               "GITHUB_ACTOR": d.OWNER, "GITHUB_TRIGGERING_ACTOR": d.OWNER,
+               "GITHUB_WORKFLOW_REF": d.REPO + "/.github/workflows/sulfi-d2-owner.yml@refs/heads/main",
+               "D2_CONFIRMATION": d.SIGN_CONFIRM, "D2_PRIVATE_HANDOFF_VERIFIED": "true",
+               "GITHUB_SHA": "b" * 40}
+        env.update({k: "synthetic-test-only" for k in d.KEYS})
+        d.signing_guard(env)
+        for key in env:
+            with self.subTest(key=key), self.assertRaises(d.GateError):
+                d.signing_guard({k: v for k, v in env.items() if k != key})
+
+    def test_private_folder_and_secretless_build(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "out"
+            d.private_folder(path, create=True)
+            path.chmod(0o755)
+            with self.assertRaises(d.GateError):
+                d.private_folder(path)
+        with patch.dict(os.environ, {d.KEYS[0]: "synthetic"}, clear=True):
+            with self.assertRaisesRegex(d.GateError, "BUILD_MUST_NOT_RECEIVE_SIGNING_KEYS"):
+                d.source_preflight(Path("/not-a-source"), approval())
+
+    def test_apk_readback_synthetic(self):
+        a = approval()
+        with tempfile.TemporaryDirectory() as temp:
+            p = Path(temp) / "sample.apk"
+            def fixture(extra=None, markers=True):
+                with zipfile.ZipFile(p, "w") as z:
+                    z.writestr("AndroidManifest.xml", b"fixture")
+                    z.writestr("lib/arm64-v8a/libapp.so",
+                               "|".join([a["legacyApi"], a["googleWebClientId"], a["p22Host"]])
+                               if markers else "wrong")
+                    if extra:
+                        z.writestr(extra, b"fixture")
+            fixture()
+            good = ("package: name='%s' versionCode='30' versionName='0.4.22'\n"
+                    "sdkVersion:'24'\ntargetSdkVersion:'36'\n" % d.PACKAGES["master"]).encode()
+            def cmd(args, **kw):
+                if str(args[0]).endswith("/aapt"):
+                    return good
+                if str(args[0]).endswith("/apksigner"):
+                    return ("Signer #1 certificate SHA-256 digest: " + d.CERT + "\n").encode()
+                return b""
+            with patch.object(d, "command", side_effect=cmd):
+                r = d.inspect_apk(p, "master", a, signed=False, android_tools=Path("/fixture"))
+                self.assertFalse(r["signed"])
+                self.assertEqual(r["effectiveRuntimeFlags"], "NOT_RUN")
+                self.assertEqual(d.inspect_apk(p, "master", a, signed=True,
+                                 android_tools=Path("/fixture"))["certificateSHA256"], d.CERT)
+                with self.assertRaises(d.GateError):
+                    d.inspect_apk(p, "client", a, signed=False, android_tools=Path("/fixture"))
+                fixture("META-INF/OLD.RSA")
+                with self.assertRaisesRegex(d.GateError, "UNSIGNED_INPUT_REQUIRED"):
+                    d.inspect_apk(p, "master", a, signed=False, android_tools=Path("/fixture"))
+                fixture("assets/flutter_assets/kernel_blob.bin")
+                with self.assertRaisesRegex(d.GateError, "RELEASE_AOT_REQUIRED"):
+                    d.inspect_apk(p, "master", a, signed=False, android_tools=Path("/fixture"))
+                fixture(markers=False)
+                with self.assertRaisesRegex(d.GateError, "AOT_PUBLIC_CONFIG_MARKER_MISSING"):
+                    d.inspect_apk(p, "master", a, signed=False, android_tools=Path("/fixture"))
+
+    def test_readback_rejects_changed_receipt_and_pair(self):
+        a = approval()
+        with tempfile.TemporaryDirectory() as temp:
+            p = Path(temp)
+            rows = [{"edition": e, "sha256": "a" * 64} for e in d.PACKAGES]
+            r = {"approvalSHA256": d.object_digest(a), "sourceSha": a["sourceSha"],
+                 "configuration": {e: d.defines(a, e) for e in d.PACKAGES},
+                 "pair": rows, "status": "UNSIGNED_QUARANTINE", "distributable": False}
+            path = p / "unsigned-receipt.json"
+            d.write_json(path, r)
+            with patch.object(d, "inspect_apk", side_effect=rows):
+                d.verified_pair(p, a, d.sha(path))
+            with self.assertRaisesRegex(d.GateError, "RECEIPT_HASH_MISMATCH"):
+                d.verified_pair(p, a, "b" * 64)
+            with patch.object(d, "inspect_apk", return_value={"edition": "wrong"}):
+                with self.assertRaisesRegex(d.GateError, "UNSIGNED_PAIR_BYTES_CHANGED"):
+                    d.verified_pair(p, a, d.sha(path))
+
+if __name__ == "__main__":
+    unittest.main()
