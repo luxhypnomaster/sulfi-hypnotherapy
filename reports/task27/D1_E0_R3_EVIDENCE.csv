@@ -10,3 +10,5 @@ TST-005,MASTER upload,PARTIAL,"X upload and stable publication receipt PASS; Y p
 TST-005,CLIENT download,NOT_RUN,no live E0
 TST-005,CLIENT read sync,PARTIAL,"SQL HEAD and matching snapshot PASS; end-to-end course sync NOT_RUN"
 TST-005,MASTER download,NOT_RUN,no live E0
+R3-DRIVE-VERSION,metadata-only drift,PASS_CONTROLLED,"Two targeted reproductions; version-only change replan verified without transfer"
+R3-DRIVE-VERSION,live attribution,BLOCKED,"Both hashes and memberships verified; exact pinned and provider numeric versions unavailable"

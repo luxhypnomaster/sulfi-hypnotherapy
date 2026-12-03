@@ -7,6 +7,22 @@
 
 Live E2E подтвердили SQL HEAD/snapshot revision 1, повтор входа, отказ при смене учётной записи и неверной области, V2 capabilities, запрет публикации для CLIENT, роли MASTER/CLIENT в admin, повтор contact receipt, загрузку X из MASTER и повтор квитанции публикации. Подготовка Y остановилась на 409 V2_STORAGE_VERSION_CHANGED в /content/v2/prepare. Сервер проверяет версию объекта в Drive относительно закреплённой версии в SQL. Конкретный объект и причина расхождения в этом прогоне не установлены. Сценарий не повторялся, проверка версии сохранена. CLIENT download и MASTER download NOT_RUN. CLIENT read sync подтверждён на исходном SQL HEAD/snapshot, сквозной sync после публикации курса не выполнен. D2 и E1 HOLD.
 
+
+### Диагностика V2_STORAGE_VERSION_CHANGED · 03.12.2026
+
+Без записи в STAGING сверены два объекта из плана Y. Оба находятся в настроенной папке Drive, private, checksum совпадает с исходным fixture. Для каждого Drive возвращает одну доступную содержательную ревизию.
+
+| Объект | Роль в Y | SHA-256 | Создан UTC |
+|---|---|---|---|
+| 1Ao5c1IF8vMMaPpnIDf7yV48B01RIA4H7 | shared.mp3, 10 074 B, загружен при X, повторно использован Y | bbe5e9557cbef19c19ecb11b96d78e30110a5bc9703d50c8df7a2d6cc0fc2a70 | 13:46:18.780 |
+| 1sY-TchYNnNgrNETRxVqVXMHz6wgYB3YW | other.mp3, 6 939 B, новая загрузка Y | 1d1fffdc184c1de0f1ffc1e669f3ad8d9fe16f7c141750728659419daf25f667 | 13:46:39.956 |
+
+Порядок фиксации из кода и квитанций: finish-package X фиксирует версию shared в v2_blobs.storage_version; при upload-plan Y проверяется тот же объект и при необходимости обновляется его привязка. finish-package Y проверяет и фиксирует версию other. Затем prepare Y заново проверяет оба объекта, включая папку, приватность, ACL, размер, MIME и SHA-256, и сравнивает возвращённую Drive version с SQL. Именно этот последний шаг возвратил 409, поэтому хэш объекта, на котором сравнение версии упало, успел пройти проверку во время ошибки. Drive version может увеличиваться при любых серверных изменениях. [Google Drive Files v3](https://developers.google.com/workspace/drive/api/reference/rest/v3/files)
+
+Readback: Drive connector возвращает SHA-256 и историю ревизий, но опускает запрошенную числовую version. Активные маршруты STAGING не возвращают v2_blobs.storage_version, а сама строка v2_blobs хранит только последнее значение, без истории обновлений. Поэтому конкретный виновный объект и пара чисел SQL/Drive остаются BLOCKED. Для точной атрибуции нужен защищённый внутренний read-only вывод двух строк v2_blobs с соответствующими published_media.drive_file_id, сопоставленный с payload.missing/reused плана Y, и сырой Drive files.get с полями id, version, headRevisionId, sha256Checksum для этих двух id. DNS, внешнее SQL-подключение, выкладка и live E2E не повторялись.
+
+Два адресных прогона на локальных fixtures воспроизвели ровно тот же 409 при изменении только версии 1→2 с теми же байтами и ACL, отдельно для shared и other. После ошибки SQL-версии остались прежними. Новый upload-plan для тех же META и HEAD с новым requestId перепроверил целостность и ACL, перепривязал версию, вернул оба файла как reused без передачи байтов, после чего prepare прошёл в обоих прогонах. Это минимальный путь восстановления через существующие API, если live readback подтвердит неизменный объект и SHA. На STAGING не применялся.
+
 ### История WAIT_EXTERNAL
 
 **Продолжение: managed migration PASS, переход NORMAL — WAIT_EXTERNAL.** Подтверждён пакет fd4f9c46aaf14ad6f2151b0fe9f091ee23d31965. A сверила фактическую схему и согласованный digest. B вернула HTTP 200 SCHEMA_MIGRATED, applied 005/006/007/008. Независимая A подтвердила 001/003–008 compatible, 002 missing, digest прежний.
