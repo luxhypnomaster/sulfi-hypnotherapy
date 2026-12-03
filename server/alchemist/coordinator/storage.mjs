@@ -8,7 +8,7 @@ const obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const nat=x=>Number.isSafeInteger(x)&&x>=0;
 const ident=(x,max=96)=>typeof x==='string'&&x.length<=max&&/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(x);
 const digestOK=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
-const keysOK=(x,keys)=>obj(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
+const keysOK=(x,keys)=>obj(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(x,k));
 const active=new Set(['CLAIMED','DISPATCHED','UNKNOWN']);
 const statuses=new Set(['QUEUED','CLAIMED','DISPATCHED','UNKNOWN','PASS','FAIL','CANCELLED']);
 const receiptKeys=['receiptId','jobId','fence','operation','serverId','environment','status','runRef','final'];
@@ -67,6 +67,18 @@ export function createSnapshotStore(port,{clock=()=>Date.now(),prefix='gas7.queu
     const raw=port.get(headKey);if(raw===null)fail('STATE_MISSING');
     const head=parse(raw);return {head,state:readSlot(head)};
   }
+  // Reserve worst-case final-receipt space when admitting new jobs. A full
+  // queue must not deadlock an already admitted operation solely on receipt growth.
+  function reserveTerminalSpace(s){
+    const max=Number.MAX_SAFE_INTEGER,runRef='r'.repeat(128),receiptId='r'.repeat(128);
+    const projected={...s,revision:max,nextFence:max,jobs:s.jobs.map(j=>{
+      if(!['QUEUED','CLAIMED','DISPATCHED','UNKNOWN'].includes(j.status))return j;
+      const r=j.request;
+      return {...j,updatedAt:max,fence:max,runRef,status:'PASS',
+        receipt:{receiptId,jobId:j.id,fence:max,operation:r.operation,serverId:r.serverId,environment:r.environment,status:'PASS',runRef,final:true}};
+    })};
+    if(chunks(JSON.stringify(projected)).length>maxChunks)fail('STORE_CAPACITY');
+  }
   function save(s){
     validateSnapshot(s);
     const raw=JSON.stringify(s),parts=chunks(raw);
@@ -93,7 +105,7 @@ export function createSnapshotStore(port,{clock=()=>Date.now(),prefix='gas7.queu
     apply:(event,context,expectedRevision)=>port.withLock(()=>{
       const {state}=load();
       const t=core.transition(state,event,{...context,now:clock(),expectedRevision});
-      if(t.changed)save(t.state);
+      if(t.changed){if(event.type==='ENQUEUE')reserveTerminalSpace(t.state);save(t.state);}
       return t.result;
     })
   };

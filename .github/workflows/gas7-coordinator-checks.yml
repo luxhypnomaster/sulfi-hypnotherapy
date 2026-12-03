@@ -24,3 +24,4 @@ jobs:
         with:
           node-version: '22'
       - run: node --test server/alchemist/coordinator/*.test.mjs
+      - run: node server/alchemist/coordinator/build-dormant.mjs "$RUNNER_TEMP/gas7-dormant" "$GITHUB_SHA"

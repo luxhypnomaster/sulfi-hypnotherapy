@@ -83,3 +83,13 @@ test('GAS port lock released on exception; digest and properties mapping',()=>{
   const port=createGasStorePort({LockService:{getScriptLock:()=>({tryLock:()=>{if(held)return false;held=true;return true;},releaseLock:()=>{held=false;}})},PropertiesService:{getScriptProperties:()=>({getProperty:k=>map.get(k)??null,setProperty:(k,v)=>map.set(k,v),getKeys:()=>[...map.keys()]})},Utilities:{DigestAlgorithm:{SHA_256:'sha'},Charset:{UTF_8:'utf8'},computeDigest:(alg,s,enc)=>[...createHash('sha256').update(s).digest()].map(x=>x>127?x-256:x)}});
   err(()=>port.withLock(()=>{throw Error('test');}),'test');assert.equal(held,false);const s=createSnapshotStore(port);s.initialize();assert.equal(s.read().revision,0);assert.equal(port.sha256('abc'),createHash('sha256').update('abc').digest('hex'));
 });
+
+test('admission reserves room for final receipts after capacity denial',()=>{
+  const f=fixture({maxChunks:1});const jobs=[];
+  for(let i=0;i<30;i++){try{jobs.push(f.enqueue(request('id'+i)));}catch(e){assert.equal(e.message,'STORE_CAPACITY');break;}}
+  assert(jobs.length>0&&jobs.length<30);
+  const runRef='r'.repeat(128);
+  const o=f.orch({dispatch(){return {kind:'ACCEPTED',runRef};},observe(j){const v={...receipt(j),receiptId:'r'.repeat(128),runRef};return {kind:'FINAL',receipt:v,proof:proof(v)};}});
+  for(const j of jobs){assert.equal(o.claimAndDispatch(j.id,grant(j)).status,'DISPATCHED');assert.equal(o.reconcile(j.id).status,'PASS');}
+  assert.equal(f.store.read().jobs.every(j=>j.status==='PASS'),true);
+});

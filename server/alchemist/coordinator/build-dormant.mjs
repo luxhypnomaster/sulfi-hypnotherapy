@@ -1,0 +1,45 @@
+// Deterministic isolated GAS7 build; never reads credentials or deploys.
+import {readFileSync,mkdirSync,writeFileSync} from 'node:fs';
+import {resolve,join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
+const fail=code=>{throw Error(code);};
+const pinnedManifest={timeZone:'Etc/UTC',runtimeVersion:'V8',
+  webapp:{executeAs:'USER_DEPLOYING',access:'ANYONE_ANONYMOUS'},
+  dependencies:{enabledAdvancedServices:[{userSymbol:'Drive',version:'v3',serviceId:'drive'}]},
+  oauthScopes:['https://www.googleapis.com/auth/drive','https://www.googleapis.com/auth/script.external_request']};
+// Same candidate scope profile as historical GAS6; actual live manifest/grants must
+// be verified before push. No new trigger scope or service calls in dormant code.
+function moduleSource(name,globalName,imports,exports){
+  let s=read(name);
+  for(const [old,newText] of imports){if(!s.includes(old))fail('BUILD_IMPORT_CHANGED');s=s.replace(old,newText);}
+  s=s.replace(/^export function /gm,'function ');
+  if(/^\s*(import|export)\s/m.test(s))fail('BUILD_UNSUPPORTED_MODULE_SYNTAX');
+  return 'var '+globalName+' = (function(){\n'+s+'\nreturn {'+exports.join(',')+'};\n})();\n';
+}
+export function buildDormant(sourceSha){
+  if(!/^[a-f0-9]{40}$/.test(sourceSha||''))fail('SOURCE_SHA_REQUIRED');
+  const bundle=moduleSource('core.mjs','Gas7Core',[],['createCoordinatorCore'])
+    +moduleSource('storage.mjs','Gas7Storage',[["import {createCoordinatorCore} from './core.mjs';","const {createCoordinatorCore}=Gas7Core;"]],['createSnapshotStore','createGasStorePort','validateSnapshot'])
+    +moduleSource('orchestration.mjs','Gas7Orchestration',[],['createOrchestrator']);
+  // Intentionally no activation path. No access to queue, properties, network, or secrets.
+  const runtime='var GAS7_RELEASE = '+JSON.stringify(sourceSha)+';\n'+
+    'function gas7Json_(v){return ContentService.createTextOutput(JSON.stringify(v)).setMimeType(ContentService.MimeType.JSON);}\n'+
+    'function doGet(e){if(e && e.parameter && e.parameter.op==="health")return gas7Json_({ok:true,service:"GAS7",mode:"DORMANT",sourceSha:GAS7_RELEASE,operational:false});return gas7Json_({ok:false,code:"DORMANT_DENIED"});}\n'+
+    'function doPost(e){return gas7Json_({ok:false,code:"DORMANT_DENIED"});}\n'+
+    'function gas7ScheduledTick(){return {ok:false,code:"DORMANT_DENIED"};}\n';
+  const files=[{name:'CoordinatorBundle',type:'SERVER_JS',source:bundle},
+    {name:'CoordinatorDormant',type:'SERVER_JS',source:runtime},
+    {name:'appsscript',type:'JSON',source:JSON.stringify(pinnedManifest,null,2)+'\n'}];
+  return {sourceSha,profile:'gas7-dormant-v1',files,hashes:files.map(f=>({name:f.name,type:f.type,sha256:hash(f.source)}))};
+}
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
+  const out=resolve(process.argv[2]||'build/gas7-dormant'),candidate=buildDormant(process.argv[3]);
+  // Fail rather than reusing a directory with stale sources.
+  mkdirSync(out,{recursive:false});mkdirSync(join(out,'source'));
+  for(const f of candidate.files)writeFileSync(join(out,'source',f.name+(f.type==='JSON'?'.json':'.js')),f.source,{flag:'wx'});
+  writeFileSync(join(out,'SOURCE_HASHES.json'),JSON.stringify({profile:candidate.profile,sourceSha:candidate.sourceSha,files:candidate.hashes},null,2)+'\n',{flag:'wx'});
+  console.log('GAS7_DORMANT_BUILD_ONLY '+candidate.sourceSha+'; no cloud access');
+}
