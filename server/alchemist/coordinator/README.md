@@ -1,0 +1,13 @@
+# GAS7 coordinator — controlled kernel v0.1
+Status: CODE / CONTROLLED only; not a deployable Apps Script or production authorization layer.
+
+Sources: [PRE-SCOPE](https://docs.google.com/document/d/1eqVy6J4C2DcaACuGlswXLyM8GQuwMRQvi33Eid6O8ws/edit), [S-X-SRV-BACKUP-001](https://docs.google.com/document/d/1Vp-v7-gpV8M-GGIG2bFfLpsSDypM55Yuv1BcaY6QDtw/edit). Current approved specifications are the functional source; no legacy migration. Independent of PR93; no existing files changed.
+
+The kernel unifies scheduled and authorized manual jobs. A verified due projection produces a stable request ID; no HTTP requests are made for future jobs. Stale projections and missed deadlines are explicit. Enqueue is idempotent on exact normalized request and authority. Claim requires current execution admission; a monotonically increasing fence and one active job per server/environment prevent simultaneous claims **only if** the storage adapter atomically commits the expected revision. An ambiguous dispatch holds the fence until a verified final receipt proves safe release. HTTP acceptance is not success. Recovery operations have contract slots from the start, but the kernel does not make, approve or execute recovery decisions.
+
+Security boundary: authority, executionGrant, internalVerified and verifiedReceipt are trusted-adapter outputs, NEVER fields accepted from incoming network JSON. These booleans are not authentication. Persistent storage, independent IAM, signed policy/high-water, receipt validation, exact target and executor fencing are not implemented. Kernel revision is an optimistic precondition, not a distributed lock. Adapters must atomically persist the new snapshot before dispatch and reconcile an interrupted CLAIMED/DISPATCHED job without duplicate execution. No arbitrary URLs, shell or secrets. No automatic retry of uncertain operations. Limit and retention/compaction of state, independent recovery journal, authenticated registry and due feed are next design/implementation gates; never silently initialize empty state after failed read. Recovery activation requires verified policy, actual isolated restore/failover target and separate owner-approved operational bounds.
+
+Next: GAS persistent transactional adapter, clock/trigger adapter, owner/admin and machine admission, P22 authenticated tick/status, GitHub workflow dispatcher/reconciler, independent receipt verification, master client and protected deployment profile. First operational function: backup scheduler; recovery runner and autonomous activation later on verified policy, never dependent on Codex.
+
+Run local controlled tests: `node --test server/alchemist/coordinator/core.test.mjs`.
+No external API calls, server changes or credentials.
