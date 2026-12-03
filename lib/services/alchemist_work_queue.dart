@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'alchemist_errors.dart';
+import 'p22_maintenance.dart';
 
 String alchemistStageLabel(Object? phase) =>
     const {
@@ -46,6 +47,10 @@ String alchemistStageLabel(Object? phase) =>
     'Ожидание';
 
 String alchemistWorkLabel(Map work) {
+  if (work['phase'] == 'retry_scheduled' &&
+      work['code'] == 'P22_MAINTENANCE') {
+    return 'Технические работы. Данные сохранены; обмен возобновится после проверки.';
+  }
   if (work['phase'] == 'paused') {
     return const {
           'USER_PAUSED': 'Пауза пользователем',
@@ -410,6 +415,15 @@ class AlchemistWorkQueue extends ChangeNotifier {
       final revision = queueRevision(value);
       final work = Map<String, dynamic>.from(value['_work'] ?? {});
       final phase = work['phase'];
+      if (work['revision'] == revision &&
+          phase == 'retry_scheduled' &&
+          work['code'] == 'P22_MAINTENANCE' &&
+          (work['retryAtMs'] as int? ?? 0) >
+              DateTime.now().millisecondsSinceEpoch) {
+        return const QueueEnqueueResult(
+          'retry_scheduled', existing: true, reason: 'P22_MAINTENANCE',
+        );
+      }
       if (work['revision'] == revision && phase == 'complete') {
         return const QueueEnqueueResult(
           'complete',
@@ -536,7 +550,7 @@ class AlchemistWorkQueue extends ChangeNotifier {
       return const QueueEnqueueResult('queued');
     });
     await refresh();
-    if (result.phase != 'complete') {
+    if (result.phase != 'complete' && result.reason != 'P22_MAINTENANCE') {
       try {
         await nativeControl?.call(name, 'resume');
         await _schedule();
@@ -871,8 +885,11 @@ class AlchemistWorkQueue extends ChangeNotifier {
         } catch (e) {
           await _progress;
           final failure = AlchemistFailure.from(e);
+          final maintenance = failure is P22MaintenanceFailure ? failure : null;
           await _patch(name, {
-            if (worker) ...{
+            if (maintenance != null)
+              'retryAtMs': maintenance.retryAtMs,
+            if (worker && maintenance == null) ...{
               'jobRetries': (row['_work']?['jobRetries'] as int? ?? 0) + 1,
               'retryAtMs': DateTime.now()
                   .add(
@@ -892,6 +909,8 @@ class AlchemistWorkQueue extends ChangeNotifier {
                 ? 'cancelled'
                 : stop()
                 ? 'paused'
+                : maintenance != null
+                ? 'retry_scheduled'
                 : failure.code == 'WAITING_POLICY'
                 ? 'waiting_policy'
                 : failure.status == 401
