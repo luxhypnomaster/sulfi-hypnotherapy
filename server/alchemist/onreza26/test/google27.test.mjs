@@ -24,7 +24,7 @@ test('verified Google signature binds issuer, audience, subject and current SQL 
  const repo = new PostgresRepository(data.pool,{
   googleAudience: audience, ownerSubjects: parseOwnerSubjects('["owner-sub"]'),
  });
- const server = createServer(handler({repository: repo, sessionKey: data.key, enabled: true, verifyGoogleIdentity}));
+ const server = createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},repository: repo, sessionKey: data.key, enabled: true, verifyGoogleIdentity}));
  t.after(() => new Promise(resolve => server.close(resolve)));
  server.listen(0,'127.0.0.1');
  await once(server,'listening');
@@ -96,7 +96,7 @@ test('migration operation denies unauthorized or expired calls before the reposi
 });
 
 test('the runtime synthetic window expires before credentials or SQL are accessed', async t => {
- const server = createServer(handler({enabled:true,repository:{},syntheticUntil:999,clock:()=>1000}));
+ const server = createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},enabled:true,repository:{},syntheticUntil:999,clock:()=>1000}));
  t.after(() => new Promise(resolve => server.close(resolve)));
  server.listen(0,'127.0.0.1');
  await once(server,'listening');

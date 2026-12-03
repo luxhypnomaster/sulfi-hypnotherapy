@@ -1,4 +1,5 @@
 import {createHash, timingSafeEqual} from 'node:crypto';
+import {schemaProfile} from './schema_profile.mjs';
 import {fail} from './security.mjs';
 
 // One operator invocation runs the fixed additive migration bundle.
@@ -14,6 +15,7 @@ export function migrationOperation({repository, sha256, until, clock, driveVault
    fail('MIGRATION_AUTH_REQUIRED',401);
   }
   await repository.migrate({driveVault,packageAdmission,packageMedia,...(capsulesV2?{capsulesV2}:{} ),...(adminV1?{adminV1}:{} )});
-  return {status:'SCHEMA_MIGRATED',schema:'p22_stage26',migrations:['001','003',...(driveVault?['004']:[]),...(packageAdmission||packageMedia||capsulesV2?['005']:[]),...(packageMedia||capsulesV2?['006']:[]),...(capsulesV2?['007']:[]),...(adminV1?['008']:[])]};
+  const migrations=schemaProfile({driveVault,packageAdmission,packageMedia,capsulesV2,adminV1}).map(({id})=>id);
+  return {status:'SCHEMA_MIGRATED',schema:'p22_stage26',migrations};
  };
 }

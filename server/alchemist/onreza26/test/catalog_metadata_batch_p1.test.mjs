@@ -26,7 +26,7 @@ test('atomic batch preview pins all metadata revisions and replays one SQL recei
  const exact=snapshot.items[0];
  snapshot.items=[{...exact,contentId:'material-a'},{...exact,contentId:'material-b'},exact];
  const original=await f.repo.publish(owner,{requestId:'base',snapshot,expectedRevision:0},{committedMedia:true});
- const server=createServer(handler({repository:f.repo,sessionKey:f.key,enabled:true,clock:f.clock,packageMedia:{}}));
+ const server=createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},repository:f.repo,sessionKey:f.key,enabled:true,clock:f.clock,packageMedia:{}}));
  server.listen(0,'127.0.0.1');
  t.after(()=>server.close());
  await once(server,'listening');

@@ -63,7 +63,7 @@ test('course META X/Y keeps ordered exact references and reuses a committed prog
   },
  }),f.key);
  const api=new CourseApi(f.repo,gate);
- const server=createServer(handler({repository:f.repo,packageGate:gate,packageMedia:media,
+ const server=createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},repository:f.repo,packageGate:gate,packageMedia:media,
   courses:api,enabled:true,clock:f.clock,sessionKey:f.key}));
  server.listen(0,'127.0.0.1');
  t.after(()=>server.close());

@@ -19,7 +19,7 @@ const repository=new PostgresRepository(sample.pool,{
  adminV1:true,iamLookupKey:randomBytes(32),
 });
 const adminV1=new AdminV1(repository,{key:sample.key,iamWritesEnabled:true});
-const app=handler({repository,sessionKey:sample.key,enabled:true,clock:sample.clock,adminV1,
+const app=handler({env:{P22_SERVICE_MODE:'NORMAL'},repository,sessionKey:sample.key,enabled:true,clock:sample.clock,adminV1,
  verifyGoogleIdentity:async subject=>{
   if(!subjects.includes(subject)) fail('AUTH_REQUIRED',401);
   return {iss:'https://accounts.google.com',kind:'google-identity',aud:audience,sub:subject,

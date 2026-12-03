@@ -67,7 +67,7 @@ test('closed storage and isolated PostgreSQL, exact bigint, media reused, grants
  await assert.rejects(backup.handle(claims(reader),'list',{}),{code:'SESSION_REVOKED'});
  const activeReader=await repo.restore(fixtureDb.proof('synthetic-active-reader'),'second-reader','login',{allowNew:true});
  await assert.rejects(backup.handle(claims(activeReader),'list',{}),{code:'BACKUP_DENIED'});
- const api=createServer(handler({repository:repo,sessionKey:fixtureDb.key,clock:fixtureDb.clock,enabled:true,backup}));
+ const api=createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},repository:repo,sessionKey:fixtureDb.key,clock:fixtureDb.clock,enabled:true,backup}));
  api.listen(0,'127.0.0.1'); await once(api,'listening');
  t.after(()=>{api.closeAllConnections();api.close();});
  const send=async(path,payload,token=fixtureDb.token())=>fetch('http://127.0.0.1:'+api.address().port+'/_staging/admin/backup/'+path,

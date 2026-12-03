@@ -75,7 +75,7 @@ const adminV1={handle:(claims,action,body)=>{
  if(action==='overview'&&mode==='off') return off.handle(claims,action,body);
  return management.handle(claims,action,body);
 }};
-const application=handler({repository,sessionKey:sample.key,enabled:true,clock:sample.clock,backup,adminV1,admin:legacy,
+const application=handler({env:{P22_SERVICE_MODE:'NORMAL'},repository,sessionKey:sample.key,enabled:true,clock:sample.clock,backup,adminV1,admin:legacy,
  verifyGoogleIdentity:async subject=>{
   if(![...owners,reader].includes(subject)) fail('AUTH_REQUIRED',401);
   return {iss:'https://accounts.google.com',kind:'google-identity',aud:audience,sub:subject,

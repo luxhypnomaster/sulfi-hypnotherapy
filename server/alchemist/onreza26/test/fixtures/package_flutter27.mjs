@@ -37,7 +37,7 @@ const provider={
  async readRange(fileId,_file,offset,length){return remote.get(fileId)?.subarray(offset,offset+length);},
 };
 const media=new PackageMedia(gate,async()=>provider,sample.key);
-const server=createServer(handler({
+const server=createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},
  repository,enabled:true,clock:sample.clock,sessionKey:sample.key,packageGate:gate,packageMedia:media,
  verifyGoogleIdentity:async token=>{
   const sub=owners.get(token);

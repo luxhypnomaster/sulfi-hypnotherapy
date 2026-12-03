@@ -1,0 +1,47 @@
+[
+  {
+    "env": {"P22_SERVICE_MODE": "DRAINING"},
+    "body": {"error": "P22_MAINTENANCE", "mode": "DRAINING", "retryAfterSeconds": 300},
+    "retryAfter": "300"
+  },
+  {
+    "env": {
+      "P22_SERVICE_MODE": "MAINTENANCE",
+      "P22_SERVICE_RETRY_AFTER_SECONDS": "900",
+      "P22_SERVICE_UPDATE_ID": "u2-s-example",
+      "P22_SERVICE_STARTED_AT": "2026-12-03T10:00:00Z",
+      "P22_SERVICE_PLANNED_END_AT": "2026-12-03T10:05:00.000Z"
+    },
+    "body": {
+      "error": "P22_MAINTENANCE",
+      "mode": "MAINTENANCE",
+      "retryAfterSeconds": 900,
+      "updateId": "u2-s-example",
+      "startedAt": "2026-12-03T10:00:00Z",
+      "plannedEndAt": "2026-12-03T10:05:00.000Z"
+    },
+    "retryAfter": "900"
+  },
+  {
+    "env": {
+      "P22_SERVICE_MODE": "MAINTENANCE",
+      "P22_SERVICE_RETRY_AFTER_SECONDS": "901",
+      "P22_SERVICE_UPDATE_ID": "https://private.example",
+      "P22_SERVICE_STARTED_AT": "2026-02-31T10:00:00Z",
+      "P22_SERVICE_PLANNED_END_AT": "2026-12-03T10:05:00+00:00"
+    },
+    "body": {"error": "P22_MAINTENANCE", "mode": "MAINTENANCE", "retryAfterSeconds": 300},
+    "retryAfter": "300"
+  },
+  {
+    "env": {"P22_SERVICE_MODE": "DRAINING", "P22_SERVICE_RETRY_AFTER_SECONDS": "60"},
+    "body": {"error": "P22_MAINTENANCE", "mode": "DRAINING", "retryAfterSeconds": 60},
+    "retryAfter": "60"
+  },
+  {"env": {}, "body": {"error": "P22_SERVICE_MODE_UNAVAILABLE"}, "retryAfter": null},
+  {
+    "env": {"P22_SERVICE_MODE": "normal"},
+    "body": {"error": "P22_SERVICE_MODE_UNAVAILABLE"},
+    "retryAfter": null
+  }
+]

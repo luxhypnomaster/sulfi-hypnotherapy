@@ -64,7 +64,7 @@ async function setup(t,{enabled=true,inject,adminV1=false}={}) {
  const capsuleJobs=enabled?new CapsuleJobs(f.repo,store):null;
  const contentV2=enabled?new ContentV2(f.repo,packageGate,store):null;
  const courses=new CourseApi(f.repo,packageGate,{capsuleJobs,contentV2});
- const server=createServer(handler({repository:f.repo,sessionKey:f.key,enabled:true,clock:f.clock,
+ const server=createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},repository:f.repo,sessionKey:f.key,enabled:true,clock:f.clock,
   packageGate,packageMedia,capsuleJobs,contentV2,courses,
   adminV1:adminV1?new AdminV1(f.repo,{key:f.key,eventsEnabled:true}):null})).listen(0,'127.0.0.1');
  await once(server,'listening');t.after(()=>server.close());

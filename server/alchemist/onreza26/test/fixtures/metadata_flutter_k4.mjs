@@ -24,7 +24,7 @@ const owners=['fixture-owner-a','fixture-owner-b'];
 const repository=new PostgresRepository(sample.pool,{
  clock:sample.clock,googleAudience:audience,ownerSubjects:owners,
 });
-const application=handler({
+const application=handler({env:{P22_SERVICE_MODE:'NORMAL'},
  repository,sessionKey:sample.key,enabled:true,clock:sample.clock,packageMedia:{},
  verifyGoogleIdentity:async subject=>{
   if (![...owners,'fixture-reader'].includes(subject)) fail('AUTH_REQUIRED',401);

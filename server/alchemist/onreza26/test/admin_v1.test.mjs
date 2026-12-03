@@ -21,7 +21,7 @@ async function setup(t,{enabled=true,events=true,iam=true,inject,driveQuota=null
   ownerSubjects:[owner],adminV1:enabled,iamLookupKey:randomBytes(32)});
  const management=enabled?new AdminV1(repository,{key:f.key,eventsEnabled:events,iamWritesEnabled:iam,
   driveQuota,driveBinding:driveQuota?'synthetic-quota-binding':null}):null;
- const server=createServer(handler({repository,sessionKey:f.key,enabled:true,clock:f.clock,adminV1:management,
+ const server=createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},repository,sessionKey:f.key,enabled:true,clock:f.clock,adminV1:management,
   verifyGoogleIdentity:async subject=>{
    if(!/^c7-[a-z0-9-]+$/.test(subject??'')) fail('AUTH_REQUIRED',401);
    return {iss:'https://accounts.google.com',kind:'google-identity',aud:audience,sub:subject,

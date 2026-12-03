@@ -1,5 +1,12 @@
 # Names only. Supply values via protected STAGING runtime, never in Git or chat.
 P22_ENVIRONMENT=staging
+# Deployment configuration outside PostgreSQL. Only an explicit NORMAL opens admission.
+P22_SERVICE_MODE=NORMAL
+# Public optional metadata. Unset dates are omitted, and time never reopens admission.
+# P22_SERVICE_RETRY_AFTER_SECONDS=300
+# P22_SERVICE_UPDATE_ID=
+# P22_SERVICE_STARTED_AT=
+# P22_SERVICE_PLANNED_END_AT=
 P22_STAGING_SYNTHETIC=disabled
 P22_STAGE26_DATABASE_URL=
 P22_SYNTHETIC_IDENTITY_KEY=

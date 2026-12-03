@@ -140,8 +140,8 @@ test('publisher gate requires a scoped durable proof from the exact committed pr
  });
  const proofs=new CapsuleProofs(f.repo,async()=>drive);
  const publication={requestId:'publish-c4',snapshot:{...f.snapshot(),items:[item]},expectedRevision:0};
- assert.throws(()=>handler({repository:f.repo,capsuleProofs:proofs}),{code:'CAPSULE_CAPABILITY_REQUIRES_MEDIA'});
- const server=createServer(handler({repository:f.repo,packageGate:gate,packageMedia:media,
+ assert.throws(()=>handler({env:{P22_SERVICE_MODE:'NORMAL'},repository:f.repo,capsuleProofs:proofs}),{code:'CAPSULE_CAPABILITY_REQUIRES_MEDIA'});
+ const server=createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},repository:f.repo,packageGate:gate,packageMedia:media,
   capsuleProofs:proofs,enabled:true,clock:f.clock,sessionKey:f.key}));
  server.listen(0,'127.0.0.1');
  t.after(()=>server.close());

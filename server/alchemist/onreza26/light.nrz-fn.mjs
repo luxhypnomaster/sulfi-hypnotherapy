@@ -1,7 +1,33 @@
 // Self-contained, handwritten HTTP Function; no local imports or npm bundle.
 // CORE below receives ports. ctx occurs only in the binding at the bottom.
 export const config = {name:'protocol22-light'};
-const response=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});
+const response=(status,body,headers)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store',...headers}});
+
+function publicUtc(value) {
+ if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(value)) return;
+ const time=Date.parse(value);
+ if (Number.isFinite(time) && new Date(time).toISOString()===value.replace(/(\d{2}:\d{2}:\d{2})Z$/, '$1.000Z')) return value;
+}
+
+// Compute imports this pure function. The edge entry stays self-contained.
+export function serviceAdmission(env) {
+ const mode=env.P22_SERVICE_MODE;
+ if (mode==='NORMAL') return null;
+ if (mode!=='DRAINING' && mode!=='MAINTENANCE') {
+  return {body:{error:'P22_SERVICE_MODE_UNAVAILABLE'}};
+ }
+ const configured=env.P22_SERVICE_RETRY_AFTER_SECONDS;
+ const seconds=typeof configured==='string' && /^[0-9]{2,3}$/.test(configured) ? Number(configured) : 0;
+ const retryAfterSeconds=seconds>=60 && seconds<=900 ? seconds : 300;
+ const body={error:'P22_MAINTENANCE',mode,retryAfterSeconds};
+ const updateId=env.P22_SERVICE_UPDATE_ID;
+ if (typeof updateId==='string' && /^[A-Za-z0-9_-]{1,64}$/.test(updateId)) body.updateId=updateId;
+ const startedAt=publicUtc(env.P22_SERVICE_STARTED_AT);
+ const plannedEndAt=publicUtc(env.P22_SERVICE_PLANNED_END_AT);
+ if (startedAt) body.startedAt=startedAt;
+ if (plannedEndAt) body.plannedEndAt=plannedEndAt;
+ return {body,headers:{'Retry-After':String(retryAfterSeconds)}};
+}
 const decode=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
 const json=s=>JSON.parse(new TextDecoder().decode(decode(s)));
 async function key(encoded) {
@@ -9,11 +35,14 @@ async function key(encoded) {
  return crypto.subtle.importKey('raw',decode(encoded),{name:'HMAC',hash:'SHA-256'},false,['verify']);
 }
 async function validMac(body,signature,k){return crypto.subtle.verify('HMAC',k,decode(signature),new TextEncoder().encode(body));}
-export async function light(request,{kv,env,clock=()=>Math.floor(Date.now()/1000)}) {
+export async function light(request,{kv,env,namespaceValid=true,clock=()=>Math.floor(Date.now()/1000)}) {
  const path=new URL(request.url).pathname;
  if(path==='/healthz')return request.method==='GET'?response(200,{status:'ok',environment:'staging'}):response(405,{error:'METHOD_NOT_ALLOWED'});
  if(!['/_staging/session/check','/_staging/catalog/head'].includes(path))return response(404,{error:'NOT_FOUND'});
  if(request.method!=='GET')return response(405,{error:'METHOD_NOT_ALLOWED'});
+ const blocked=serviceAdmission(env);
+ if(blocked)return response(503,blocked.body,blocked.headers);
+ if(!namespaceValid)return response(503,{error:'STAGING_CONFIG_REQUIRED'});
  let c;
  try {
   if(env.P22_ENVIRONMENT!=='staging')throw Error('CONFIG');
@@ -44,7 +73,6 @@ export async function light(request,{kv,env,clock=()=>Math.floor(Date.now()/1000
 }
 export default {async fetch(request,ctx) {
  const ns=ctx.env.P22_SYNTHETIC_NAMESPACE;
- if(!/^synthetic26:[A-Za-z0-9_-]+:$/.test(ns||''))return response(503,{error:'STAGING_CONFIG_REQUIRED'});
  const kv={capabilities:{monotonicWrite:false},async get(k){const r=await ctx.kv.get(ns+k);return r?JSON.parse(new TextDecoder().decode(r)):null;}};
- return light(request,{kv,env:ctx.env});
+ return light(request,{kv,env:ctx.env,namespaceValid:/^synthetic26:[A-Za-z0-9_-]+:$/.test(ns||'')});
 }};

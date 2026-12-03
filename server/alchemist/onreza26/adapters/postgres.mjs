@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {probeSchema,readMigration,schemaProfile,verifySchemaTarget} from '../core/schema_profile.mjs';
 import {digest,validateSnapshot} from '../core/contracts.mjs';
 import {fail,checkSession} from '../core/security.mjs';
 import {identifier,transferDescriptor} from '../core/package_manifest.mjs';
@@ -8,23 +8,22 @@ import {recordAccount} from './admin_facts.mjs';
 const number=v=>Number(v);
 const catalogContentHash=({schemaVersion,scope,items})=>digest({schemaVersion,scope,items});
 export class PostgresRepository {
- constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{},googleAudience=null,ownerSubjects=[],syntheticOwner=null,adminV1=false,iamLookupKey=null}={}) {
-  Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner,adminV1,iamLookupKey});
+ constructor(pool,{clock=()=>Math.floor(Date.now()/1000),inject=()=>{},googleAudience=null,ownerSubjects=[],syntheticOwner=null,adminV1=false,iamLookupKey=null,expectedDatabase}={}) {
+  Object.assign(this,{pool,clock,inject,googleAudience,syntheticOwner,adminV1,iamLookupKey,expectedDatabase});
   this.ownerSubjects = new Set(ownerSubjects);
  }
  async migrate({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false,adminV1=false} = {}) {
-  const files = ['001_staging.sql','003_installation_authority.sql'];
-  if (driveVault) files.push('004_drive_oauth_vault.sql');
-  if (packageAdmission || packageMedia || capsulesV2) files.push('005_package_admission.sql');
-  if (packageMedia || capsulesV2) files.push('006_package_media.sql');
-  if (capsulesV2) files.push('007_capsules_v2.sql');
-  if (adminV1) files.push('008_admin_v1.sql');
-  const sql = await Promise.all(files.map(file => readFile(new URL('../sql/' + file,import.meta.url),'utf8')));
-  await this.transaction(async client => {
+  const profile=schemaProfile({driveVault,packageAdmission,packageMedia,capsulesV2,adminV1});
+  const sql=await Promise.all(profile.map(readMigration));
+  return this.transaction(async client => {
+   await verifySchemaTarget(client,this.expectedDatabase);
    await client.query('SELECT pg_advisory_xact_lock(2726001)');
    for (const migration of sql) await client.query(migration);
    if (adminV1) await client.query(`INSERT INTO p22_stage26.admin_tracking VALUES('client:public',$1)
     ON CONFLICT DO NOTHING`,[this.clock()*1000]);
+   const observed=await probeSchema(client,profile);
+   if (!observed.compatible) fail('SCHEMA_PROFILE_INCOMPATIBLE');
+   return observed;
   }, {applyFailureInjection: false});
  }
  async transaction(fn, {applyFailureInjection = true} = {}) {

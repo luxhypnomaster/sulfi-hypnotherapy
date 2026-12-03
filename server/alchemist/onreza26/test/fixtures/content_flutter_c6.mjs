@@ -28,7 +28,7 @@ const media=new PackageMedia(gate,store,sample.key);
 const jobs=v2Enabled?new CapsuleJobs(repository,store):null;
 const content=v2Enabled?new ContentV2(repository,gate,store):null;
 const courses=new CourseApi(repository,gate,{capsuleJobs:jobs,contentV2:content});
-const application=handler({repository,enabled:true,clock:sample.clock,sessionKey:sample.key,packageGate:gate,
+const application=handler({env:{P22_SERVICE_MODE:'NORMAL'},repository,enabled:true,clock:sample.clock,sessionKey:sample.key,packageGate:gate,
  packageMedia:media,capsuleJobs:jobs,contentV2:content,courses,
  adminV1:ratings?new AdminV1(repository,{key:sample.key,eventsEnabled:true}):null,
  verifyGoogleIdentity:async token=>{

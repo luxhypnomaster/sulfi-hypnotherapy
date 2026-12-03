@@ -15,7 +15,7 @@ await sample.repo.publish(sample.claims(sample.session),{
 });
 const audience='fixture-p22-app';
 const repository=new PostgresRepository(sample.pool,{clock:sample.clock,googleAudience:audience,ownerSubjects:['fixture-google-admin']});
-const server = createServer(handler({
+const server = createServer(handler({env:{P22_SERVICE_MODE:'NORMAL'},
  repository,admin:new StagingAdmin(repository),sessionKey:sample.key, enabled:true,clock:sample.clock,
  verifyGoogleIdentity:async token=>{
   const sub=new Map([['fixture-google-device-token','fixture-google-reader'],
