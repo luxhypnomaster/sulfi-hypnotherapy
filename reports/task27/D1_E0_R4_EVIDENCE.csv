@@ -10,3 +10,7 @@ TST-005,MASTER download,PASS_LIVE_SYNTHETIC,"Y both files exact SHA; transfer re
 R4-E0,course and synthetic acceptance,PASS_LIVE_SYNTHETIC,"Two courses with shared media; next step and ACL; CLIENT rating; MASTER stats; local offline MP3 decode"
 D2,owner-only signed pair,BLOCKED,"No trusted existing-key signer for exact R4 and private delivery; APK build/sign/physical upgrade NOT_RUN"
 E1-E2,external and public release,HOLD,No activation
+D2-CLEAN,release and prior upgrade,NOT_REQUIRED,APK29 upgrade waived only for clean-install baseline
+D2-CLEAN,protected new key and recovery,BLOCKED,No owner-controlled protected runner and independent encrypted recovery destination
+D2-CLEAN,pair certificate verifier,PASS_CONTROLLED,Expected SHA-256 pin checked independently; no APK signatures verified
+D2-CLEAN,actual signed APK delivery,NOT_RUN,No approved build/signing and owner-only delivery path

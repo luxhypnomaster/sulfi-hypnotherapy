@@ -17,7 +17,7 @@ def require(condition, code):
         raise ValueError(code)
 
 
-def verify(path, edition, tools, unsigned_smoke):
+def verify(path, edition, tools, unsigned_smoke, expected_certificate=CERT):
     with ZipFile(path) as apk:
         require(apk.testzip() is None, "APK_ZIP_INTEGRITY")
         require("lib/arm64-v8a/libapp.so" in apk.namelist(), "APK_ARM64_MISSING")
@@ -67,13 +67,13 @@ def verify(path, edition, tools, unsigned_smoke):
     if unsigned_smoke:
         require(signer.returncode != 0 and not fingerprints, "SMOKE_EXPECTED_UNSIGNED")
     else:
-        require(signer.returncode == 0 and fingerprints == [CERT], "APK_SIGNING_IDENTITY_CHANGED")
+        require(signer.returncode == 0 and fingerprints == [expected_certificate], "APK_SIGNING_IDENTITY_CHANGED")
     with path.open("rb") as apk:
         digest = hashlib.file_digest(apk, "sha256").hexdigest()
     return {
         "edition": edition, "applicationId": package, "versionCode": int(code),
         "versionName": version, "sha256": digest, "bytes": path.stat().st_size,
-        "certificateSHA256": None if unsigned_smoke else CERT,
+        "certificateSHA256": None if unsigned_smoke else expected_certificate,
         "signed": not unsigned_smoke, "debuggable": False,
     }
 
@@ -84,9 +84,21 @@ if __name__ == "__main__":
     parser.add_argument("--master", required=True, type=Path)
     parser.add_argument("--client", required=True, type=Path)
     parser.add_argument("--unsigned-smoke", action="store_true")
+    parser.add_argument(
+        "--expected-certificate-sha256",
+        type=str.lower,
+        help="Public fingerprint from the independently recorded clean-install signing baseline",
+    )
     args = parser.parse_args()
-    pair = [verify(getattr(args, edition), edition, args.build_tools, args.unsigned_smoke)
-            for edition in PACKAGES]
+    expected_certificate = args.expected_certificate_sha256
+    if expected_certificate is not None:
+        if args.unsigned_smoke or not re.fullmatch(r"[a-f0-9]{64}", expected_certificate):
+            parser.error("A 64-digit certificate SHA-256 is only valid for a signed pair")
+    pair = [
+        verify(getattr(args, edition), edition, args.build_tools, args.unsigned_smoke,
+               expected_certificate or CERT)
+        for edition in PACKAGES
+    ]
     require(len({(apk["versionCode"], apk["versionName"]) for apk in pair}) == 1,
             "APK_PAIR_VERSIONS_DIFFER")
     print(json.dumps({
