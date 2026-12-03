@@ -9,7 +9,6 @@
     "experimental/backup22.cjs": "974aa08a899b5a5d9dfd56dc08639d820513590c282406b3d50efb4f19ce673c",
     "experimental/catalog_snapshot.cjs": "64e555bab12bbacfad726750822e292e7ed0da9e68d521d0317dcec4caf071b3",
     "experimental/project_store22.cjs": "e876c2e35d80d4c6fbe4848d1a88decd156165b4626518737b21f595e7fa55c2",
-    "light.nrz-fn.mjs": "4a2d04a86ba209462328a7efee7bb59fb32f12eccddbea7fea7ea587bcd7537d",
     "native-probe.nrz-fn.mjs": "7b94ff309f607195438340009184d6962d530fe7bb827f60c55cb7fa99905dfa",
     "onreza.rules.toml": "65828b8854bfb167603500a47da6f256f261db453b988f3cf1f730a711361ba1",
     "onreza.toml": "efd2fa743ad48518c3d3ff071851564aa2e0e41c3d7dfb9f3bcd2b13fdc9e3ea",
@@ -78,6 +77,7 @@
     "onreza26/sql/008_admin_v1.sql": "536cff798e2c54e028f53f0f5a879ad57b1c29565dc28e81710b07e6592939fd",
     "package-lock.json": "63c5f538c49f7dc95d85f1c9a16b2a416ef8246e37d59cfeac37825c28a9fff8",
     "package.json": "a122c63092c8d42b35b7e4a8b17f384cfef0a39ea5677b4b2d5bccb4f513964d",
-    "runtime-manifest.json": "19dbf8ae9e5d23ed22c90bb9cd521e6125f73e2a611b0e7cfa021ecf9a83fbd6"
+    "runtime-manifest.json": "19dbf8ae9e5d23ed22c90bb9cd521e6125f73e2a611b0e7cfa021ecf9a83fbd6",
+    "onreza26/light.nrz-fn.mjs": "4a2d04a86ba209462328a7efee7bb59fb32f12eccddbea7fea7ea587bcd7537d"
   }
 }
