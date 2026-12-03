@@ -1,0 +1,35 @@
+{
+  "sourceSHA": null,
+  "versionCode": 30,
+  "versionName": "0.4.22",
+  "legacyApi": null,
+  "googleWebClientId": null,
+  "p22Host": "protocol22-staging-protokol22.onreza.app",
+  "flags": {
+    "master": {
+      "SULFI_PROJECT22": null,
+      "SULFI_METADATA_V1": null,
+      "SULFI_P22_CATALOG_READ": null,
+      "SULFI_P22_FILES_V2": null,
+      "SULFI_P22_PACKAGE_MEDIA": null,
+      "SULFI_P22_ADMIN_READ": null,
+      "SULFI_P22_ADMIN_V1": null,
+      "SULFI_P22_ADMIN_IAM_WRITES": null,
+      "SULFI_P22_CLIENT_EVENTS": null,
+      "SULFI_P22_EVENT_POLICY_APPROVED": null
+    },
+    "client": {
+      "SULFI_PROJECT22": null,
+      "SULFI_METADATA_V1": null,
+      "SULFI_P22_CATALOG_READ": null,
+      "SULFI_P22_FILES_V2": null,
+      "SULFI_P22_PACKAGE_MEDIA": null,
+      "SULFI_P22_ADMIN_READ": null,
+      "SULFI_P22_ADMIN_V1": null,
+      "SULFI_P22_ADMIN_IAM_WRITES": null,
+      "SULFI_P22_CLIENT_EVENTS": null,
+      "SULFI_P22_EVENT_POLICY_APPROVED": null
+    }
+  },
+  "d1Evidence": null
+}
