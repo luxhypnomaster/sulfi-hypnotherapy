@@ -23,5 +23,13 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '24921002ceb8f7c4b531a35d9555c8aefe1d9b01'
+          path: iam-s2-pin
+          persist-credentials: false
+      - run: test "$(git -C iam-s2-pin rev-parse HEAD)" = "24921002ceb8f7c4b531a35d9555c8aefe1d9b01"
       - run: node --test server/alchemist/coordinator/*.test.mjs
+        env:
+          GAS7_IAM_S2_PIN_DIR: ${{ github.workspace }}/iam-s2-pin/server/alchemist/onreza26/research/iam-s2
       - run: node server/alchemist/coordinator/build-dormant.mjs "$RUNNER_TEMP/gas7-dormant" "$GITHUB_SHA"
