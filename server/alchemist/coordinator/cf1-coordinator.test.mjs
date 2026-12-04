@@ -22,7 +22,7 @@ const scope={incidentId:'i1',serverId:'s1',environment:'test',targetRef:'target'
 function fixture(){
  let diagnosis='FAIL',allow=true,safe=true,archived=false,backupProjection=null,nonexecution=false;
  const ports={authority:{evaluate:(i,phase,now)=>allow?{decision:'ALLOW',intentFingerprint:i.intentFingerprint,principalRef:i.initiatorRef,policyRevision:i.policyRevision,coordinatorEpoch:1,authorityRevisionRef:'rev',proofRef:'proof',expiresAt:now+M,role:'OWNER'}:null,operator:(scope,action,now,details)=>({operatorDecision:action,scope,proofRef:'operator',...(details??{})})},
- evidence:{verifiedProbes:(scope,profile,now)=>d.requiredChecks.map(probeId=>({probeId,sourceRef:'diag',diagnosticRevision:'rev',targetRef:scope.targetRef,observedAt:now,validUntil:now+M,status:probeId==='app-ready'?diagnosis:'PASS',evidenceRef:'ev-'+probeId,reasonCode:'TEST'})),verifyNotice:(scope,noticeId,status)=>({scope,noticeId,status,proofRef:'notice'}),verifyEvent:e=>({eventDigest:c.digest(e),proofRef:'ev'}),verifyReceipt:r=>({receiptDigest:c.digest(r),proofRef:'receipt',safeReleaseProofRef:safe?r.safeReleaseProofRef:null,...(nonexecution?{noFurtherEffect:true,receiverFenceClosed:true,noEffectOccurred:true,requestId:'req-'+r.operationId,nonexecutionProofRef:'closed-receiver'}:{})})},
+ evidence:{verifiedProbes:(scope,profile,now)=>d.requiredChecks.map(probeId=>({probeId,sourceRef:'diag',diagnosticRevision:'rev',targetRef:scope.targetRef,observedAt:now,validUntil:now+M,status:probeId==='app-ready'?diagnosis:'PASS',evidenceRef:'ev-'+probeId,reasonCode:'TEST'})),verifyNotice:(scope,noticeId,status,now,r)=>({scope,noticeId,status,sendRef:r.sendRef,noticeRef:r.noticeRef,proofRef:'notice'}),verifyEvent:e=>({eventDigest:c.digest(e),proofRef:'ev'}),verifyReceipt:r=>({receiptDigest:c.digest(r),proofRef:'receipt',safeReleaseProofRef:safe?r.safeReleaseProofRef:null,...(nonexecution?{noFurtherEffect:true,receiverFenceClosed:true,noEffectOccurred:true,requestId:'req-'+r.operationId,nonexecutionProofRef:'closed-receiver'}:{})})},
  backup:{readDue:()=>backupProjection},journal:{verifyArchivedBatch:b=>archived?{batchDigest:b.batchDigest,sequence:b.toAnchor.sequence,hash:b.toAnchor.hash,proofRef:'archive'}:null}};
  const a=createCf1Coordinator({contract:c,core:createCoordinatorCore({cf1Controlled:true}),policy:createRecoveryPolicy(),diagnostics:d,journal:j,planner:w,schedule,notices,ports,profiles,executors});
  let s=a.empty();let cas=true,loseReadback=false;
@@ -123,12 +123,12 @@ test('notification projection: bounded delivery attempts, explicit receipt, full
  const f=fixture(),ir=f.apply({kind:'OPEN_INCIDENT',scope}).incidentRef;
  const proposal=()=>f.a.report(f.s,ir,T).notifications.find(x=>x.noticeId==='proposal');
  assert.equal(proposal().nextAt,T);assert.equal(proposal().deliveryStatus,'PENDING');
- f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'proposal',status:'ATTEMPTED'},T);
+ const sendRef=f.apply({kind:'RESERVE_NOTICE',incidentRef:ir,noticeId:'proposal'},T).send.sendRef;
  assert.equal(proposal().nextAt,T+3*M);
- f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'proposal',status:'FAILED'},T+M);
+ f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'proposal',sendRef,status:'FAILED'},T+M);
  assert.equal(proposal().deliveryStatus,'FAILED');
  assert.throws(()=>f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'fake',status:'DELIVERED'},T+M),/NOTICE_UNKNOWN/);
- f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'proposal',status:'DELIVERED'},T+2*M);
+ f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'proposal',sendRef,status:'DELIVERED'},T+2*M);
  assert.equal(proposal().deliveryStatus,'DELIVERED');assert.equal(proposal().read,false);assert.equal(proposal().nextAt,null);
  assert.equal(f.s.incidents[0].state.nextAt,T+7*M);
  const g=fixture(),ir2=g.apply({kind:'OPEN_INCIDENT',scope}).incidentRef;assert.equal(g.a.report(g.s,ir2,T+15*M).notifications.find(x=>x.noticeId==='proposal').nextAt,null);
@@ -254,4 +254,20 @@ test('bounded snapshot refuses preparation without space for final receipt',()=>
  f.a.apply(store,{kind:'ENQUEUE',intent:intent('s1','op1')},T,0);
  assert.throws(()=>f.a.apply(store,{kind:'CLAIM',operationId:'op1',executorId:'exec'},T,1),/CF1_TERMINAL_BYTE_RESERVE/);
  assert.equal(store.read().queue.jobs[0].status,'QUEUED');
+});
+
+test('notification reservation survives lost commit response and prevents duplicate reservation',()=>{
+ const f=fixture(),ir=f.apply({kind:'OPEN_INCIDENT',scope}).incidentRef;
+ assert.throws(()=>f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'proposal',sendRef:'fake',status:'DELIVERED'},T),/NOTICE_RESERVATION_REQUIRED/);
+ f.setLost(true);assert.throws(()=>f.apply({kind:'RESERVE_NOTICE',incidentRef:ir,noticeId:'proposal'},T),/lost commit/);f.setLost(false);
+ const saved=f.s.incidents[0].noticeSends[0];assert.equal(saved.status,'RESERVED');
+ assert.throws(()=>f.apply({kind:'RESERVE_NOTICE',incidentRef:ir,noticeId:'proposal'},T),/NOTICE_NOT_DUE/);
+ f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'proposal',sendRef:saved.sendRef,status:'UNKNOWN'},T+M);
+ assert.equal(f.a.report(f.s,ir,T+M).notifications.find(n=>n.noticeId==='proposal').deliveryStatus,'ATTEMPTED');
+ const second=f.apply({kind:'RESERVE_NOTICE',incidentRef:ir,noticeId:'proposal'},T+3*M).send;
+ assert.notEqual(saved.sendRef,second.sendRef);assert.equal(saved.noticeRef,second.noticeRef);
+ const cmd={kind:'NOTICE',incidentRef:ir,noticeId:'proposal',sendRef:second.sendRef,status:'DELIVERED'};
+ f.apply(cmd,T+4*M);const rev=f.s.revision;assert.equal(f.apply(cmd,T+4*M).kind,'NOTICE_DUPLICATE');assert.equal(f.s.revision,rev);
+ assert.equal(f.s.incidents[0].state.nextAt,T+9*M);
+ assert.throws(()=>f.apply({kind:'RESERVE_NOTICE',incidentRef:ir,noticeId:'proposal'},T+6*M),/NOTICE_NOT_DUE/);
 });
