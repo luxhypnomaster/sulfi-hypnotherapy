@@ -22,7 +22,7 @@ test('Android verified evidence requires correct nonce, key, hardware, boot, pac
  assert.equal(await policy.assertCurrent(null,proof),true);
  assert.equal(new AndroidBuildPolicy({revision:4,builds:[config.builds[0]]}).accepts(proof),false);
  for(const change of [{challenge:opaqueProof()},{spki:'invalid'},{securityLevel:'SOFTWARE'},{verifiedBootState:'UNVERIFIED'},
-  {deviceLocked:false},{packageName:'synthetic.master'},{signerSha256:'a'.repeat(64)},{versionCode:'1'},{status:'DENIED'}]){
+  {deviceLocked:false},{packageName:'synthetic.master'},{signerSha256:'a'.repeat(64)},{versionCode:'1'},{versionCode:'0'},{status:'DENIED'}]){
   result={...verified,...change};await assert.rejects(verifier(input));
  }
  result=verified;
