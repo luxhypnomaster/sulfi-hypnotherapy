@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {generateKeyPairSync,sign} from 'node:crypto';
+import {MachineVerifier,wire} from './node_verifier.mjs';
+import {verifyGasMessage} from './gas7_projection.mjs';
+import {signingInput} from './authority_evidence.mjs';
+import {currentForTransaction,verifyMutationPair,verifyCommittedAck,closureExpectation,verifyFinalClosure,statusReadPlan,securityAdvance} from './joint_v2_contract.mjs';
+const f=JSON.parse(readFileSync(new URL('./golden-v2.json',import.meta.url),'utf8')),D=wire.digest;
+const full=n=>({...structuredClone(f.packets[n]),registryPacket:structuredClone(f.registryPacket),checkpoint:structuredClone(f.checkpoint)});
+const v=new MachineVerifier({registryRootPem:f.registryRootPem,expectedAudience:'fixture-receiver',wireVersion:2,clock:()=>1001});
+const project=n=>verifyGasMessage({verifier:v,profile:f.profile,packet:full(n)});
+const args=n=>({verifier:v,profile:f.profile,packet:full(n)});
+const e=project('final').verified;
+const admission={profileDigest:e.binding.profileDigest,testId:e.testId,requestId:e.requestId,operationId:e.operationId,intentFingerprint:e.intentFingerprint,nonce:e.nonce,receiverFence:e.receiverFence,ackRef:'durable-ack-1',ackReceipt:f.expected.after.exchange.ack,providerRun:{workflowId:'5678',runId:'12',runAttempt:1,jobId:'34'},finalRef:null,finalReceipt:null};
+const pending={kind:'CLOSURE_PENDING',profileDigest:admission.profileDigest,operationId:admission.operationId,receiverFence:admission.receiverFence,ackRef:admission.ackRef,ackDigest:D(admission.ackReceipt),fenceClosureRef:'independent-fence-proof',domainHeld:true,providerRun:admission.providerRun};
+const anchor=f.transitions.final.expectedAnchor;
+const reg=f.registryPacket.value;
+const head={namespace:'fixture-authority',sequence:8,epoch:reg.epoch,revisionRef:reg.revisionRef,registryDigest:D(reg),retirementDigest:D([]),pendingDigest:D([]),state:'READY'};
+const gen=()=>generateKeyPairSync('rsa',{modulusLength:2048,publicExponent:65537});
+const observer=gen(),closer=gen();
+const pem=k=>k.publicKey.export({format:'pem',type:'spki'});
+const signed=(kind,value,k)=>({value,signature:sign('RSA-SHA256',Buffer.from(signingInput(kind,value)),k.privateKey).toString('base64url')});
+const currentProof=signed('CURRENT',{version:1,kind:'CURRENT',audience:'fixture-receiver',challenge:'1'.repeat(64),head,issuedAt:1000,expiresAt:1020},observer);
+const currentArgs={currentProof,observerPem:pem(observer),closurePem:pem(closer),registryRootPem:f.registryRootPem,registryPacket:f.registryPacket,retired:[],floor:head,challenge:{state:'ISSUED',value:'1'.repeat(64),audience:'fixture-receiver',namespace:head.namespace,expiresAt:1020},latestHead:head,now:1001};
+test('CURRENT requires independent latest equality, outstanding challenge and separate observer role',()=>{
+ assert.deepEqual(currentForTransaction(currentArgs).head,head);
+ assert.throws(()=>currentForTransaction({...currentArgs,latestHead:{...head,sequence:9}}),{code:'S2J_LATEST'});
+ assert.throws(()=>currentForTransaction({...currentArgs,challenge:{...currentArgs.challenge,state:'CONSUMED'}}),{code:'S2J_CHALLENGE'});
+ assert.throws(()=>currentForTransaction({...currentArgs,observerPem:f.registryRootPem}),{code:'S2J_ROLE_SEPARATION'});
+});
+test('exact distinct signed MESSAGE and TRANSITION with fixed deterministic plan',()=>{
+ const a={verifier:v,profile:f.profile,messagePacket:full('final'),transitionPacket:full('finalTransition'),transition:f.transitions.final,anchor,nextState:f.expected.completed,planTime:1001};
+ assert.equal(verifyMutationPair(a).kind,'VERIFIED_PLAN_NOT_COMMITTED');
+ assert.throws(()=>verifyMutationPair({...a,transitionPacket:full('helloTransition')}));assert.throws(()=>verifyMutationPair({...a,transitionPacket:full('final')}));
+ assert.throws(()=>verifyMutationPair({...a,planTime:1000}),{code:'S2J_PLAN'});
+ assert.throws(()=>verifyMutationPair({...a,nextState:{...a.nextState,lastAt:1000}}),{code:'S2J_PLAN'});
+});
+test('ACK is exact already committed bytes, not a second business mutation',()=>{
+ assert.equal(verifyCommittedAck({...args('ack'),admission}).ackDigest,D(admission.ackReceipt));
+ assert.throws(()=>verifyCommittedAck({...args('ack'),admission:{...admission,ackReceipt:{...admission.ackReceipt,recordedAt:999}}}),{code:'S2J_ACK'});
+ assert.throws(()=>verifyCommittedAck({...args('ack'),admission:{...admission,receiverFence:99}}),{code:'S2J_ACK'});
+});
+test('closure proof binds pre-final business anchor plus durable pending marker, no final receipt cycle',()=>{
+ const a={verifiedFinal:e,finalMessage:project('final').message,admission,anchor,pending};
+ const expected=closureExpectation(a);
+ assert.equal(expected.receiverHeadDigest,D({anchor,pending}));
+ const value={version:1,kind:'CLOSURE',outcome:expected.outcome,binding:expected.binding,authorityHeadDigest:D(head),receiverHeadDigest:expected.receiverHeadDigest,evidenceRef:'closure-proof',noEffectOccurred:true,noFurtherEffect:true,receiverFenceClosed:true,issuedAt:1000,expiresAt:1020};
+ const b={...a,closurePacket:signed('CLOSURE',value,closer),closurePem:pem(closer),observerPem:pem(observer),registryRootPem:f.registryRootPem,registry:reg,currentHead:head,now:1001};
+ assert.equal(verifyFinalClosure(b).status,'CLOSURE_VERIFIED_NOT_COMMITTED');
+ assert.throws(()=>verifyFinalClosure({...b,pending:{...pending,domainHeld:false}}),{code:'S2J_CLOSURE_PENDING'});
+ assert.throws(()=>verifyFinalClosure({...b,pending:{...pending,fenceClosureRef:'different'}}),{code:'S2AE_CLOSURE_BINDING'});
+ assert.throws(()=>verifyFinalClosure({...b,currentHead:{...head,sequence:9}}),{code:'S2AE_CURRENT_BINDING'});
+ assert.throws(()=>verifyFinalClosure({...b,now:1020}),{code:'S2AE_FRESHNESS'});
+});
+test('STATUS lookup with null fence does not advance business revision or redispatch',()=>{
+ const p=statusReadPlan({...args('status'),businessAnchor:anchor,admission});assert.equal(p.snapshot.kind,'FOUND');assert.deepEqual(p.businessAnchor,anchor);assert.equal(p.redispatch,false);
+ const miss=statusReadPlan({...args('status'),businessAnchor:anchor,admission:{...admission,nonce:'f'.repeat(64)}});assert.deepEqual(miss.snapshot,{kind:'NOT_FOUND_UNPROVEN'});
+});
+test('metadata advancement on reads and duplicate retrieval, challenge/permit uniqueness',()=>{
+ const current=currentForTransaction(currentArgs),verified=project('status').verified;
+ const base={current,usedChallenges:[],messageIndex:new Map(),permitIndex:new Map(),verified};
+ const p=securityAdvance(base);assert.equal(p.kind,'SECURITY_PLAN_NOT_COMMITTED');assert.deepEqual(p.advanceFloor,head);assert.equal(p.consumeChallenge,current.challenge);
+ assert.throws(()=>securityAdvance({...base,usedChallenges:[current.challenge]}),{code:'S2J_CHALLENGE_REPLAY'});
+ const k=verified.principal+':'+verified.messageId,old={envelopeDigest:verified.envelopeDigest,permitId:verified.permitId,receiptRef:'status-receipt'};
+ const dup={...base,messageIndex:new Map([[k,old]]),permitIndex:new Map([[verified.permitId,k]])};
+ assert.equal(securityAdvance(dup).duplicateReceiptRef,'status-receipt');
+ assert.throws(()=>securityAdvance({...dup,transitionPermitId:'other-permit'}),{code:'S2J_TRANSITION_REPLAY'});
+ assert.throws(()=>securityAdvance({...base,permitIndex:new Map([[verified.permitId,'another']])}),{code:'S2J_REPLAY_CONFLICT'});
+ assert.throws(()=>securityAdvance({...base,verified:{...verified,authorityRevisionRef:'new'}}),{code:'S2J_CURRENT_BINDING'});
+});
