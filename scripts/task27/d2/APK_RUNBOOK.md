@@ -28,3 +28,17 @@ CI variable scope: https://docs.gitlab.com/ci/variables/
 Project rules §12: https://docs.google.com/document/d/1FABRBXaL8wV0fiMtMaS1Exjz12d0kUyE72v0n_s8arw/edit
 Current task §23.7–23.9: https://docs.google.com/document/d/1yJh3Jftb00XKFw5tu9Xz8y_tMVLVGZwxnimNgl6Wia8/edit
 Operational passport: https://docs.google.com/document/d/1c7I4Ry8RZAk-5yWF1rgy9sdexSJEaCA47OxNRmooPvI/edit
+
+## 4. One-time provisioning helper (04.12.2026)
+gitlab_provision.py automates previously manual no-runner actions using an already authorized glab CLI (gitlab.com owner identity). No token retrieval, no reading secret values; GraphQL explicitly selects variable metadata only. It never submits a pipeline. Use from the exact reviewed checkout, with Python and existing approved network/CLI access:
+- python3 scripts/task27/d2/gitlab_provision.py audit
+- python3 scripts/task27/d2/gitlab_provision.py bootstrap --buildkit-tag <reviewed-official-rootless-tag> --output /private/bootstrap.yml
+- python3 scripts/task27/d2/gitlab_provision.py stage /private/bootstrap.yml --base <exact-reviewed-preparation-head> --confirm PROVISION_APK_CONTROL_NO_PIPELINE
+
+First command is read-only. Second reads official Docker Hub linux/amd64 manifests and digests, restricts the generated config to prepare_images only, requests provider static CI Lint, writes config and receipt locally; it does not pull/build images. Single-platform manifests without a verified index fail closed. Third is a separately authorized mutation: verifies reviewed config, exact local helper/template hashes, security settings and no conflicting branch/pipeline; creates only release/apk-control if absent, sets exact Maintainer-only non-force-push protection, checks provider readback, commits root config with [skip ci]. No project settings, keys or other refs are changed. Existing unexpected protection rules, global variables, external token allowlist or conflicting SHA stop the action. Do not loosen those gates to force success. If mutation outcome is uncertain, reconcile exact branch/protection/file first, never blindly repeat.
+
+After separate approval for actual image preparation (one capped job), inspect image metadata and registry tags (tag equals bootstrap control SHA), then:
+- python3 scripts/task27/d2/gitlab_provision.py release-config --image-tag <bootstrap-control-sha> --builder <64-hex-digest> --signer <64-hex-digest> --output /private/release.yml
+- python3 scripts/task27/d2/gitlab_provision.py stage /private/release.yml --base <current-exact-control-head> --confirm PROVISION_APK_CONTROL_NO_PIPELINE
+
+Release mode checks GitLab registry digest against reviewed build metadata, allows only build/release, disables prepare_images. Stage requires signing-binding metadata present/scoped/protected/masked+hidden as applicable, does not verify actual secret contents. Real key and certificate recovery, actual private delivery review, final owner authorization, version ledger, CI runner/runtime proof remain separate requirements. Current implementation is LOCAL_CONTROLLED, not live tested. 7 mocked unittest scenarios + py_compile passed; exact file hashes are recorded in the provisioning review. GitLab CI Lint, glab API execution, official base/buildkit digest retrieval and image builds have not run. No compute minutes or credits spent by this preparation. No automatic release on push.
