@@ -2,6 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createLedgerKernel} from './drive_ledger_kernel.mjs';
 import {createLedgerCodec} from './drive_ledger_codec.mjs';
+import archive from '../../experimental/backup22.cjs';
+import {randomBytes} from 'node:crypto';
 async function controlledScenarios(core,check) {
   const bytes=s=>Uint8Array.from([...s].map(c=>c.charCodeAt(0)));
   const str=b=>String.fromCharCode(...b);
@@ -62,4 +64,13 @@ test('existing authenticated archive codec roundtrip and tamper rejection',()=>{
  assert.throws(()=>codec.open(changed));
  assert.throws(()=>createLedgerCodec(Buffer.alloc(32,2)).open(b));
  assert.throws(()=>createLedgerCodec(Buffer.alloc(16)));
+});
+test('real existing backup receipt matches exact staged ciphertext and manifest',async()=>{
+ const key=randomBytes(32),codec=createLedgerCodec(randomBytes(32));
+ const bundle=archive.pack(Object.fromEntries(archive.groups.map(k=>[k,null])),[{path:'fixture',bytes:Buffer.from('synthetic')}]);
+ const sealedBytes=archive.encrypt(bundle,key),objects=new Map();
+ const destination={privateVerified:true,put:async(b,o)=>{objects.set(o.objectId,Buffer.from(b));return {id:o.objectId};},read:async r=>objects.get(r.id)};
+ const result=await archive.verifiedPrivateBackup(bundle,key,destination,{sealedBytes,objectId:'final1'});
+ assert.equal(result.id,'final1');assert.equal(result.manifestHash,bundle.manifestHash);assert.equal(result.sha256,codec.hash(sealedBytes));assert.equal(result.bytes,sealedBytes.length);assert.equal(result.integrityVerified,true);
+ assert.deepEqual(objects.get('final1'),sealedBytes);
 });
