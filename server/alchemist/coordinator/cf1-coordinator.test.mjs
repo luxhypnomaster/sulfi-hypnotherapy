@@ -12,6 +12,7 @@ import {createCf1Schedule} from './cf1-schedule.mjs';
 import {createCf1Notices} from './cf1-notices.mjs';
 import {createCf1ExecutorDescriptors} from './cf1-executor.mjs';
 import {createCf1SnapshotStore} from './cf1-store.mjs';
+import {createCf1Checkpoint} from './cf1-checkpoint.mjs';
 const T=Date.UTC(2026,11,4,2), M=60000,H=60*M;
 const c=createCf1Contract(s=>createHash('sha256').update(s).digest('hex')),d=createCf1Diagnostics(c),j=createCf1Journal(c),w=createCf1WakePlanner(c);
 const schedule=createCf1Schedule(c),notices=createCf1Notices(c),adapter=createCf1ExecutorDescriptors(c);
@@ -20,7 +21,7 @@ const executors=[{executorId:'exec',platform:'GITHUB',projectRef:'repo',trustedJ
 const scope={incidentId:'i1',serverId:'s1',environment:'test',targetRef:'target',releaseSha:'a'.repeat(40)};
 function fixture(){
  let diagnosis='FAIL',allow=true,safe=true,archived=false,backupProjection=null;
- const ports={authority:{evaluate:(i,phase,now)=>allow?{decision:'ALLOW',intentFingerprint:i.intentFingerprint,principalRef:i.initiatorRef,policyRevision:i.policyRevision,coordinatorEpoch:1,authorityRevisionRef:'rev',proofRef:'proof',expiresAt:now+M,role:'OWNER'}:null,operator:(scope,action)=>({operatorDecision:action,scope,proofRef:'operator'})},
+ const ports={authority:{evaluate:(i,phase,now)=>allow?{decision:'ALLOW',intentFingerprint:i.intentFingerprint,principalRef:i.initiatorRef,policyRevision:i.policyRevision,coordinatorEpoch:1,authorityRevisionRef:'rev',proofRef:'proof',expiresAt:now+M,role:'OWNER'}:null,operator:(scope,action,now,details)=>({operatorDecision:action,scope,proofRef:'operator',...(details??{})})},
  evidence:{verifiedProbes:(scope,profile,now)=>d.requiredChecks.map(probeId=>({probeId,sourceRef:'diag',diagnosticRevision:'rev',targetRef:scope.targetRef,observedAt:now,validUntil:now+M,status:probeId==='app-ready'?diagnosis:'PASS',evidenceRef:'ev-'+probeId,reasonCode:'TEST'})),verifyNotice:(scope,noticeId,status)=>({scope,noticeId,status,proofRef:'notice'}),verifyEvent:e=>({eventDigest:c.digest(e),proofRef:'ev'}),verifyReceipt:r=>({receiptDigest:c.digest(r),proofRef:'receipt',safeReleaseProofRef:safe?r.safeReleaseProofRef:null})},
  backup:{readDue:()=>backupProjection},journal:{verifyArchivedBatch:b=>archived?{batchDigest:b.batchDigest,sequence:b.toAnchor.sequence,hash:b.toAnchor.hash,proofRef:'archive'}:null}};
  const a=createCf1Coordinator({contract:c,core:createCoordinatorCore({cf1Controlled:true}),policy:createRecoveryPolicy(),diagnostics:d,journal:j,planner:w,schedule,notices,ports,profiles,executors});
@@ -29,7 +30,7 @@ function fixture(){
  const apply=(cmd,now=T)=>a.apply(store,cmd,now,s.revision);
  return {a,apply,get s(){return store.read()},setDiagnosis:x=>diagnosis=x,setAllow:x=>allow=x,setSafe:x=>safe=x,setArchived:x=>archived=x,setCas:x=>cas=x,setLost:x=>loseReadback=x,setBackup:x=>backupProjection=x,store};
 }
-function intent(serverId,operationId,operationType='backup.tick'){return {contractVersion:1,operationId,operationType,serverId,environment:'test',profileRevision:1,conflictDomainRefs:[serverId==='s3'?'other-db':'shared-db'],targetRef:'target',reasonCode:'DUE',requestedAt:T,initiatorRef:'scheduler',mode:'AUTO',policyRevision:1}}
+function intent(serverId,operationId,operationType='backup.tick'){return {contractVersion:1,operationId,operationType,...(operationType==='planned.update'?{releaseSha:'b'.repeat(40)}:{}),serverId,environment:'test',profileRevision:1,conflictDomainRefs:[serverId==='s3'?'other-db':'shared-db'],targetRef:'target',reasonCode:'DUE',requestedAt:T,initiatorRef:'scheduler',mode:'AUTO',policyRevision:1}}
 function send(f,op,at=T){const claim=f.apply({kind:'CLAIM',operationId:op,executorId:'exec'},at);return f.apply({kind:'BEGIN_SEND',operationId:op,fence:claim.fence,requestId:'req-'+op},at)}
 const run={platform:'GITHUB',projectRef:'repo',workflowRunId:'run',runAttempt:1,jobId:'job'};
 function event(f,op,seq,type,payload,at=T+M,eventId='ev-'+op+'-'+seq){const m=f.s.intents.find(x=>x.intent.operationId===op),job=f.s.queue.jobs.find(x=>x.id===m.jobId);return {contractVersion:1,eventId,operationId:op,requestId:m.requestId,...(m.intent.incidentId?{incidentId:m.intent.incidentId}:{}),serverId:m.intent.serverId,environment:m.intent.environment,coordinatorEpoch:1,fence:job.fence,sourceRef:'exec',sourceEpoch:1,sourceSequence:seq,eventType:type,observedAt:at,emittedAt:at,payload,payloadFingerprint:c.digest(payload)}}
@@ -158,7 +159,8 @@ test('integrated snapshot CAS: power loss before/after HEAD, no false ACK, no ge
  assert.equal(make().read().queue.jobs[0].status,'CLAIMED');
  assert.throws(()=>a.apply(resumed,{kind:'MARK_UNKNOWN',operationId:'op1',fence:p.fence},T-1,3),/CF1_REVISION/);
  const checkpoint=resumed.checkpoint(),key='gas7.cf1.v2.'+checkpoint.head.slot+'.0';
- data.set(key,data.get(key)+'x');assert.throws(()=>resumed.read(),/CF1_STORE_CORRUPT/);
+ const raw=data.get(key);data.set(key,(raw[0]==='x'?'y':'x')+raw.slice(1));assert.throws(()=>resumed.read(),/CF1_STORE_CORRUPT/);
+ data.set(key,'x'.repeat(2001));assert.throws(()=>resumed.read(),/CF1_PART_MISSING/);
  data.delete('gas7.cf1.v2.head');assert.throws(()=>resumed.read(),/CF1_STATE_MISSING/);assert.throws(()=>resumed.initialize(a.empty()),/CF1_STATE_ALREADY_OR_PARTIAL/);
 });
 test('state binding detects tampering and queued wake respects shared domain',()=>{
@@ -166,4 +168,37 @@ test('state binding detects tampering and queued wake respects shared domain',()
  assert.equal(f.a.wakes(f.s,T).ready.filter(x=>x.reason==='DISPATCH_DUE').length,2);
  send(f,'op1');assert.equal(f.a.wakes(f.s,T).ready.some(x=>x.scopeRef==='op2'),false);
  const s=f.s;s.intents[0].intent.targetRef='bad';assert.throws(()=>f.a.validate(s),/STATE_BINDING/);
+});
+
+test('operator execute-now, postpone and takeover preserve the recovery budget',()=>{
+ const f=fixture(),ir=f.apply({kind:'OPEN_INCIDENT',scope}).incidentRef;
+ f.apply({kind:'OPERATOR',incidentRef:ir,action:'POSTPONE',until:T+H},T+M);
+ assert.equal(f.s.incidents[0].state.nextAt,T+H);
+ assert.throws(()=>f.apply({kind:'PLAN_RECOVERY',incidentRef:ir,initiatorRef:'scheduler'},T+15*M),/RECOVERY_NOT_ELIGIBLE/);
+ f.apply({kind:'OPERATOR',incidentRef:ir,action:'EXECUTE_NOW'},T+15*M);
+ const op=f.apply({kind:'PLAN_RECOVERY',incidentRef:ir,initiatorRef:'scheduler'},T+15*M).operationId;
+ const q=send(f,op,T+15*M);f.apply({kind:'OPERATOR',incidentRef:ir,action:'TAKE_CONTROL'},T+16*M);
+ assert.equal(f.s.incidents[0].state.hold,true);
+ const at=T+20*M;f.apply({kind:'EVENT',event:event(f,op,1,'FINAL_RECEIPT',receipt(f,op,at),at)},at);
+ assert.throws(()=>f.apply({kind:'OPERATOR',incidentRef:ir,action:'EXECUTE_NOW'},at+M),/RETRY_INTERVAL_REQUIRED/);
+ assert.equal(f.s.incidents[0].state.attempts.length,1);
+ f.apply({kind:'OPERATOR',incidentRef:ir,action:'RESUME'},at+2*H);
+ assert.equal(f.s.incidents[0].state.hold,false);assert.equal(q.kind,'SEND_RESERVED_CONTROLLED');
+});
+test('independent checkpoint and archived journal chain: stale or altered snapshot never activates',()=>{
+ const f=fixture(),kit=createCf1Checkpoint({contract:c,journal:j,validate:f.a.validate,sha256:s=>createHash('sha256').update(s).digest('hex')});
+ const old=kit.make(f.s,T);f.apply({kind:'ENQUEUE',intent:intent('s1','op1')});send(f,'op1');
+ const cp=kit.make(f.s,T),port={readVerifiedCurrentCheckpoint:()=>({...cp.header,headerDigest:cp.headerDigest,proofRef:'independent'})};
+ assert.equal(kit.verify(cp,port).kind,'QUARANTINED');assert.deepEqual(kit.verify(cp,port).unresolved,['op1']);
+ assert.throws(()=>kit.verify(old,port),/CHECKPOINT_INDEPENDENT_PROOF_REQUIRED/);
+ assert.throws(()=>kit.verify(cp,{}),/CHECKPOINT_INDEPENDENT_PROOF_REQUIRED/);
+ const corrupted={...cp,headerDigest:'0'.repeat(64)};assert.throws(()=>kit.verify(corrupted,port),/CHECKPOINT_TAMPER/);
+ const head=j.verify(f.s.journal),batch=j.batch(f.s.journal,f.s.journal.records.length);
+ assert.deepEqual(j.verifyBatches(f.s.journal.anchor,[batch],head),head);
+ assert.throws(()=>j.verifyBatches(f.s.journal.anchor,[],head),/ARCHIVE_HEAD_MISMATCH/);
+ assert.throws(()=>j.verifyBatches(f.s.journal.anchor,[{...batch,batchDigest:'0'.repeat(64)}],head),/ARCHIVE_CHAIN/);
+});
+test('planned update must pin an exact release; bare planned intent denied',()=>{
+ const f=fixture();const i=intent('s1','update','planned.update');delete i.releaseSha;
+ assert.throws(()=>f.apply({kind:'ENQUEUE',intent:i}),/CF1_RECOVERY_FIELDS/);
 });

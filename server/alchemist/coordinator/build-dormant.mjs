@@ -34,7 +34,8 @@ export function buildDormant(sourceSha){
     +moduleSource('cf1-notices.mjs','Gas7Cf1Notices',[],['createCf1Notices'])
     +moduleSource('cf1-executor.mjs','Gas7Cf1Executor',[],['createCf1ExecutorDescriptors'])
     +moduleSource('cf1-coordinator.mjs','Gas7Cf1Coordinator',[],['createCf1Coordinator'])
-    +moduleSource('cf1-store.mjs','Gas7Cf1Store',[],['createCf1SnapshotStore']);
+    +moduleSource('cf1-store.mjs','Gas7Cf1Store',[],['createCf1SnapshotStore'])
+    +moduleSource('cf1-checkpoint.mjs','Gas7Cf1Checkpoint',[],['createCf1Checkpoint']);
   // Intentionally no activation path. No access to queue, properties, network, or secrets.
   const runtime='var GAS7_RELEASE = '+JSON.stringify(sourceSha)+';\n'+
     'function gas7Json_(v){return ContentService.createTextOutput(JSON.stringify(v)).setMimeType(ContentService.MimeType.JSON);}\n'+

@@ -70,9 +70,9 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
     s.intents.push({intent:i,jobId:j.id,incidentRef,attempt,localAttemptId,executorId:null,requestId:null,authorityRevisionRef:null,sendAt:null,runRef:null,provider:null,pendingReceipt:null,finalReceipt:null});
     return {kind:"QUEUED",operationId:i.operationId};
   }
-  function verifiedOperator(i,action,now){
-    const p=ports?.authority?.operator?.(copy(i.state.scope),action,now);
-    check(p&&p.operatorDecision===action&&incidentScopeEqual(p.scope,i.state.scope)&&id(p.proofRef),"OPERATOR_DENIED");return p;
+  function verifiedOperator(i,action,now,until){
+    const p=ports?.authority?.operator?.(copy(i.state.scope),action,now,until===undefined?{}:{until});
+    check(p&&p.operatorDecision===action&&incidentScopeEqual(p.scope,i.state.scope)&&id(p.proofRef)&&(action!=="POSTPONE"||p.until===until),"OPERATOR_DENIED");return p;
   }
   function sameExecutor(m,r){const e=executor(m.executorId);return r.platform===e.platform&&r.projectRef===e.projectRef}
   function setUnknown(s,m,j,now){
@@ -101,7 +101,7 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
         check(p&&p.noticeId===cmd.noticeId&&p.status===cmd.status&&incidentScopeEqual(p.scope,i.state.scope)&&id(p.proofRef),"NOTICE_UNVERIFIED");
         i.state=policy.transition(i.state,{kind:"NOTIFICATION",noticeId:cmd.noticeId,status:cmd.status},now,i.state.revision,p);summary={...summary,noticeId:cmd.noticeId,status:cmd.status,proofRef:p.proofRef};
       }else if(cmd.kind==="OPERATOR"){
-        const p=verifiedOperator(i,cmd.action,now);i.state=policy.transition(i.state,{kind:cmd.action},now,i.state.revision,p);summary={...summary,action:cmd.action,proofRef:p.proofRef};
+        const p=verifiedOperator(i,cmd.action,now,cmd.until);i.state=policy.transition(i.state,{kind:cmd.action,until:cmd.until},now,i.state.revision,p);summary={...summary,action:cmd.action,proofRef:p.proofRef,...(cmd.until===undefined?{}:{until:cmd.until})};
       }else{
         const d=verifiedDiagnosis(i.state.scope,now,i.state.nextAt??now);i.state=policy.transition(i.state,{kind:"RESOLVE_HEALTHY"},now,i.state.revision,{diagnosis:d});
       }

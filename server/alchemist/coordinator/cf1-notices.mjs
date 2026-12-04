@@ -3,7 +3,7 @@ export function createCf1Notices(contract){
   // Projection from committed incident history. Delivery is never inferred.
   function project(row,now){
     const {state:s,ref}=row,history=s.history,items=[];
-    const kinds=new Set(["INCIDENT_CONFIRMED","DIAGNOSIS_CONFIRMED","PROPOSAL","ATTEMPT_STARTED","ATTEMPT_RESULT","ATTEMPT_UNKNOWN","INCIDENT_RESOLVED","INCIDENT_EXHAUSTED","INCIDENT_CANCELLED","OPERATOR_HOLD","OPERATOR_CANCEL","OPERATOR_RESUME"]);
+    const kinds=new Set(["INCIDENT_CONFIRMED","DIAGNOSIS_CONFIRMED","PROPOSAL","ATTEMPT_STARTED","ATTEMPT_RESULT","ATTEMPT_UNKNOWN","INCIDENT_RESOLVED","INCIDENT_EXHAUSTED","INCIDENT_CANCELLED","OPERATOR_HOLD","OPERATOR_CANCEL","OPERATOR_RESUME","OPERATOR_TAKE_CONTROL","OPERATOR_POSTPONE","OPERATOR_EXECUTE_NOW"]);
     for(let i=0;i<history.length;i++){
       const h=history[i];if(!kinds.has(h.kind))continue;
       const noticeId=h.kind==="PROPOSAL"?"proposal":"n-"+i;

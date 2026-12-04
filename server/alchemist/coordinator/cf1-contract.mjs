@@ -46,7 +46,7 @@ export function createCf1Contract(sha256){
     if(x.backupId!==undefined)check(typeof x.backupId==="string"&&/^backup-[a-f0-9]{64}$/.test(x.backupId));
     const recovery=x.operationType==="recovery.redeploy";
     const needsBackup=["backup.verify","backup.restore-test","backup.maintenance"].includes(x.operationType);
-    check(recovery?!!x.releaseSha&&!!x.incidentId&&!x.backupId:!x.releaseSha&&!x.incidentId,"CF1_RECOVERY_FIELDS");
+    check(recovery?!!x.releaseSha&&!!x.incidentId&&!x.backupId:x.operationType==="planned.update"?!!x.releaseSha&&!x.incidentId:!x.releaseSha&&!x.incidentId,"CF1_RECOVERY_FIELDS");
     check(needsBackup?!!x.backupId:!x.backupId,"CF1_BACKUP_FIELDS");
     const y={...x,conflictDomainRefs:domains};delete y.intentFingerprint;
     const h=digest(y);if(x.intentFingerprint!==undefined)check(x.intentFingerprint===h,"CF1_FINGERPRINT");

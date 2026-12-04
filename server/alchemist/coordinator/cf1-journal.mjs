@@ -28,5 +28,17 @@ export function createCf1Journal(contract){
     // No implicit genesis, no deletion of replay identities.
     const next={anchor:{...b.toAnchor,proofRef:p.proofRef},records:copy(j.records.slice(count))};verify(next);return next;
   }
-  return {empty,verify,append,batch,compact};
+  function verifyBatches(start,batches,expectedHead){
+    if(!start||!Array.isArray(batches)||batches.length>256||!expectedHead)fail("ARCHIVE_CHAIN_INPUT");
+    let head={sequence:start.sequence,hash:start.hash};
+    for(const b of batches){
+      const {batchDigest,...v}=b;
+      if(contract.digest(v)!==batchDigest||b.fromAnchor.sequence!==head.sequence||b.fromAnchor.hash!==head.hash)fail("ARCHIVE_CHAIN");
+      head=verify({anchor:b.fromAnchor,records:b.records});
+      if(head.sequence!==b.toAnchor.sequence||head.hash!==b.toAnchor.hash)fail("ARCHIVE_CHAIN");
+    }
+    if(head.sequence!==expectedHead.sequence||head.hash!==expectedHead.hash)fail("ARCHIVE_HEAD_MISMATCH");
+    return head;
+  }
+  return {empty,verify,append,batch,compact,verifyBatches};
 }

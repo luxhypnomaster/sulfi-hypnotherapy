@@ -62,13 +62,26 @@ export function createRecoveryPolicy() {
       }
       return record(s,"NOTIFICATION_"+event.status,now,{noticeId:event.noticeId});
     }
-    if(["HOLD","CANCEL","RESUME"].includes(event.kind)){
+    if(["HOLD","CANCEL","RESUME","TAKE_CONTROL","POSTPONE","EXECUTE_NOW"].includes(event.kind)){
       if(verified.operatorDecision!==event.kind||!scopeMatches(s,verified.scope))fail("OPERATOR_PROOF_REQUIRED");
       if(["RESOLVED","EXHAUSTED","CANCELLED"].includes(s.phase))fail("TERMINAL");
-      if(event.kind==="HOLD")s.hold=true;
+      if(event.kind==="HOLD"||event.kind==="TAKE_CONTROL")s.hold=true;
       if(event.kind==="CANCEL"){s.cancel=true;if(!["ATTEMPT_ACTIVE","UNKNOWN"].includes(s.phase)){s.phase="CANCELLED";s.nextAt=null;}}
       if(event.kind==="RESUME"){if(s.cancel)fail("CANCELLED");s.hold=false;}
-      return record(s,"OPERATOR_"+event.kind,now);
+      if(event.kind==="POSTPONE"||event.kind==="EXECUTE_NOW"){
+        if(s.cancel||["ATTEMPT_ACTIVE","UNKNOWN"].includes(s.phase))fail("OPERATOR_ACTIVE_OR_CANCELLED");
+        if(event.kind==="POSTPONE"){
+          if(!nat(event.until)||event.until<=now||event.until<(s.nextAt??now)||verified.until!==event.until)fail("POSTPONE_PROOF_REQUIRED");
+          s.nextAt=event.until;
+        }else{
+          // Direct owner instruction may skip the initial window, not shorten
+          // the approved two-hour automatic retry interval.
+          if(s.attempts.length>0&&now<(s.nextAt??now))fail("RETRY_INTERVAL_REQUIRED");
+          s.nextAt=now;
+        }
+        s.phase="WAIT_OPERATOR";s.hold=false;
+      }
+      return record(s,"OPERATOR_"+event.kind,now,{nextAt:s.nextAt});
     }
     if(event.kind==="RESOLVE_HEALTHY"){
       if(evaluate(s,now,verified.diagnosis).kind!=="RESOLVE")fail("HEALTH_PROOF_REQUIRED");
