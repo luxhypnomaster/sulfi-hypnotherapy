@@ -24,7 +24,17 @@ export function buildDormant(sourceSha){
   const bundle=moduleSource('core.mjs','Gas7Core',[],['createCoordinatorCore'])
     +moduleSource('storage.mjs','Gas7Storage',[["import {createCoordinatorCore} from './core.mjs';","const {createCoordinatorCore}=Gas7Core;"]],['createSnapshotStore','createGasStorePort','validateSnapshot'])
     +moduleSource('orchestration.mjs','Gas7Orchestration',[],['createOrchestrator'])
-    +moduleSource('runtime.mjs','Gas7Runtime',[["import {createOrchestrator} from './orchestration.mjs';","const {createOrchestrator}=Gas7Orchestration;"]],['createCycleBudget','runCoordinatorTick','createBudgetedFetch']);
+    +moduleSource('runtime.mjs','Gas7Runtime',[["import {createOrchestrator} from './orchestration.mjs';","const {createOrchestrator}=Gas7Orchestration;"]],['createCycleBudget','runCoordinatorTick','createBudgetedFetch'])
+    +moduleSource('recovery-policy.mjs','Gas7RecoveryPolicy',[],['createRecoveryPolicy'])
+    +moduleSource('cf1-contract.mjs','Gas7Cf1Contract',[],['createCf1Contract'])
+    +moduleSource('cf1-diagnostics.mjs','Gas7Cf1Diagnostics',[],['createCf1Diagnostics'])
+    +moduleSource('cf1-journal.mjs','Gas7Cf1Journal',[],['createCf1Journal'])
+    +moduleSource('cf1-wake.mjs','Gas7Cf1Wake',[],['createCf1WakePlanner'])
+    +moduleSource('cf1-schedule.mjs','Gas7Cf1Schedule',[],['createCf1Schedule'])
+    +moduleSource('cf1-notices.mjs','Gas7Cf1Notices',[],['createCf1Notices'])
+    +moduleSource('cf1-executor.mjs','Gas7Cf1Executor',[],['createCf1ExecutorDescriptors'])
+    +moduleSource('cf1-coordinator.mjs','Gas7Cf1Coordinator',[],['createCf1Coordinator'])
+    +moduleSource('cf1-store.mjs','Gas7Cf1Store',[],['createCf1SnapshotStore']);
   // Intentionally no activation path. No access to queue, properties, network, or secrets.
   const runtime='var GAS7_RELEASE = '+JSON.stringify(sourceSha)+';\n'+
     'function gas7Json_(v){return ContentService.createTextOutput(JSON.stringify(v)).setMimeType(ContentService.MimeType.JSON);}\n'+

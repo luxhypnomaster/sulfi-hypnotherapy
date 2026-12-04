@@ -12,7 +12,7 @@ export function createCf1Notices(contract){
       const attempts=updates.filter(x=>x.kind==="NOTIFICATION_ATTEMPTED");
       const last=attempts.at(-1),cutoff=h.at+cap,due=last?last.at+interval:h.at;
       const nextAt=delivered||attempts.length>=5||now>=cutoff||due>=cutoff?null:due;
-      items.push({noticeId,noticeRef:"notice-"+contract.digest({incidentRef:ref,noticeId}),kind:h.kind,at:h.at,attempt:h.attempt??null,outcome:h.outcome??null,nextRecoveryAt:h.nextAt??null,deliveryStatus:delivered?"DELIVERED":updates.some(x=>x.kind==="NOTIFICATION_FAILED")?"FAILED":attempts.length?"ATTEMPTED":updates.some(x=>x.kind==="NOTIFICATION_PUBLISHED")?"PUBLISHED":"PENDING",read,attemptCount:attempts.length,nextAt,deadlineAt:cutoff});
+      items.push({noticeId,noticeRef:"notice-"+contract.digest({incidentRef:ref,noticeId}),kind:h.kind,at:h.at,attempt:h.attempt??null,outcome:h.outcome??null,nextRecoveryAt:h.nextAt??null,deliveryStatus:delivered?"DELIVERED":now>=cutoff||attempts.length>=5||updates.some(x=>x.kind==="NOTIFICATION_FAILED")?"FAILED":attempts.length?"ATTEMPTED":updates.some(x=>x.kind==="NOTIFICATION_PUBLISHED")?"PUBLISHED":"PENDING",read,attemptCount:attempts.length,nextAt,deadlineAt:cutoff});
     }
     return items;
   }

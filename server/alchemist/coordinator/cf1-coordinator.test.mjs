@@ -11,6 +11,7 @@ import {createCf1Coordinator} from './cf1-coordinator.mjs';
 import {createCf1Schedule} from './cf1-schedule.mjs';
 import {createCf1Notices} from './cf1-notices.mjs';
 import {createCf1ExecutorDescriptors} from './cf1-executor.mjs';
+import {createCf1SnapshotStore} from './cf1-store.mjs';
 const T=Date.UTC(2026,11,4,2), M=60000,H=60*M;
 const c=createCf1Contract(s=>createHash('sha256').update(s).digest('hex')),d=createCf1Diagnostics(c),j=createCf1Journal(c),w=createCf1WakePlanner(c);
 const schedule=createCf1Schedule(c),notices=createCf1Notices(c),adapter=createCf1ExecutorDescriptors(c);
@@ -83,6 +84,7 @@ test('recovery incident policy + existing queue share one committed revision',()
  const op2=f.apply({kind:'PLAN_RECOVERY',incidentRef:ir,initiatorRef:'scheduler'},at+2*H).operationId;
  assert.notEqual(op,op2);f.setDiagnosis('PASS');assert.throws(()=>send(f,op2,at+2*H),/RECOVERY_RECHECK_DENIED/);
  f.apply({kind:'HEALTHY',incidentRef:ir},at+2*H);assert.equal(f.s.incidents[0].state.phase,'RESOLVED');
+ assert.equal(f.s.queue.jobs.find(x=>x.request.requestId===op2).status,'CANCELLED');
 });
 test('journal compaction requires readback and retains replay identity; wake generations',()=>{
  const f=fixture();f.apply({kind:'ENQUEUE',intent:intent('s1','op1')});send(f,'op1');const e=event(f,'op1',1,'RUNNING',{executor:run,stage:'RUNNING'});f.apply({kind:'EVENT',event:e},T+M);
@@ -112,7 +114,7 @@ test('absolute backup occurrence, stable ID, stale due proof and wake suppressio
  assert.equal(f.a.wakes(f.s,T,20,[proj]).ready.length,1);
  const op=f.apply({kind:'PLAN_BACKUP',scope,scheduleId:'night',initiatorRef:'scheduler'},T).operationId;
  assert.equal(f.apply({kind:'PLAN_BACKUP',scope,scheduleId:'night',initiatorRef:'scheduler'},T+1).operationId,op);
- assert.equal(f.a.wakes(f.s,T,20,[proj]).ready.length,0);
+ assert.equal(f.a.wakes(f.s,T,20,[proj]).ready[0].reason,'DISPATCH_DUE');
  assert.throws(()=>f.apply({kind:'PLAN_BACKUP',scope,scheduleId:'night',initiatorRef:'scheduler'},T+H),/BACKUP_NOT_DUE/);
  assert.equal(f.a.wakes(f.s,T+H,20,[proj]).backupAlerts[0].reason,'STALE');
 });
@@ -140,4 +142,28 @@ test('executor descriptor is read-only planning and binds operation and approved
  assert.throws(()=>adapter.descriptor({intent:m.intent,job:{...job,status:'PREPARED'},assignment:m,executorProfile:executors[0],coordinatorEpoch:1}),/DESCRIPTOR_DENIED/);
  const e=event(f,'op1',1,'RUNNING',{executor:run,stage:'RUNNING'});f.apply({kind:'EVENT',event:e},T+M);
  assert.throws(()=>f.apply({kind:'EVENT',event:{...event(f,'op1',2,'RUNNING',{executor:run,stage:'RUNNING'}),sourceEpoch:2}},T+M),/SOURCE_EPOCH_CONFLICT/);
+});
+
+test('integrated snapshot CAS: power loss before/after HEAD, no false ACK, no genesis on loss',()=>{
+ const f=fixture(),a=f.a,data=new Map();let locked=false,headFault=null;
+ const port={withLock(fn){assert.equal(locked,false);locked=true;try{return fn()}finally{locked=false}},keys:()=>[...data.keys()],get:k=>data.get(k)??null,set(k,v){if(k.endsWith('.head')&&headFault==='BEFORE')throw Error('power loss');data.set(k,v);if(k.endsWith('.head')&&headFault==='AFTER')throw Error('lost ACK')},sha256:x=>createHash('sha256').update(x).digest('hex')};
+ const make=()=>createCf1SnapshotStore(port,{validate:a.validate}),store=make();
+ assert.throws(()=>store.read(),/CF1_STATE_MISSING/);store.initialize(a.empty());assert.throws(()=>store.initialize(a.empty()),/CF1_STATE_ALREADY_OR_PARTIAL/);
+ const cmd={kind:'ENQUEUE',intent:intent('s1','op1')};
+ headFault='BEFORE';assert.throws(()=>a.apply(store,cmd,T,0),/CF1_STORE_WRITE_UNCERTAIN/);assert.equal(store.read().revision,0);
+ headFault='AFTER';assert.throws(()=>a.apply(store,cmd,T,0),/CF1_STORE_WRITE_UNCERTAIN/);
+ headFault=null;const resumed=make();assert.equal(resumed.read().revision,1);assert.equal(a.apply(resumed,cmd,T,1).kind,'EXISTS');
+ const p=a.apply(resumed,{kind:'CLAIM',operationId:'op1',executorId:'exec'},T,1);
+ a.apply(resumed,{kind:'BEGIN_SEND',operationId:'op1',fence:p.fence,requestId:'req-op1'},T,2);
+ assert.equal(make().read().queue.jobs[0].status,'CLAIMED');
+ assert.throws(()=>a.apply(resumed,{kind:'MARK_UNKNOWN',operationId:'op1',fence:p.fence},T-1,3),/CF1_REVISION/);
+ const checkpoint=resumed.checkpoint(),key='gas7.cf1.v2.'+checkpoint.head.slot+'.0';
+ data.set(key,data.get(key)+'x');assert.throws(()=>resumed.read(),/CF1_STORE_CORRUPT/);
+ data.delete('gas7.cf1.v2.head');assert.throws(()=>resumed.read(),/CF1_STATE_MISSING/);assert.throws(()=>resumed.initialize(a.empty()),/CF1_STATE_ALREADY_OR_PARTIAL/);
+});
+test('state binding detects tampering and queued wake respects shared domain',()=>{
+ const f=fixture();f.apply({kind:'ENQUEUE',intent:intent('s1','op1')});f.apply({kind:'ENQUEUE',intent:intent('s2','op2')});
+ assert.equal(f.a.wakes(f.s,T).ready.filter(x=>x.reason==='DISPATCH_DUE').length,2);
+ send(f,'op1');assert.equal(f.a.wakes(f.s,T).ready.some(x=>x.scopeRef==='op2'),false);
+ const s=f.s;s.intents[0].intent.targetRef='bad';assert.throws(()=>f.a.validate(s),/STATE_BINDING/);
 });

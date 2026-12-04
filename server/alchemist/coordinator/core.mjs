@@ -146,5 +146,5 @@ export function createCoordinatorCore({cf1Controlled=false}={}) {
     }
     FAIL("UNKNOWN_EVENT");
   }
-  return {emptyState,normalizeRequest,planDue,transition};
+  return {emptyState,normalizeRequest,planDue,transition,validateState:stateOK};
 }

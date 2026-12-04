@@ -12,6 +12,9 @@ test('dormant bundle is deterministic, V8 script syntax, no activation or queue 
   assert.equal(typeof c.Gas7Core.createCoordinatorCore,'function');
   assert.equal(typeof c.Gas7Storage.createSnapshotStore,'function');
   assert.equal(typeof c.Gas7Orchestration.createOrchestrator,'function');
+  assert.equal(typeof c.Gas7Cf1Coordinator.createCf1Coordinator,'function');
+  assert.equal(typeof c.Gas7Cf1Store.createCf1SnapshotStore,'function');
+  assert.equal(typeof c.Gas7Cf1Executor.createCf1ExecutorDescriptors,'function');
   assert.equal(c.Gas7Core.createCoordinatorCore().emptyState().revision,0);
   assert.deepEqual(JSON.parse(c.doGet({parameter:{op:'health'}})),{ok:true,service:'GAS7',mode:'DORMANT',sourceSha:sha,operational:false});
   assert.equal(JSON.parse(c.doGet({parameter:{op:'queue'}})).code,'DORMANT_DENIED');

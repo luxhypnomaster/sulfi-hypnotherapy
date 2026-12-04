@@ -8,7 +8,7 @@ export function createCf1Schedule(contract){
     return contract.occurrence({scheduleId,scope,timezone:"UTC+03:00",occurrenceKey:"d-"+localDate,dueAt,deadlineAt:dueAt+deadlineMinutes*60000,policyRevision});
   }
   function dueProjection(x,now){
-    if(!x||!x.occurrence||!nat(now)||!nat(x.validUntil)||x.operationType!=="backup.tick"||typeof x.targetRef!=="string"||typeof x.proofRef!=="string")fail("BACKUP_DUE_PROJECTION");
+    if(!x||!x.occurrence||!nat(now)||!nat(x.validUntil)||x.operationType!=="backup.tick"||typeof x.targetRef!=="string"||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(x.targetRef)||typeof x.proofRef!=="string"||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(x.proofRef))fail("BACKUP_DUE_PROJECTION");
     const o=contract.occurrence(x.occurrence);
     if(x.validUntil<=now)return {kind:"STALE",occurrence:o};
     const operationId="op-"+contract.digest({kind:"backup",scope:o.scope,scheduleId:o.scheduleId,occurrenceKey:o.occurrenceKey});
