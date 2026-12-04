@@ -52,7 +52,7 @@ export class RenewableAdmin {
   const consume=await this.stepUp.prepare(claims,action,proof);
   if(operation==='TRUST_SET'){
    const ctl=new TrustControl(this.repository,{ownerSubjects:this.ownerSubjects,clock:this.clock,
-    assertStepUp:(c,verified,q)=>consume(c,verified,actionOf(operation,q))});
+    assertCurrentBuildPolicy:this.catalog.assertCurrentBuildPolicy,assertStepUp:(c,verified,q)=>consume(c,verified,actionOf(operation,q))});
    return ctl.mutate(claims,request);
   }
   return this.repository.transaction(async c=>{

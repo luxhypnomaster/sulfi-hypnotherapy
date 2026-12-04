@@ -1,0 +1,9 @@
+// Local verifier build candidate
+// Upstream commit: ecf7a1c042be7a5810802078729a87d195234ea1
+// Google official verifier uses Java 21. No extra service or network listener.
+// Copy AttestationCli.kt to upstream src/main/kotlin and AttestationCliTest.kt
+// to src/test/kotlin in isolated CI, not as a modification of upstream.
+apply(plugin = "application")
+extensions.configure<org.gradle.api.plugins.JavaApplication> {
+ mainClass.set("alchemist.iam.AttestationCli")
+}

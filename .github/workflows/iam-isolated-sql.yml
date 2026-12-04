@@ -22,3 +22,34 @@ jobs:
       - run: node --version
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node --test research/iam/*.test.mjs
+
+  android-verifier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile pinned Google verifier and test official hardware fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          src="$GITHUB_WORKSPACE/server/alchemist/onreza26/research/iam/attestation-jvm"
+          dir="$RUNNER_TEMP/iam-keyattestation"
+          git init -q "$dir"
+          git -C "$dir" remote add origin https://github.com/android/keyattestation.git
+          git -C "$dir" fetch --depth 1 origin ecf7a1c042be7a5810802078729a87d195234ea1
+          git -C "$dir" checkout --detach FETCH_HEAD
+          test "$(git -C "$dir" rev-parse HEAD)" = ecf7a1c042be7a5810802078729a87d195234ea1
+          cp "$src/AttestationCli.kt" "$dir/src/main/kotlin/"
+          cp "$src/AttestationCliTest.kt" "$dir/src/test/kotlin/"
+          printf '\n' >> "$dir/build.gradle.kts"
+          cat "$src/application.gradle.kts.txt" >> "$dir/build.gradle.kts"
+          cd "$dir"
+          ./gradlew --no-daemon test --tests alchemist.iam.AttestationCliTest installDist
+          output=$(printf '{}' | java -Xmx96m -cp "$dir/build/install/keyattestation/lib/*" alchemist.iam.AttestationCli)
+          test "$output" = '{"status":"DENIED"}'
+          echo 'Pinned local verifier compiled; fixture and malformed input tests PASS'
