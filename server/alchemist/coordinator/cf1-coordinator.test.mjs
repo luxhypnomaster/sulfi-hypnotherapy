@@ -8,21 +8,25 @@ import {createCf1Diagnostics} from './cf1-diagnostics.mjs';
 import {createCf1Journal} from './cf1-journal.mjs';
 import {createCf1WakePlanner} from './cf1-wake.mjs';
 import {createCf1Coordinator} from './cf1-coordinator.mjs';
+import {createCf1Schedule} from './cf1-schedule.mjs';
+import {createCf1Notices} from './cf1-notices.mjs';
+import {createCf1ExecutorDescriptors} from './cf1-executor.mjs';
 const T=Date.UTC(2026,11,4,2), M=60000,H=60*M;
 const c=createCf1Contract(s=>createHash('sha256').update(s).digest('hex')),d=createCf1Diagnostics(c),j=createCf1Journal(c),w=createCf1WakePlanner(c);
+const schedule=createCf1Schedule(c),notices=createCf1Notices(c),adapter=createCf1ExecutorDescriptors(c);
 const profiles=['s1','s2','s3'].map(serverId=>({serverId,environment:'test',profileRevision:1,providerAdapterRef:'provider',allowedTargetRefs:['target'],conflictDomainRefs:[serverId==='s3'?'other-db':'shared-db'],capabilities:{'backup.tick':'SUPPORTED','recovery.redeploy':'SUPPORTED','planned.update':'SUPPORTED'},verificationProfileRef:'verify',schedulePolicyRef:'schedule'}));
 const executors=[{executorId:'exec',platform:'GITHUB',projectRef:'repo',trustedJobRef:'job',allowedOperations:['backup.tick','recovery.redeploy','planned.update'],capabilityStatus:'SUPPORTED',observedAt:T-1,validUntil:T+24*H}];
 const scope={incidentId:'i1',serverId:'s1',environment:'test',targetRef:'target',releaseSha:'a'.repeat(40)};
 function fixture(){
- let diagnosis='FAIL',allow=true,safe=true,archived=false;
+ let diagnosis='FAIL',allow=true,safe=true,archived=false,backupProjection=null;
  const ports={authority:{evaluate:(i,phase,now)=>allow?{decision:'ALLOW',intentFingerprint:i.intentFingerprint,principalRef:i.initiatorRef,policyRevision:i.policyRevision,coordinatorEpoch:1,authorityRevisionRef:'rev',proofRef:'proof',expiresAt:now+M,role:'OWNER'}:null,operator:(scope,action)=>({operatorDecision:action,scope,proofRef:'operator'})},
  evidence:{verifiedProbes:(scope,profile,now)=>d.requiredChecks.map(probeId=>({probeId,sourceRef:'diag',diagnosticRevision:'rev',targetRef:scope.targetRef,observedAt:now,validUntil:now+M,status:probeId==='app-ready'?diagnosis:'PASS',evidenceRef:'ev-'+probeId,reasonCode:'TEST'})),verifyNotice:(scope,noticeId,status)=>({scope,noticeId,status,proofRef:'notice'}),verifyEvent:e=>({eventDigest:c.digest(e),proofRef:'ev'}),verifyReceipt:r=>({receiptDigest:c.digest(r),proofRef:'receipt',safeReleaseProofRef:safe?r.safeReleaseProofRef:null})},
- journal:{verifyArchivedBatch:b=>archived?{batchDigest:b.batchDigest,sequence:b.toAnchor.sequence,hash:b.toAnchor.hash,proofRef:'archive'}:null}};
- const a=createCf1Coordinator({contract:c,core:createCoordinatorCore({cf1Controlled:true}),policy:createRecoveryPolicy(),diagnostics:d,journal:j,planner:w,ports,profiles,executors});
+ backup:{readDue:()=>backupProjection},journal:{verifyArchivedBatch:b=>archived?{batchDigest:b.batchDigest,sequence:b.toAnchor.sequence,hash:b.toAnchor.hash,proofRef:'archive'}:null}};
+ const a=createCf1Coordinator({contract:c,core:createCoordinatorCore({cf1Controlled:true}),policy:createRecoveryPolicy(),diagnostics:d,journal:j,planner:w,schedule,notices,ports,profiles,executors});
  let s=a.empty();let cas=true,loseReadback=false;
  const store={read:()=>JSON.parse(JSON.stringify(s)),compareAndSwap:(rev,next)=>{if(!cas||s.revision!==rev)return false;s=JSON.parse(JSON.stringify(next));if(loseReadback)throw Error('lost commit response');return true}};
  const apply=(cmd,now=T)=>a.apply(store,cmd,now,s.revision);
- return {a,apply,get s(){return store.read()},setDiagnosis:x=>diagnosis=x,setAllow:x=>allow=x,setSafe:x=>safe=x,setArchived:x=>archived=x,setCas:x=>cas=x,setLost:x=>loseReadback=x,store};
+ return {a,apply,get s(){return store.read()},setDiagnosis:x=>diagnosis=x,setAllow:x=>allow=x,setSafe:x=>safe=x,setArchived:x=>archived=x,setCas:x=>cas=x,setLost:x=>loseReadback=x,setBackup:x=>backupProjection=x,store};
 }
 function intent(serverId,operationId,operationType='backup.tick'){return {contractVersion:1,operationId,operationType,serverId,environment:'test',profileRevision:1,conflictDomainRefs:[serverId==='s3'?'other-db':'shared-db'],targetRef:'target',reasonCode:'DUE',requestedAt:T,initiatorRef:'scheduler',mode:'AUTO',policyRevision:1}}
 function send(f,op,at=T){const claim=f.apply({kind:'CLAIM',operationId:op,executorId:'exec'},at);return f.apply({kind:'BEGIN_SEND',operationId:op,fence:claim.fence,requestId:'req-'+op},at)}
@@ -74,7 +78,8 @@ test('recovery incident policy + existing queue share one committed revision',()
  const at=T+20*M;f.apply({kind:'EVENT',event:event(f,op,1,'FINAL_RECEIPT',receipt(f,op,at),at)},at);
  assert.equal(f.s.incidents[0].state.nextAt,at+2*H);
  assert.throws(()=>f.apply({kind:'PLAN_RECOVERY',incidentRef:ir,initiatorRef:'scheduler'},at+2*H-1),/RECOVERY_NOT_ELIGIBLE/);
- assert.equal(f.a.wakes(f.s,at).nextWakeAt,at+2*H);
+ assert.equal(f.a.wakes(f.s,at).ready.some(x=>x.phase==='NOTIFICATION'),true);
+ assert.equal(f.a.wakes(f.s,at+16*M).nextWakeAt,at+2*H);
  const op2=f.apply({kind:'PLAN_RECOVERY',incidentRef:ir,initiatorRef:'scheduler'},at+2*H).operationId;
  assert.notEqual(op,op2);f.setDiagnosis('PASS');assert.throws(()=>send(f,op2,at+2*H),/RECOVERY_RECHECK_DENIED/);
  f.apply({kind:'HEALTHY',incidentRef:ir},at+2*H);assert.equal(f.s.incidents[0].state.phase,'RESOLVED');
@@ -88,4 +93,51 @@ test('journal compaction requires readback and retains replay identity; wake gen
  assert.equal(w.plan([wake,{...wake,generation:2,nextWakeAt:T+M}],T).ready.length,0);
  assert.throws(()=>w.plan([wake,{...wake,nextWakeAt:T+M}],T),/WAKE_CONFLICT/);
  assert.deepEqual(w.plan([wake],T+2*M).missed,['x']);
+});
+
+test('incident identity does not reset attempt budget; only configured policy accepted',()=>{
+ const f=fixture(),ir=f.apply({kind:'OPEN_INCIDENT',scope}).incidentRef;
+ assert.equal(f.apply({kind:'OPEN_INCIDENT',scope}).incidentRef,ir);
+ assert.throws(()=>f.apply({kind:'OPEN_INCIDENT',scope:{...scope,releaseSha:'b'.repeat(40)}}),/INCIDENT_SCOPE_CONFLICT/);
+ assert.throws(()=>f.apply({kind:'OPEN_INCIDENT',scope:{...scope,incidentId:'i2'}}),/INCIDENT_ALREADY_OPEN/);
+ const g=fixture();assert.throws(()=>g.apply({kind:'OPEN_INCIDENT',scope,policy:{...createRecoveryPolicy().defaults(),fastWaitMinutes:1}}),/POLICY_NOT_CONFIGURED/);
+});
+test('absolute backup occurrence, stable ID, stale due proof and wake suppression',()=>{
+ const f=fixture(),scope={serverId:'s1',environment:'test'};
+ const occurrence=schedule.dailyOccurrence({scheduleId:'night',scope,localDate:'2026-12-04',localMinute:300,deadlineMinutes:60,policyRevision:1});
+ assert.equal(occurrence.dueAt,T);
+ assert.throws(()=>schedule.dailyOccurrence({scheduleId:'night',scope,localDate:'2026-02-30',localMinute:1,deadlineMinutes:60,policyRevision:1}));
+ const proj={occurrence,validUntil:T+H,operationType:'backup.tick',targetRef:'target',proofRef:'due-proof'};
+ f.setBackup(proj);assert.throws(()=>f.apply({kind:'PLAN_BACKUP',scope,scheduleId:'night',initiatorRef:'scheduler'},T-1),/BACKUP_NOT_DUE/);
+ assert.equal(f.a.wakes(f.s,T,20,[proj]).ready.length,1);
+ const op=f.apply({kind:'PLAN_BACKUP',scope,scheduleId:'night',initiatorRef:'scheduler'},T).operationId;
+ assert.equal(f.apply({kind:'PLAN_BACKUP',scope,scheduleId:'night',initiatorRef:'scheduler'},T+1).operationId,op);
+ assert.equal(f.a.wakes(f.s,T,20,[proj]).ready.length,0);
+ assert.throws(()=>f.apply({kind:'PLAN_BACKUP',scope,scheduleId:'night',initiatorRef:'scheduler'},T+H),/BACKUP_NOT_DUE/);
+ assert.equal(f.a.wakes(f.s,T+H,20,[proj]).backupAlerts[0].reason,'STALE');
+});
+test('notification projection: bounded delivery attempts, explicit receipt, full report',()=>{
+ const f=fixture(),ir=f.apply({kind:'OPEN_INCIDENT',scope}).incidentRef;
+ const proposal=()=>f.a.report(f.s,ir,T).notifications.find(x=>x.noticeId==='proposal');
+ assert.equal(proposal().nextAt,T);assert.equal(proposal().deliveryStatus,'PENDING');
+ f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'proposal',status:'ATTEMPTED'},T);
+ assert.equal(proposal().nextAt,T+3*M);
+ f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'proposal',status:'FAILED'},T+M);
+ assert.equal(proposal().deliveryStatus,'FAILED');
+ assert.throws(()=>f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'fake',status:'DELIVERED'},T+M),/NOTICE_UNKNOWN/);
+ f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'proposal',status:'DELIVERED'},T+2*M);
+ assert.equal(proposal().deliveryStatus,'DELIVERED');assert.equal(proposal().read,false);assert.equal(proposal().nextAt,null);
+ assert.equal(f.s.incidents[0].state.nextAt,T+7*M);
+ const g=fixture(),ir2=g.apply({kind:'OPEN_INCIDENT',scope}).incidentRef;assert.equal(g.a.report(g.s,ir2,T+15*M).notifications.find(x=>x.noticeId==='proposal').nextAt,null);
+});
+test('executor descriptor is read-only planning and binds operation and approved job',()=>{
+ const f=fixture();f.apply({kind:'ENQUEUE',intent:intent('s1','op1')});send(f,'op1');
+ const m=f.s.intents[0],job=f.s.queue.jobs[0];
+ const desc=adapter.descriptor({intent:m.intent,job,assignment:m,executorProfile:executors[0],coordinatorEpoch:1});
+ assert.equal(desc.kind,'CONTROLLED_DESCRIPTOR');assert.equal(adapter.lookupPlan(desc,null).kind,'LOOKUP_CORRELATED_OPERATION');
+ assert.equal(adapter.observe(desc,{binding:desc.inputs,trustedJobRef:'job',run,status:'completed'}).stage,'COMPLETED_UNVERIFIED');
+ assert.equal(adapter.observe(desc,{binding:{...desc.inputs,fence:99},trustedJobRef:'job',run,status:'completed'}).kind,'UNKNOWN');
+ assert.throws(()=>adapter.descriptor({intent:m.intent,job:{...job,status:'PREPARED'},assignment:m,executorProfile:executors[0],coordinatorEpoch:1}),/DESCRIPTOR_DENIED/);
+ const e=event(f,'op1',1,'RUNNING',{executor:run,stage:'RUNNING'});f.apply({kind:'EVENT',event:e},T+M);
+ assert.throws(()=>f.apply({kind:'EVENT',event:{...event(f,'op1',2,'RUNNING',{executor:run,stage:'RUNNING'}),sourceEpoch:2}},T+M),/SOURCE_EPOCH_CONFLICT/);
 });
