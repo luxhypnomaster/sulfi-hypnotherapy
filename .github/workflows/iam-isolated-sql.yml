@@ -72,5 +72,5 @@ jobs:
             -v "$bundle:/verifier:ro" \
             -v "$dir/build/classes/kotlin/test:/test-classes:ro" \
             -v "$dir/testdata/tegu/sdk36/TEE_EC_2026_ROOT.pem:/fixture.pem:ro" \
-            -v "$GITHUB_WORKSPACE/server/alchemist/onreza26:/app:ro" \
-            "$image" node /app/research/iam/packaging_benchmark.mjs /verifier /test-classes /fixture.pem
+            -v "$GITHUB_WORKSPACE/server:/server:ro" \
+            "$image" node /server/alchemist/onreza26/research/iam/packaging_benchmark.mjs /verifier /test-classes /fixture.pem
