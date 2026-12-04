@@ -74,3 +74,8 @@ jobs:
             -v "$dir/testdata/tegu/sdk36/TEE_EC_2026_ROOT.pem:/fixture.pem:ro" \
             -v "$GITHUB_WORKSPACE/server:/server:ro" \
             "$image" node /server/alchemist/onreza26/research/iam/packaging_benchmark.mjs /verifier /test-classes /fixture.pem
+
+          # Assemble a separate disabled candidate package; no deploy.
+          cd "$GITHUB_WORKSPACE/server/alchemist/onreza26"
+          node build.mjs
+          bash "$src/assemble-candidate.sh" "$PWD/dist" "$bundle" "$RUNNER_TEMP/iam-server-candidate"
