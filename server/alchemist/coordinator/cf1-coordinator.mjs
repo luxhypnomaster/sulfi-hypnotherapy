@@ -2,7 +2,7 @@
 export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal,planner,schedule,notices,ports,profiles,executors,recoveryPolicy=policy.defaults(),coordinatorEpoch=1}){
   const fail=k=>{throw Error(k)},check=(ok,k)=>{if(!ok)fail(k)},copy=x=>JSON.parse(JSON.stringify(x));
   const nat=x=>Number.isSafeInteger(x)&&x>=0, pos=x=>nat(x)&&x>0, id=x=>typeof x==="string"&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(x);
-  const active=new Set(["PREPARED","CLAIMED","DISPATCHED","UNKNOWN"]),sent=new Set(["CLAIMED","DISPATCHED","UNKNOWN"]),terminal=new Set(["PASS","FAIL","CANCELLED"]);
+  const active=new Set(["PREPARED","CLAIMED","DISPATCHED","UNKNOWN"]),sent=new Set(["CLAIMED","DISPATCHED","UNKNOWN"]),terminal=new Set(["PASS","FAIL","CANCELLED","NOT_EXECUTED","REJECTED","CANCELLED_REMOTE"]),remoteFinal=new Set(["PASS","FAIL","NOT_EXECUTED","REJECTED","CANCELLED_REMOTE"]);
   const rank={ACCEPTED:0,QUEUED:1,RUNNING:2,WAITING:2,COMPLETED_UNVERIFIED:3};
   const profileList=profiles.map(c.server),executorList=executors.map(c.executor),configuredPolicy=policy.policy(recoveryPolicy);
   check(pos(coordinatorEpoch)&&new Set(profileList.map(p=>p.serverId+":"+p.environment)).size===profileList.length&&new Set(executorList.map(e=>e.executorId)).size===executorList.length,"REGISTRY_INVALID");
@@ -25,11 +25,11 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
       if(j.fence!==null){check(!fences.has(j.fence),"STATE_FENCE_CONFLICT");fences.add(j.fence)}
       if(active.has(j.status)){check(scopes(s,m).length===0&&id(m.executorId)&&id(m.authorityRevisionRef)&&nat(j.nextCheckAt),"STATE_DOMAIN_CONFLICT")}
       if(j.status==="PREPARED")check(m.sendAt===null&&m.requestId===null,"STATE_PREPARED");
-      if(sent.has(j.status)||["PASS","FAIL"].includes(j.status)){
+      if(sent.has(j.status)||remoteFinal.has(j.status)){
         check(id(m.requestId)&&nat(m.sendAt)&&m.sendAt<=j.updatedAt&&id(m.executorId)&&!requestIds.has(m.requestId),"STATE_SEND");requestIds.add(m.requestId);
       }
       if(["QUEUED","CANCELLED"].includes(j.status))check(j.fence===null&&m.sendAt===null&&m.requestId===null,"STATE_UNSENT");
-      if(["PASS","FAIL"].includes(j.status)){const r=c.receipt(m.finalReceipt);check(r.operationId===i.operationId&&r.intentFingerprint===intentFingerprint&&r.fence===j.fence&&r.outcome===j.status&&r.safeReleaseProofRef!==null&&j.receipt?.receiptId===r.receiptId,"STATE_FINAL")}
+      if(remoteFinal.has(j.status)){const r=c.receipt(m.finalReceipt);check(r.operationId===i.operationId&&r.intentFingerprint===intentFingerprint&&r.fence===j.fence&&(r.outcome==="CANCELLED"?"CANCELLED_REMOTE":r.outcome)===j.status&&r.safeReleaseProofRef!==null&&j.receipt?.receiptId===r.receiptId,"STATE_FINAL")}
       if(m.incidentRef){const ir=incident(s,m.incidentRef);check(i.operationId===c.recoveryId(ir.state.scope,m.attempt)&&m.localAttemptId===ir.state.scope.incidentId+"-attempt-"+m.attempt,"STATE_INCIDENT_REF");}
       if(i.operationType==="backup.tick"&&i.mode==="AUTO"){
         check(m.scheduleBinding&&m.scheduleBinding.scope&&c.sameScope(m.scheduleBinding.scope,i)&&m.scheduleBinding.policyRevision===i.policyRevision&&m.scheduleBinding.dueAt===i.requestedAt&&i.operationId==="op-"+c.digest({kind:"backup",scope:m.scheduleBinding.scope,scheduleId:m.scheduleBinding.scheduleId,occurrenceKey:m.scheduleBinding.occurrenceKey}),"STATE_BACKUP_BINDING");
@@ -187,7 +187,8 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
       const prior=s.events.filter(x=>x.sourceKey===key);check(!prior.some(x=>x.sequence===e.sourceSequence),"EVENT_SEQUENCE_CONFLICT");
       const stale=prior.some(x=>x.sequence>e.sourceSequence);
       s.events.push({eventId:e.eventId,digest:h,sourceKey:key,sequence:e.sourceSequence});m.sourceEpoch=e.sourceEpoch;
-      let ignored=stale;
+      // A delayed final receipt is evidence, not progress; never discard it solely due to sequence.
+      let ignored=stale&&e.eventType!=="FINAL_RECEIPT";
       if(terminal.has(j.status)){
         // Late progress cannot regress a terminal job; a new incompatible receipt is not ACKed.
         if(e.eventType==="FINAL_RECEIPT")check(m.finalReceipt&&c.digest(m.finalReceipt)===c.digest(e.payload),"TERMINAL_RECEIPT_CONFLICT");
@@ -205,18 +206,20 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
           else m.provider=copy(e.payload);
         }else if(e.eventType==="FINAL_RECEIPT"){
           const r=c.receipt(e.payload);
-          check(r.operationId===i.operationId&&c.sameScope(r.scope,i)&&r.intentFingerprint===i.intentFingerprint&&r.coordinatorEpoch===coordinatorEpoch&&r.fence===j.fence&&r.observedAt>=m.sendAt&&r.issuedAt<=now&&r.executorRefs.length===1&&sameExecutor(m,r.executorRefs[0]),"RECEIPT_BINDING");
+          check(r.operationId===i.operationId&&c.sameScope(r.scope,i)&&r.intentFingerprint===i.intentFingerprint&&r.coordinatorEpoch===coordinatorEpoch&&r.fence===j.fence&&r.observedAt>=m.sendAt&&r.issuedAt<=now&&r.authorityRevisionRef===m.authorityRevisionRef&&(r.executorRefs.length===1&&sameExecutor(m,r.executorRefs[0])||r.executorRefs.length===0&&["NOT_EXECUTED","REJECTED"].includes(r.outcome)&&!m.runRef&&!m.provider),"RECEIPT_BINDING");
           const rp=ports?.evidence?.verifyReceipt?.(copy(r),{intentFingerprint:i.intentFingerprint,executorId:m.executorId,trustedJobRef:executor(m.executorId).trustedJobRef,targetRef:i.targetRef,profileRevision:i.profileRevision});
           check(rp&&rp.receiptDigest===c.digest(r)&&id(rp.proofRef),"RECEIPT_UNVERIFIED");
-          const ref="run-"+c.digest(r.executorRefs[0]);check(!m.runRef||m.runRef===ref,"EXECUTOR_RUN_CONFLICT");m.runRef=ref;
+          const ref=r.executorRefs.length?"run-"+c.digest(r.executorRefs[0]):"no-run-"+c.digest({operationId:i.operationId,requestId:m.requestId,fence:j.fence});check(!m.runRef||m.runRef===ref,"EXECUTOR_RUN_CONFLICT");
           if(m.pendingReceipt)check(m.pendingReceipt.receiptId===r.receiptId&&m.pendingReceipt.outcome===r.outcome,"PENDING_RECEIPT_CONFLICT");
-          const complete=["PASS","FAIL"].includes(r.outcome)&&r.safeReleaseProofRef!==null&&rp.safeReleaseProofRef===r.safeReleaseProofRef;
+          const nonstandard=!["PASS","FAIL"].includes(r.outcome);
+          const noFurtherEffect=!nonstandard||(rp.noFurtherEffect===true&&rp.receiverFenceClosed===true&&rp.requestId===m.requestId&&id(rp.nonexecutionProofRef)&&(!["NOT_EXECUTED","REJECTED"].includes(r.outcome)||rp.noEffectOccurred===true));
+          const complete=r.safeReleaseProofRef!==null&&rp.safeReleaseProofRef===r.safeReleaseProofRef&&noFurtherEffect;
           const healthy=r.outcome!=="PASS"||i.operationType!=="recovery.redeploy"||Object.values(r.postcheckSummary).every(x=>x==="PASS");
-          if(!complete||!healthy){m.pendingReceipt=copy(r);setUnknown(s,m,j,now)}
+          if(!complete||!healthy){m.pendingReceipt=copy(r);if(r.executorRefs.length)m.runRef=ref;setUnknown(s,m,j,now)}
           else{
-            const legacy={receiptId:r.receiptId,jobId:j.id,fence:j.fence,operation:i.operationType,serverId:i.serverId,environment:i.environment,status:r.outcome,runRef:ref,final:true};
-            queueApply(s,{type:"RESOLVE",jobId:j.id,fence:j.fence,receipt:legacy},{verifiedReceipt:{...legacy,verified:true,safeToRelease:true}},now);
-            m.finalReceipt=copy(r);m.pendingReceipt=null;
+            const legacy={receiptId:r.receiptId,jobId:j.id,fence:j.fence,operation:i.operationType,serverId:i.serverId,environment:i.environment,status:r.outcome==="CANCELLED"?"CANCELLED_REMOTE":r.outcome,runRef:ref,final:true};
+            queueApply(s,{type:"RESOLVE",jobId:j.id,fence:j.fence,receipt:legacy},{verifiedReceipt:{...legacy,verified:true,safeToRelease:true,noFurtherEffect}},now);
+            m.runRef=ref;m.finalReceipt=copy(r);m.pendingReceipt=null;
             if(m.incidentRef){const ir=incident(s,m.incidentRef);ir.state=policy.transition(ir.state,{kind:"FINAL",operationId:m.localAttemptId,outcome:r.outcome},now,ir.state.revision,{finalReceipt:{scope:ir.state.scope,operationId:m.localAttemptId,receiptId:r.receiptId,safeReleaseProofRef:r.safeReleaseProofRef,completedAt:r.observedAt,outcome:r.outcome}})}
           }
         }else if(e.eventType==="ERROR")setUnknown(s,m,j,now);
@@ -226,12 +229,19 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
       s.journal=journal.compact(s.journal,cmd.count,ports?.journal);out={kind:"COMPACTED",anchor:s.journal.anchor};summary={...summary,anchorSequence:s.journal.anchor.sequence};
     }else fail("CF1_COMMAND");
     if(!changed)return {state,changed:false,result:out};
-    s.journal=journal.append(s.journal,summary);s.revision++;check(nat(s.revision),"REVISION_RANGE");validate(s);return {state:s,changed:true,result:out};
+    s.journal=journal.append(s.journal,summary);s.revision++;check(nat(s.revision),"REVISION_RANGE");
+    // Reserve terminal-event slots before accepting other writes. Optional progress
+    // must not consume capacity earmarked for already prepared/sent operations.
+    const outstanding=s.queue.jobs.filter(j=>active.has(j.status)).length;
+    check(s.journal.records.length+2*outstanding+1<=256&&s.events.length+outstanding<=256,"TERMINAL_RESERVE");
+    validate(s);return {state:s,changed:true,result:out};
   }
   function apply(store,cmd,now,expectedRevision){
     const before=store.read();check(before&&before.revision===expectedRevision,"CF1_REVISION");
     const t=transition(before,cmd,now,expectedRevision);
-    if(t.changed){check(store.compareAndSwap(expectedRevision,t.state)===true,"CAS_UNCERTAIN");check(JSON.stringify(store.read())===JSON.stringify(t.state),"COMMIT_READBACK_UNCERTAIN")}
+    if(t.changed){
+      if(typeof store.checkCapacity==="function")store.checkCapacity(t.state);
+      check(store.compareAndSwap(expectedRevision,t.state)===true,"CAS_UNCERTAIN");check(JSON.stringify(store.read())===JSON.stringify(t.state),"COMMIT_READBACK_UNCERTAIN")}
     return t.result;
   }
   function wakes(s,now,limit=20,verifiedBackupProjections=[]){

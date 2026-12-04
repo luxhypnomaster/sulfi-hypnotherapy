@@ -102,12 +102,12 @@ export function createRecoveryPolicy() {
     }
     if(event.kind==="FINAL"){
       const p=verified.finalReceipt;
-      if(!["ATTEMPT_ACTIVE","UNKNOWN"].includes(s.phase)||!a||a.operationId!==event.operationId||!scopeMatches(s,p?.scope)||p.operationId!==a.operationId||!id(p.receiptId)||!id(p.safeReleaseProofRef)||!nat(p.completedAt)||p.completedAt<a.startedAt||p.completedAt>now||!["PASS","FAIL"].includes(p.outcome)||p.outcome!==event.outcome)fail("FINAL_SAFE_RECEIPT_REQUIRED");
+      if(!["ATTEMPT_ACTIVE","UNKNOWN"].includes(s.phase)||!a||a.operationId!==event.operationId||!scopeMatches(s,p?.scope)||p.operationId!==a.operationId||!id(p.receiptId)||!id(p.safeReleaseProofRef)||!nat(p.completedAt)||p.completedAt<a.startedAt||p.completedAt>now||!["PASS","FAIL","NOT_EXECUTED","REJECTED","CANCELLED"].includes(p.outcome)||p.outcome!==event.outcome)fail("FINAL_SAFE_RECEIPT_REQUIRED");
       a.finishedAt=p.completedAt;a.outcome=p.outcome;a.receiptId=p.receiptId;
       if(p.outcome==="PASS"){s.phase="RESOLVED";s.nextAt=null;}
-      else if(s.cancel){s.phase="CANCELLED";s.nextAt=null;}
+      else if(s.cancel||p.outcome==="CANCELLED"){s.phase="CANCELLED";s.nextAt=null;}
       else if(s.attempts.length>=s.policy.maxAttempts){s.phase="EXHAUSTED";s.nextAt=null;}
-      else{s.phase="RETRY_WAIT";s.nextAt=add(p.completedAt,s.policy.retryMinutes*MIN);}
+      else{s.phase="RETRY_WAIT";s.nextAt=add(p.completedAt,s.policy.retryMinutes*MIN);if(p.outcome==="REJECTED")s.hold=true;}
       record(s,"ATTEMPT_RESULT",now,{attempt:a.number,outcome:a.outcome,nextAt:s.nextAt});
       if(s.phase==="RESOLVED"||s.phase==="EXHAUSTED"||s.phase==="CANCELLED")s.history.push({kind:"INCIDENT_"+s.phase,at:now});
       return s;

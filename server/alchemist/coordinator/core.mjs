@@ -3,6 +3,7 @@ export function createCoordinatorCore({cf1Controlled=false}={}) {
   const OPS = new Set(["backup.tick","backup.create","backup.verify","backup.restore-test","backup.maintenance","recovery.redeploy","recovery.restore","recovery.failover"]);
   // Only the isolated CF1 aggregate opts into planned work; legacy entry stays unchanged.
   if(cf1Controlled===true) for(const op of ["planned.update","planned.test","planned.maintenance"]) OPS.add(op);
+  const FINAL = new Set(["PASS","FAIL",...(cf1Controlled?["NOT_EXECUTED","REJECTED","CANCELLED_REMOTE"]:[])]);
   const MAY_HAVE_SENT = new Set(["CLAIMED","DISPATCHED","UNKNOWN"]);
   const ACTIVE = new Set(["PREPARED",...MAY_HAVE_SENT]);
   const STAGES = new Set(["ACCEPTED","QUEUED","RUNNING","WAITING","COMPLETED_UNVERIFIED"]);
@@ -20,7 +21,7 @@ export function createCoordinatorCore({cf1Controlled=false}={}) {
     if (!obj(s)||s.version!==1||!time(s.revision)||!Number.isSafeInteger(s.nextFence)||s.nextFence<1||!Array.isArray(s.jobs)) FAIL("INVALID_STATE");
     const keys=new Set(), active=[];
     for (const j of s.jobs) {
-      if(!obj(j)||!scope(j.request)||!id(j.request.requestId)||!OPS.has(j.request.operation)||j.id!==key(j.request)||keys.has(j.id)||!["QUEUED","PREPARED","CLAIMED","DISPATCHED","UNKNOWN","PASS","FAIL","CANCELLED"].includes(j.status)||!Number.isSafeInteger(j.policyRevision)||j.policyRevision<1) FAIL("INVALID_STATE_JOB");
+      if(!obj(j)||!scope(j.request)||!id(j.request.requestId)||!OPS.has(j.request.operation)||j.id!==key(j.request)||keys.has(j.id)||!(["QUEUED","PREPARED","CLAIMED","DISPATCHED","UNKNOWN","CANCELLED"].includes(j.status)||FINAL.has(j.status))||!Number.isSafeInteger(j.policyRevision)||j.policyRevision<1) FAIL("INVALID_STATE_JOB");
       keys.add(j.id);
       if(j.fence!==null && (!Number.isSafeInteger(j.fence)||j.fence<1||j.fence>=s.nextFence)) FAIL("INVALID_STATE_FENCE");
       if(ACTIVE.has(j.status)){if(j.fence===null||active.some(a=>sameScope(a,j.request))) FAIL("INVALID_STATE_ACTIVE");active.push(j.request);}
@@ -136,12 +137,13 @@ export function createCoordinatorCore({cf1Controlled=false}={}) {
       const v=event.receipt;
       // verifiedReceipt is a separately verified observation, not an HTTP acceptance.
       const proof=ctx.verifiedReceipt;
-      if(!obj(v)||!obj(proof)||proof.verified!==true||proof.receiptId!==v.receiptId||proof.jobId!==j.id||proof.fence!==j.fence||proof.status!==v.status||proof.runRef!==v.runRef||!id(v.receiptId,128)||v.jobId!==j.id||v.fence!==j.fence||v.operation!==j.request.operation||!sameScope(v,j.request)||!["PASS","FAIL"].includes(v.status)||v.final!==true||proof.safeToRelease!==true||!id(v.runRef,128)||(j.runRef!==null&&v.runRef!==j.runRef))FAIL("FINAL_RECEIPT_REQUIRED");
-      if(["PASS","FAIL"].includes(j.status)){
+      if(!obj(v)||!obj(proof)||proof.verified!==true||proof.receiptId!==v.receiptId||proof.jobId!==j.id||proof.fence!==j.fence||proof.status!==v.status||proof.runRef!==v.runRef||!id(v.receiptId,128)||v.jobId!==j.id||v.fence!==j.fence||v.operation!==j.request.operation||!sameScope(v,j.request)||!FINAL.has(v.status)||v.final!==true||proof.safeToRelease!==true||!id(v.runRef,128)||(j.runRef!==null&&v.runRef!==j.runRef))FAIL("FINAL_RECEIPT_REQUIRED");
+      if(FINAL.has(j.status)){
         if(JSON.stringify(j.receipt)!==JSON.stringify(v))FAIL("RECEIPT_CONFLICT");
         return done(j,false);
       }
       if(!MAY_HAVE_SENT.has(j.status))FAIL("NOT_ACTIVE");
+      if(!["PASS","FAIL"].includes(v.status)&&proof.noFurtherEffect!==true)FAIL("NONEXECUTION_PROOF_REQUIRED");
       j.runRef=v.runRef;j.receipt=copy(v);j.status=v.status;j.updatedAt=now;j.nextCheckAt=null;j.remoteStage=null;return done(j);
     }
     FAIL("UNKNOWN_EVENT");

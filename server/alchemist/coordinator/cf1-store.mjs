@@ -24,10 +24,18 @@ export function createCf1SnapshotStore(port,{validate,prefix="gas7.cf1.v2.",maxC
       const observed=load();if(JSON.stringify(observed.head)!==JSON.stringify(h)||JSON.stringify(observed.state)!==raw)fail("CF1_COMMIT_READBACK");
     }catch{fail("CF1_STORE_WRITE_UNCERTAIN")}
   }
+  function checkCapacity(next){
+    const raw=JSON.stringify(next),outstanding=next.queue.jobs.filter(j=>["PREPARED","CLAIMED","DISPATCHED","UNKNOWN"].includes(j.status)).length;
+    // Conservative ASCII-equivalent allowance for full bounded receipt, event,
+    // duplicate snapshot receipt, incident result and control record per active job.
+    // Actual GAS quota/UTF-8 overhead still requires protected measurement.
+    if(chunks(raw).length+24*outstanding>maxChunks)fail("CF1_TERMINAL_BYTE_RESERVE");
+  }
   return {
+    checkCapacity,
     initialize:state=>port.withLock(()=>{if(port.keys().some(k=>k.startsWith(prefix)))fail("CF1_STATE_ALREADY_OR_PARTIAL");if(state.revision!==0)fail("CF1_GENESIS_REVISION");save(state);return load().state}),
     read:()=>port.withLock(()=>load().state),
     checkpoint:()=>port.withLock(()=>load()),
-    compareAndSwap:(expected,next)=>port.withLock(()=>{const s=load().state;if(s.revision!==expected)return false;if(!nat(expected)||next.revision!==expected+1)fail("CF1_CAS_REVISION");save(next);return true})
+    compareAndSwap:(expected,next)=>port.withLock(()=>{const s=load().state;if(s.revision!==expected)return false;if(!nat(expected)||next.revision!==expected+1)fail("CF1_CAS_REVISION");checkCapacity(next);save(next);return true})
   };
 }
