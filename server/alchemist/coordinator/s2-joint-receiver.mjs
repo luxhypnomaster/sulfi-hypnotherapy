@@ -106,6 +106,7 @@ export function createS2JointReceiver({contract:c,createExchange,adapter,iam,ver
             check(closure.status==="CLOSURE_VERIFIED_NOT_COMMITTED"&&closure.envelopeDigest===v.envelopeDigest,"JOINT_CLOSURE_REQUIRED");
             expiresAt=Math.min(expiresAt,closure.expiresAt,providerProof.expiresAt);
           }
+          check(command.planTime>=packet.envelopePacket.value.issuedAt&&command.planTime>=packet.permitPacket.value.issuedAt,"JOINT_PLAN_TIME");
           const plan=deterministicPlan(before,project,closure,command.planTime,now);
           pair=iam.verifyMutationPair({verifier,profile:p,messagePacket:packet,transitionPacket:full(command.transitionPacket,authority,current),transition:plan.transition,anchor:before.anchor,nextState:plan.state,planTime:command.planTime});
           check(!m.markerIds.includes(pair.guard.proofRef),"JOINT_MARKER_ID_COLLISION");
@@ -134,14 +135,15 @@ export function createS2JointReceiver({contract:c,createExchange,adapter,iam,ver
       m.floor=copy(current.head);m.challenges.push(sec.consumeChallenge);m.revision++;
       check(m.challenges.length+(m.domainHeld?3:0)<=128&&m.messages.length+(m.domainHeld?2:0)<=64&&m.permits.length+(m.domainHeld?3:0)<=128&&m.receipts.length+(m.domainHeld?2:0)<=64&&m.markerIds.length<=16,"JOINT_CAPACITY");
       check(clockSec()<expiresAt,"JOINT_EXPIRED_BEFORE_COMMIT");
-      const request={namespace,expectedAnchor:before.anchor,expectedMetadataDigest:before.metadataDigest,expectedAuthorityHeadDigest:D(current.head),expectedFloorDigest:D(before.metadata.floor),challenge:current.challenge,nextRevision:nextState.revision,nextDigest:D(nextState),nextMetadataDigest:D(m),expiresAt,mode:command.kind,actionDigest:v.envelopeDigest,messagePermitId:v.permitId,transitionPermitId:sec.transitionPermitId,markerAuthorizationId:markerAuth?.authorizationId??null,providerProofRef:providerProof?.proofRef??null,closureProofRef:closure?.proofRef??null};
+      const request={namespace,expectedAnchor:before.anchor,expectedMetadataDigest:before.metadataDigest,expectedAuthorityHeadDigest:D(current.head),expectedFloorDigest:D(before.metadata.floor),challenge:current.challenge,nextRevision:nextState.revision,nextDigest:D(nextState),nextMetadataDigest:D(m),expiresAt,mode:command.kind,planTime:pair?command.planTime:null,actionDigest:v.envelopeDigest,messagePermitId:v.permitId,transitionPermitId:sec.transitionPermitId,markerAuthorizationId:markerAuth?.authorizationId??null,providerProofRef:providerProof?.proofRef??null,closureProofRef:closure?.proofRef??null};
       // Backend must independently recheck all current guards, exact authorized
       // transition, evidence and global uniqueness in ONE serialization boundary.
       // No response on ambiguous commit or failed readback.
-      const committed=await tx.commitGuarded({request,requestDigest:D(request),nextState:copy(nextState),nextMetadata:copy(m),verified:v,pair,markerAuth,closure,providerProof});
+      const evidence={messagePacket:copy(command.messagePacket),transitionPacket:pair?copy(command.transitionPacket):null,currentProof:copy(authority.currentProof),registryPacket:copy(authority.registryPacket),retired:copy(authority.retired),closurePacket:closure?copy(command.closurePacket):null};
+      const committed=await tx.commitGuarded({request,requestDigest:D(request),nextState:copy(nextState),nextMetadata:copy(m),evidence,verified:v,pair,markerAuth,closure,providerProof});
       check(committed?.kind==="COMMITTED"&&committed.requestDigest===D(request)&&id(committed.proofRef),"JOINT_COMMIT_UNKNOWN");
       const actual=validateRead(await tx.readVerifiedState(namespace));
-      check(actual.anchor.revision===nextState.revision&&actual.anchor.stateDigest===D(nextState)&&actual.metadataDigest===D(m)&&same(actual.metadata,m)&&same(actual.state,nextState)&&(nextState.revision!==before.state.revision||same(actual.anchor,before.anchor)),"JOINT_READBACK_UNKNOWN");
+      check(actual.anchor.revision===nextState.revision&&actual.anchor.stateDigest===D(nextState)&&actual.metadataDigest===D(m)&&same(actual.metadata,m)&&same(actual.state,nextState)&&(nextState.revision===before.state.revision?same(actual.anchor,before.anchor):actual.anchor.anchorRef!==before.anchor.anchorRef),"JOINT_READBACK_UNKNOWN");
       return result;
     });
   }

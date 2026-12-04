@@ -42,7 +42,8 @@ export function buildDormant(sourceSha){
     +moduleSource('s2-github-adapter.mjs','Gas7S2GithubAdapter',[],['createS2GithubAdapter'])
     +moduleSource('s2-synthetic-exchange.mjs','Gas7S2SyntheticExchange',[],['createS2SyntheticExchange'])
     +moduleSource('s2-wire-receiver.mjs','Gas7S2WireReceiver',[],['createS2WireReceiver'])
-    +moduleSource('s2-provider-binding.mjs','Gas7S2ProviderBinding',[],['createS2ProviderBinding']);
+    +moduleSource('s2-provider-binding.mjs','Gas7S2ProviderBinding',[],['createS2ProviderBinding'])
+    +moduleSource('s2-joint-receiver.mjs','Gas7S2JointReceiver',[],['createS2JointReceiver']);
   // Intentionally no activation path. No access to queue, properties, network, or secrets.
   const runtime='var GAS7_RELEASE = '+JSON.stringify(sourceSha)+';\n'+
     'function gas7Json_(v){return ContentService.createTextOutput(JSON.stringify(v)).setMimeType(ContentService.MimeType.JSON);}\n'+

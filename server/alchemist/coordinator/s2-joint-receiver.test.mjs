@@ -25,7 +25,7 @@ const run={workflowId:f.profile.workflowId,runId:'12',runAttempt:1,jobId:'34'};
 function fixture(){
  let time=1000,state=clone(f.expected.empty),floor=clone(initialHead),latest=clone(initialHead),observed=clone(initialHead);
  let metadata={revision:0,nextFence:4,floor:clone(floor),challenges:[],messages:[],permits:[],receipts:[],markerIds:[],admission:null,pending:null,markerLink:null,domainHeld:false,closure:null};
- let challenge=null,missing=false,lose=false,deny=false,changeAtCommit=false,markerAllowed=true,providerAllowed=true,providerRun=clone(run),badReadback=false,freezeChallenge=false;
+ let challenge=null,missing=false,lose=false,deny=false,changeAtCommit=false,markerAllowed=true,providerAllowed=true,providerRun=clone(run),badReadback=false,failNextReadback=false,freezeChallenge=false;
  const anchor=()=>({namespace,revision:state.revision,stateDigest:D(state),anchorRef:'anchor-'+state.revision});
  const receiver=()=>createS2JointReceiver({contract:c,adapter:createS2GithubAdapter(c),createExchange:createS2SyntheticExchange,iam,verifier:new MachineVerifier({registryRootPem:f.registryRootPem,expectedAudience:'fixture-receiver',wireVersion:2,clock:()=>time}),profile:f.profile,namespace,trust,clockSec:()=>time});
  let active=false;
@@ -44,6 +44,7 @@ function fixture(){
       // Fixture only, serialized in memory. Not a real independent backend.
       if(x.nextState.revision!==state.revision)assert.equal(x.nextState.revision,state.revision+1);
       state=clone(x.nextState);metadata=clone(x.nextMetadata);floor=clone(metadata.floor);challenge.state='CONSUMED';
+      if(failNextReadback){badReadback=true;failNextReadback=false;}
       if(lose)throw Error('lost commit response');
       return {kind:'COMMITTED',requestDigest:x.requestDigest,proofRef:'fixture-commit'};
     }
@@ -61,7 +62,7 @@ function fixture(){
    return signed('CLOSURE',{version:1,kind:'CLOSURE',outcome:expected.outcome,binding:expected.binding,authorityHeadDigest:D(latest),receiverHeadDigest:expected.receiverHeadDigest,evidenceRef:'fixture-closure',noEffectOccurred:true,noFurtherEffect:true,receiverFenceClosed:true,issuedAt:time,expiresAt:time+20},closer);
  }
  const final=(proof=closure())=>send('final',{transitionPacket:clone(f.packets.finalTransition),planTime:1001,closurePacket:proof});
- return {hello,ack,marker,final,send,closure,get state(){return clone(state)},get meta(){return clone(metadata)},get anchor(){return anchor()},time:x=>time=x,lose:x=>lose=x,deny:x=>deny=x,missing:x=>missing=x,changeAtCommit:x=>changeAtCommit=x,markerAllowed:x=>markerAllowed=x,providerAllowed:x=>providerAllowed=x,providerRun:x=>providerRun=x,freezeChallenge:x=>freezeChallenge=x,staleFloor:()=>floor={...floor,sequence:floor.sequence+1},latestOnly:()=>latest={...latest,sequence:latest.sequence+1}};
+ return {hello,ack,marker,final,send,closure,get state(){return clone(state)},get meta(){return clone(metadata)},get anchor(){return anchor()},time:x=>time=x,lose:x=>lose=x,deny:x=>deny=x,missing:x=>missing=x,changeAtCommit:x=>changeAtCommit=x,markerAllowed:x=>markerAllowed=x,providerAllowed:x=>providerAllowed=x,providerRun:x=>providerRun=x,freezeChallenge:x=>freezeChallenge=x,failReadback:x=>failNextReadback=x,clearReadback:()=>badReadback=false,staleFloor:()=>floor={...floor,sequence:floor.sequence+1},latestOnly:()=>latest={...latest,sequence:latest.sequence+1}};
 }
 test('exact IAM v2 pin, HELLO/ACK/STATUS/marker/FINAL reproduce fixed business vectors',async()=>{
  const x=fixture();assert.equal(D(f.expected.empty),f.transitions.hello.expectedAnchor.stateDigest);
@@ -97,4 +98,26 @@ test('latest/floor mismatch, missing state, replayed challenge, wrong permit and
 });
 test('STATUS on missing admission is read-only and its duplicate never changes historical snapshot',async()=>{
  const x=fixture(),a=x.anchor;const s=await x.send('status');assert.deepEqual(s.value,{kind:'NOT_FOUND_UNPROVEN'});assert.deepEqual(x.anchor,a);await x.hello();const d=await x.send('status');assert.deepEqual(d.value,s.value);assert.equal(x.state.revision,1);
+});
+
+test('lost marker response leaves the domain held and final requires the committed marker',async()=>{
+ const x=fixture();await x.hello();await x.ack();x.time(1001);
+ x.lose(true);await assert.rejects(x.marker(),/lost commit response/);x.lose(false);
+ assert.equal(x.state.revision,1);assert.equal(x.meta.pending.kind,'CLOSURE_PENDING');assert.equal(x.meta.domainHeld,true);
+ await assert.rejects(x.marker(),/JOINT_MARKER_STATE/);
+ const status=await x.send('status');assert.equal(status.value.finalReceipt,null);
+ await x.final();assert.equal(x.state.revision,2);assert.equal(x.meta.domainHeld,false);
+});
+test('expired closure proof cannot release domain even with still-current signed message and transition',async()=>{
+ const x=fixture();await x.hello();await x.ack();x.time(1001);await x.marker();
+ const old=x.closure();x.time(1022);
+ await assert.rejects(x.final(old),{code:'S2AE_FRESHNESS'});
+ assert.equal(x.meta.domainHeld,true);assert.equal(x.state.revision,1);
+ await x.final();assert.equal(x.meta.domainHeld,false);
+});
+test('commit without verified readback yields no receipt, current lookup recovers saved result',async()=>{
+ const x=fixture();x.failReadback(true);await assert.rejects(x.hello(),/JOINT_STATE_UNKNOWN/);
+ x.clearReadback();assert.equal(x.state.revision,1);
+ const r=await x.send('status');assert.deepEqual(r.value.ackReceipt,f.expected.after.exchange.ack);
+ assert.equal(x.state.revision,1);
 });
