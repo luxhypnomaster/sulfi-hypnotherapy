@@ -44,7 +44,10 @@ jobs:
         run: flutter test --dart-define=SULFI_EDITION=client --dart-define=SULFI_P22_ADMIN_IAM_WRITES=true test/mvp21_g8_iam_permission_test.dart --plain-name 'G8 IAM write default off and CLIENT build cannot send mutation'
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.19.0'
+          node-version-file: server/alchemist/onreza26/.node-version
+      - name: Verify Protocol22 runtime contract
+        run: node runtime-check.mjs --runner
+        working-directory: server/alchemist/onreza26
       - run: npm ci --no-audit --no-fund
         working-directory: server/alchemist/onreza26
       - name: Real authorized loopback IAM and SQL receipt tests
