@@ -1,0 +1,17 @@
+# Isolated test branch only. Never merge this file into integration.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "api" && $CI_COMMIT_BRANCH == "test/iam-sql-isolated"'
+    - when: never
+stages: [test]
+iam_sql:
+  stage: test
+  image: node:24
+  timeout: 10m
+  script:
+    - cd server/alchemist/onreza26
+    - node --version
+    - npm ci --ignore-scripts --no-audit --no-fund
+    - node --test research/iam/*.test.mjs
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "test/iam-sql-isolated"'
