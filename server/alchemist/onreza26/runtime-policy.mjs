@@ -16,19 +16,20 @@ export function compatibleNode(value,minimum=expectedPolicy.minimumNode) {
  if(!a||!b||a[0]!==b[0])return false;
  return a[1]>b[1]||a[1]===b[1]&&a[2]>=b[2];
 }
-export function checkRuntime({policy,packageEngine,lockEngine,nodeVersionFile,toml,actualNode,mode='build',providerSelector,providerActual}={}) {
+export function checkRuntime({policy,packageEngine,lockEngine,nodeVersionFile,toml,actualNode,mode='build',providerSelector,providerActual,curated=false,nestedPackageEngine,nestedLockEngine}={}) {
  const issues=[];
  if(!policy||Object.keys(expectedPolicy).some(k=>policy[k]!==expectedPolicy[k])||
     Object.keys(policy).length!==Object.keys(expectedPolicy).length)issues.push('CONTRACT_DRIFT');
  if(packageEngine!==expectedPolicy.engineSelector)issues.push('PACKAGE_ENGINE_DRIFT');
  if(lockEngine!==packageEngine)issues.push('LOCK_ENGINE_DRIFT');
+ if(curated&&(nestedPackageEngine!==packageEngine||nestedLockEngine!==lockEngine))issues.push('CURATED_ENGINE_DRIFT');
  if(nodeVersionFile!==expectedPolicy.runnerNode+'\n')issues.push('RUNNER_PIN_DRIFT');
  // Recognize only the actual deployed TOML convention. Never invent a node_version key.
  const sections=typeof toml==='string'?toml.split(/^\s*\[([^\]\r\n]+)\]\s*$/m):[];
  const indexes=sections.flatMap((s,i)=>i%2===1&&s==='deploy'?[i]:[]);
  const deploy=indexes.length===1?sections[indexes[0]+1]:'';
- const runtimes=[...deploy.matchAll(/^\s*runtime\s*=\s*"([^"]+)"\s*(?:#.*)?$/gm)];
- if(runtimes.length!==1||runtimes[0][1]!=='node')issues.push('COMPUTE_RUNTIME_DRIFT');
+ const runtimes=deploy.split(/\r?\n/).filter(line=>/^\s*(?:runtime|"runtime"|'runtime')\s*=/.test(line));
+ if(runtimes.length!==1||!/^\s*runtime\s*=\s*"node"\s*(?:#.*)?$/.test(runtimes[0]))issues.push('COMPUTE_RUNTIME_DRIFT');
  if(!['build','runner','provider'].includes(mode))issues.push('UNKNOWN_MODE');
  if(!compatibleNode(actualNode))issues.push('LOCAL_NODE_INCOMPATIBLE');
  if(mode==='runner'&&actualNode!==expectedPolicy.runnerNode&&actualNode!=='v'+expectedPolicy.runnerNode)issues.push('RUNNER_NODE_PIN_MISMATCH');
