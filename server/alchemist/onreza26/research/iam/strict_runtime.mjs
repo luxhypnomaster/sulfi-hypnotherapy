@@ -1,0 +1,73 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
+import {AndroidBuildPolicy} from './android_build_policy.mjs';
+import {AndroidRevocations,createAndroidAttestationVerifier,createLocalAttestationRunner} from './android_attestation.mjs';
+import {createEnrollmentGoogleVerifier} from './enrollment_google.mjs';
+import {EnrollmentRepository} from './enrollment_repository.mjs';
+import {ResumeRepository} from './resume_repository.mjs';
+import {StepUpRepository} from './stepup_repository.mjs';
+import {TrustControl} from './trust_control.mjs';
+import {RenewableTokenCodec,RenewableCatalogRepository} from './renewable_token.mjs';
+import {RenewableAdmin} from './renewable_admin.mjs';
+import {AuthRateGate} from './auth_rate_gate.mjs';
+import {RenewableGateway} from './renewable_gateway.mjs';
+import {createRenewableHttpHandler} from './renewable_http.mjs';
+
+// Isolated composition candidate. Returns only a private HTTP handler,
+// not mutable repository/gateway components. No listen(), migration, startup,
+// or automatic provider configuration. Do not mount in active compute.mjs
+// until deployment, independent security authority and backup gates are met.
+export function createStrictIamHandler({repository,environment,audience,googleAudience,
+ ownerSubjects,buildPolicy,sessionKey,legacySessionKey,rateKey,ratePolicies,
+ javaPath,classpath,peerFromRequest,enabled=false,allowNew=false,adminEnabled=false,
+ clock=()=>Math.floor(Date.now()/1000)}){
+ if(typeof repository?.transaction!=='function'||typeof peerFromRequest!=='function'||
+    !Array.isArray(ownerSubjects)||!ownerSubjects.length||
+    typeof enabled!=='boolean'||typeof allowNew!=='boolean'||typeof adminEnabled!=='boolean'||
+    ![sessionKey,legacySessionKey,rateKey].every(k=>Buffer.isBuffer(k)&&k.length>=32)||
+    rateKey.equals(sessionKey)||rateKey.equals(legacySessionKey))throw Error('IAM_RUNTIME_CONFIG_REQUIRED');
+ const necessary=['ENROLL_ISSUE','ENROLL_COMPLETE','RESUME_ISSUE','RESUME_COMPLETE',
+  ...(adminEnabled?['STEPUP_ISSUE','STEPUP_COMPLETE']:[])];
+ if(!ratePolicies||necessary.some(a=>!Object.hasOwn(ratePolicies,a)))throw Error('IAM_RATE_POLICY_REQUIRED');
+ const policy=new AndroidBuildPolicy(buildPolicy);
+ const assertCurrentBuildPolicy=policy.assertCurrent.bind(policy);
+ const verifyGoogle=createEnrollmentGoogleVerifier({audience:googleAudience});
+ const verifyAttestation=createAndroidAttestationVerifier({policy,revocations:new AndroidRevocations(),
+  runVerifier:createLocalAttestationRunner({javaPath,classpath})});
+ const codec=new RenewableTokenCodec({key:sessionKey,legacyKey:legacySessionKey,environment,clock});
+ const gate=new AuthRateGate(repository,{key:rateKey,policies:ratePolicies,clock});
+ // Route admission charges SQL rate state exactly once. A request-local
+ // permit satisfies the internal enrollment/step-up guards without a second
+ // DB request. No ambient/global boolean or client-supplied permit.
+ const requests=new AsyncLocalStorage();
+ const rateGate={async admit(action,peer){
+  const ctx=requests.getStore();
+  if(!ctx||ctx.action!==null||ctx.used||ctx.peer!==peer)return false;
+  const ok=await gate.admit(action,peer);
+  if(ok)ctx.action=action;
+  return ok;
+ }};
+ const guard=prefix=>async({phase})=>{
+  const ctx=requests.getStore();
+  if(!ctx||ctx.used||!['issue','complete'].includes(phase)||ctx.action!==prefix+'_'+phase.toUpperCase())return false;
+  ctx.used=true;return true;
+ };
+ const enrollment=new EnrollmentRepository(repository,{environment,audience,googleAudience,
+  verifyGoogle,verifyAttestation,assertCurrentBuildPolicy,admitAttempt:guard('ENROLL'),allowNew,clock});
+ const resume=new ResumeRepository(repository,{environment,audience,assertCurrentBuildPolicy,clock});
+ const catalog=new RenewableCatalogRepository(repository,{ownerSubjects,assertCurrentBuildPolicy,clock});
+ const logoutControl=new TrustControl(repository,{ownerSubjects,assertCurrentBuildPolicy,clock,assertStepUp:async()=>false});
+ let admin=null;
+ if(adminEnabled){
+  const stepUp=new StepUpRepository(repository,{environment,audience,googleAudience,verifyGoogle,
+   assertCurrentBuildPolicy,admitAttempt:guard('STEPUP'),clock});
+  admin=new RenewableAdmin(repository,{catalog,stepUp,ownerSubjects,googleAudience,clock});
+ }
+ const gateway=new RenewableGateway({enrollment,resume,codec,catalog,admin,rateGate,
+  trustLogout:claims=>logoutControl.logout(claims)});
+ const http=createRenewableHttpHandler({gateway,enabled,peerFromRequest:async req=>{
+  const peer=await peerFromRequest(req);
+  const ctx=requests.getStore();if(ctx)ctx.peer=peer;
+  return peer;
+ }});
+ return (req,res)=>requests.run({action:null,used:false,peer:null},()=>http(req,res));
+}

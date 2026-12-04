@@ -41,9 +41,10 @@ export class TrustControl {
   await c.query('UPDATE '+S+'iam_session_families SET revoked_at=CURRENT_TIMESTAMP WHERE revoked_at IS NULL AND '+where,args);
   await c.query('UPDATE '+S+'sessions SET revoked=true,version=version+1 WHERE NOT revoked AND '+where,args);
  }
+ logout(claims){return this.mutate(claims,{scope:'LINK',action:'LOGOUT',uid:claims?.sub,iid:claims?.iid});}
  async mutate(claims,q) {
   if(!q||!['LOGOUT','BLOCK','UNBLOCK'].includes(q.action)||!['LINK','USER','INSTALLATION'].includes(q.scope)||
-     !version(q.expectedVersion)||!id(claims?.sub)||!id(claims?.iid)||
+     ((q.action!=='LOGOUT'||q.expectedVersion!==undefined)&&!version(q.expectedVersion))||!id(claims?.sub)||!id(claims?.iid)||
      Object.keys(q).some(k=>!['action','scope','uid','iid','expectedVersion'].includes(k)))deny('IAM_SECURITY_INVALID',422);
   const own=q.action==='LOGOUT';
   if((q.scope==='USER'||q.scope==='LINK')&&!id(q.uid) ||
@@ -60,13 +61,14 @@ export class TrustControl {
     // proof in this transaction, never accept a client 'confirmed' flag.
     if(await this.assertStepUp(c,claims,q)!==true)deny('IAM_STEP_UP_REQUIRED');
    }
-   let state,changed=false;
+   let state,changed=false,observedVersion=q.expectedVersion;
    const block=q.action==='BLOCK';
    if(q.scope==='LINK'){
     const target=await this.account(c,q.uid);
     if(!own&&!this.canManage(actor,target))deny();
     const row=await one(c,'SELECT status,revision FROM '+S+'iam_trust_links WHERE uid=$1 AND iid=$2 FOR UPDATE',[q.uid,q.iid]);
-    if(!row||String(row.revision)!==q.expectedVersion)deny('IAM_SECURITY_VERSION_CHANGED',409);
+    if(!row||q.expectedVersion!==undefined&&String(row.revision)!==q.expectedVersion)deny('IAM_SECURITY_VERSION_CHANGED',409);
+    observedVersion=String(row.revision);
     if(own&&row.status!=='ACTIVE')deny();
     // UNBLOCK returns to REVOKED, not ACTIVE. Google+key must re-enroll.
     if(q.action==='UNBLOCK'&&row.status!=='BLOCKED')deny('IAM_SECURITY_STATE_INVALID',409);
@@ -103,7 +105,7 @@ export class TrustControl {
    }
    const revision=changed?await appendSecurityMutation(c,{eventType:q.scope+'_'+q.action,actorUid:actor.uid,
     subjectUid:q.uid??null,iid:q.iid??null,reasonCode:own?'USER_LOGOUT':'ADMIN_SECURITY_MUTATION'}):null;
-   return {changed,state,securityRevision:revision,version:changed?(BigInt(q.expectedVersion)+1n).toString():q.expectedVersion};
+   return {changed,state,securityRevision:revision,version:changed?(BigInt(observedVersion)+1n).toString():observedVersion};
   });
  }
 }

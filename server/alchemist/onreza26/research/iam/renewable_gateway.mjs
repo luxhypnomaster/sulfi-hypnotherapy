@@ -8,6 +8,7 @@ const routes=new Map([
  ['/_iam/r1/enroll/complete','ENROLL_COMPLETE'],
  ['/_iam/r1/resume/challenge','RESUME_ISSUE'],
  ['/_iam/r1/resume/complete','RESUME_COMPLETE'],
+ ['/_iam/r1/session/logout',null],
  ['/_iam/r1/catalog/head',null],
  ['/_iam/r1/catalog/snapshot',null],
  ['/_iam/r1/admin/lookup',null],
@@ -17,13 +18,15 @@ const routes=new Map([
 const exact=(q,required,optional=[])=>q&&typeof q==='object'&&!Array.isArray(q)&&
  required.every(k=>Object.hasOwn(q,k))&&Object.keys(q).every(k=>required.includes(k)||optional.includes(k));
 export class RenewableGateway {
- constructor({enrollment,resume,codec,catalog,rateGate,admin=null}){
+ constructor({enrollment,resume,codec,catalog,rateGate,admin=null,trustLogout=null}){
   if(!enrollment||!resume||!codec||!catalog||typeof rateGate?.admit!=='function')throw Error('IAM_GATEWAY_ADAPTERS_REQUIRED');
-  Object.assign(this,{enrollment,resume,codec,catalog,rateGate,admin});
+  if(trustLogout!==null&&typeof trustLogout!=='function')throw Error('IAM_LOGOUT_ADAPTER_INVALID');
+  Object.assign(this,{enrollment,resume,codec,catalog,rateGate,admin,trustLogout});
  }
- handles(path){return routes.has(path)&&(!path.startsWith('/_iam/r1/admin/')||!!this.admin);}
+ handles(path){return routes.has(path)&&(!path.startsWith('/_iam/r1/admin/')||!!this.admin)&&
+  (path!=='/_iam/r1/session/logout'||!!this.trustLogout);}
  async handle({method,path,body,bearer,trustedPeer}){
-  if(method!=='POST'||!routes.has(path))fail('NOT_FOUND',404);
+  if(method!=='POST'||!this.handles(path))fail('NOT_FOUND',404);
   if(path.startsWith('/_iam/r1/admin/')&&!this.admin)fail('NOT_FOUND',404);
   const rate=routes.get(path);
   if(rate&&await this.rateGate.admit(rate,trustedPeer)!==true)fail('IAM_RATE_LIMITED',429);
@@ -42,6 +45,9 @@ export class RenewableGateway {
    case '/_iam/r1/resume/complete':
     if(!exact(q,['familyId','challengeId','secret','signature']))break;
     return this.response(await this.resume.consume(q));
+   case '/_iam/r1/session/logout':
+    if(!exact(q,[]))break;
+    return this.trustLogout(this.codec.verify(bearer));
    case '/_iam/r1/admin/lookup':
     if(!exact(q,['by','value']))break;
     return this.admin.lookup(this.codec.verify(bearer),q);

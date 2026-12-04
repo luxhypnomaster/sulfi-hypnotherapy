@@ -7,6 +7,7 @@ import {EnrollmentRepository} from './enrollment_repository.mjs';
 import {TrustControl} from './trust_control.mjs';
 import {RenewableTokenCodec,RenewableCatalogRepository} from './renewable_token.mjs';
 import {RenewableGateway} from './renewable_gateway.mjs';
+import {createStrictIamHandler} from './strict_runtime.mjs';
 import {AndroidBuildPolicy,androidAttestationMethod} from './android_build_policy.mjs';
 import {createRenewableHttpHandler} from './renewable_http.mjs';
 import {createServer} from 'node:http';
@@ -347,4 +348,46 @@ test('current protected signer withdrawal denies enrolled sessions, renewal and 
  await assert.rejects(resume.consume({familyId:registered.familyId,secret:input.secret,challengeId:challenge.challengeId,
   signature:sign('sha256',resumeTranscript(challenge),f.privateKey).toString('base64url')}),{code:'IAM_RESUME_DENIED'});
  await assert.rejects(f.service.complete(f.proof(link)));
+});
+
+test('strict isolated composition charges admission exactly once, does not expose disabled routes',async t=>{
+ const f=await fixture(t);
+ const config={repository:f.repository,environment:'test',audience:'p22',googleAudience:'synthetic.apps.googleusercontent.com',
+  ownerSubjects:['owner'],buildPolicy:{revision:1,builds:[{product:'MASTER',packageName:'synthetic.master',signerSha256:'a'.repeat(64),minVersionCode:'1'}]},
+  sessionKey:Buffer.alloc(32,8),legacySessionKey:Buffer.alloc(32,9),rateKey:Buffer.alloc(32,7),
+  ratePolicies:Object.fromEntries(['ENROLL_ISSUE','ENROLL_COMPLETE','RESUME_ISSUE','RESUME_COMPLETE'].map(a=>[a,{windowSec:60,perPeer:1,global:2}])),
+  javaPath:'/synthetic/java',classpath:'/synthetic/lib/*',peerFromRequest:r=>r.socket.remoteAddress,clock:()=>101};
+ assert.throws(()=>createStrictIamHandler({...config,rateKey:config.sessionKey}),/IAM_RUNTIME_CONFIG_REQUIRED/);
+ assert.throws(()=>createStrictIamHandler({...config,ratePolicies:{}}),/IAM_RATE_POLICY_REQUIRED/);
+ const enabled=createStrictIamHandler({...config,enabled:true});
+ const disabled=createStrictIamHandler(config);
+ async function listen(handler){
+  const server=createServer(handler);server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  return 'http://127.0.0.1:'+server.address().port;
+ }
+ const url=await listen(enabled),off=await listen(disabled);
+ const body={purpose:'REGISTER',iid:'i',product:'MASTER'};
+ const call=(base,path,q)=>fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(q)});
+ assert.equal((await call(off,'/_iam/r1/enroll/challenge',body)).status,404);
+ assert.equal((await call(url,'/_iam/r1/enroll/challenge',body)).status,200);
+ assert.equal((await call(url,'/_iam/r1/enroll/challenge',body)).status,429);
+ assert.equal((await call(url,'/_iam/r1/admin/lookup',{})).status,404);
+ assert.equal((await call(url,'/_staging/session/google',{})).status,404);
+ const count=(await f.db.query('SELECT count(*) n FROM p22_stage26.iam_enrollment_challenges')).rows[0];
+ assert.equal(Number(count.n),1);
+});
+test('signed self logout derives canonical account/link without user-supplied version or Google',async t=>{
+ const f=await fixture(t);
+ const first=await f.service.complete(f.proof(await f.service.issue({purpose:'REGISTER',iid:'i',product:'MASTER'})));
+ const ctl=new TrustControl(f.repository,{ownerSubjects:['owner'],assertStepUp:async()=>false,clock:()=>101});
+ const codec=new RenewableTokenCodec({key:Buffer.alloc(32,8),legacyKey:Buffer.alloc(32,9),environment:'test',clock:()=>101});
+ const catalog=new RenewableCatalogRepository(f.repository,{ownerSubjects:['owner'],clock:()=>101});
+ const gateway=new RenewableGateway({enrollment:f.service,resume:{},codec,catalog,rateGate:{admit:async()=>true},trustLogout:c=>ctl.logout(c)});
+ const token=codec.issue(first.session);
+ const call=body=>gateway.handle({method:'POST',path:'/_iam/r1/session/logout',body,bearer:token,trustedPeer:'test'});
+ await assert.rejects(call({uid:'another'}),{code:'IAM_REQUEST_INVALID'});
+ assert.deepEqual(await call({}),{changed:true,state:'REVOKED',securityRevision:'2',version:'2'});
+ await assert.rejects(call({}),{code:'SESSION_REVOKED'});
+ await assert.rejects(assertBoundSession(f.db,f.claims(first.session),101));
 });
