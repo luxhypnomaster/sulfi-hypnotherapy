@@ -1,0 +1,14 @@
+# Temporary isolated test harness. Do not merge as shared CI configuration.
+workflow:
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "feat/mvp26-drive-ledger"'
+    - when: never
+stages: [test]
+drive_ledger_controlled:
+  stage: test
+  image: node:22
+  timeout: 5m
+  variables:
+    GIT_DEPTH: "1"
+  script:
+    - node --test server/alchemist/onreza26/adapters/drive_ledger_kernel.test.mjs
