@@ -1,6 +1,6 @@
+-- Caller owns the transaction; never run outside an isolated controlled migration/restore.
 -- Isolated candidate: 011 requires 005/006/007 and 009/010.
 -- No activation in runtime schema manifest. Existing admission/plan rows remain authoritative.
-BEGIN;
 CREATE TABLE IF NOT EXISTS p22_stage26.iam_download_bindings (
  uid text NOT NULL,
  iid text NOT NULL,
@@ -36,4 +36,3 @@ CREATE TABLE IF NOT EXISTS p22_stage26.iam_content_denials (
  denied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(pin_kind,pin_hash)
 );
-COMMIT;
