@@ -69,7 +69,7 @@ test('stale future expired and overlong messages or registry rejected',()=>{
  }
 });
 test('key revocation and overlapping rotation under current registry',()=>{
- const f=fixture(),old=f.pack();
+ const f=fixture(),old=structuredClone(f.pack());
  f.r.credentials.push({...f.r.credentials[0],...identity(next,'machine-2',2)});
  f.r.revisionRef='rev-9';f.e.authorityRevisionRef='rev-9';
  assert.equal(f.verifier.verify(f.pack()).status,'VERIFIED_NOT_ADMITTED');
@@ -119,4 +119,24 @@ test('transaction port requires independent authority and rejects ambiguous rese
  f.e.messageId='msg-2';await assert.rejects(run(),{code:'S2_RESERVATION_UNKNOWN'});
  await assert.rejects(verifyAndReserve({verifier:f.verifier,port:{transaction:fn=>fn({currentAuthority:async()=>null,reserve:async()=>{throw Error('must not reserve')}})},raw:raw()}),{code:'S2_CURRENT_AUTHORITY'});
  await assert.rejects(verifyAndReserve({verifier:f.verifier,port:null,raw:raw()}),{code:'S2_PORT_REQUIRED'});
+});
+
+test('revoked approval key and expired machine credential cannot authorize a fresh request',()=>{
+ const f=fixture();f.r.authorizers[0].status='REVOKED';
+ assert.throws(()=>f.verifier.verify(f.pack()),{code:'S2_PERMIT_KEY'});
+ f.r.authorizers[0].status='ACTIVE';f.r.credentials[0].notAfter=1000;
+ assert.throws(()=>f.verifier.verify(f.pack()),{code:'S2_MACHINE_SCOPE'});
+});
+test('signature domain separation prevents treating machine signature as approval signature',()=>{
+ const f=fixture(),p=f.pack();
+ p.permitPacket=signPacket('ENVELOPE',p.permitPacket.value,authorizer.privateKey);
+ assert.throws(()=>f.verifier.verify(p),{code:'S2_SIGNATURE'});
+});
+test('unverified reservation cannot become a receipt or allow effect',async()=>{
+ const f=fixture(),{envelopePacket,payload,permitPacket,registryPacket,checkpoint}=f.pack();
+ const raw=wire.canonical({envelopePacket,payload,permitPacket});
+ for(const result of [{status:'RESERVED',receiptRef:'r',envelopeDigest:'0'.repeat(64)},{status:'ALLOW'},{status:'DUPLICATE',receiptRef:null,envelopeDigest:wire.digest(f.e)}]){
+  const port={transaction:fn=>fn({currentAuthority:async()=>({registryPacket,checkpoint}),reserve:async()=>result})};
+  await assert.rejects(verifyAndReserve({verifier:f.verifier,port,raw}),{code:'S2_RESERVATION_UNKNOWN'});
+ }
 });
