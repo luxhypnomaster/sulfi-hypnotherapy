@@ -17,4 +17,17 @@ jobs:
         with:
           node-version: '24'
       - run: node --version
-      - run: node --test server/alchemist/onreza26/research/iam-s2/*.test.mjs
+      - name: Fetch exact public GAS7 source for controlled contract test
+        run: |
+          set -euo pipefail
+          git fetch --depth 1 origin 77966635175586bc9bdbbc7eb83d2be4b8cfc422
+          test "$(git rev-parse FETCH_HEAD)" = 77966635175586bc9bdbbc7eb83d2be4b8cfc422
+          mkdir -p "$RUNNER_TEMP/gas7-source"
+          git archive FETCH_HEAD server/alchemist/coordinator | tar -x -C "$RUNNER_TEMP/gas7-source"
+      - name: Generate public disposable-key fixture and run cross-contract tests
+        run: |
+          set -euo pipefail
+          export GAS7_SOURCE_DIR="$RUNNER_TEMP/gas7-source/server/alchemist/coordinator"
+          export S2_VECTOR_FILE="$RUNNER_TEMP/golden-v2.json"
+          node server/alchemist/onreza26/research/iam-s2/generate_vectors.mjs "$S2_VECTOR_FILE"
+          node --test server/alchemist/onreza26/research/iam-s2/*.test.mjs
