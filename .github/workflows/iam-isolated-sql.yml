@@ -30,6 +30,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: server/alchemist/onreza26
       - name: Compile pinned Google verifier and test official hardware fixture
         shell: bash
         run: |
@@ -45,7 +50,7 @@ jobs:
           git -C "$dir" checkout --detach FETCH_HEAD
           test "$(git -C "$dir" rev-parse HEAD)" = ecf7a1c042be7a5810802078729a87d195234ea1
           cp "$src/AttestationCli.kt" "$dir/src/main/kotlin/"
-          cp "$src/AttestationCliTest.kt" "$dir/src/test/kotlin/"
+          cp "$src/AttestationCliTest.kt" "$src/PackagingFixtureProbe.kt" "$dir/src/test/kotlin/"
           printf '\n' >> "$dir/build.gradle.kts"
           cat "$src/application.gradle.kts.txt" >> "$dir/build.gradle.kts"
           cd "$dir"
@@ -53,3 +58,19 @@ jobs:
           output=$(printf '{}' | java -Xmx96m -cp "$dir/build/install/keyattestation/lib/*" alchemist.iam.AttestationCli)
           test "$output" = '{"status":"DENIED"}'
           echo 'Pinned local verifier compiled; fixture and malformed input tests PASS'
+
+          bundle="$RUNNER_TEMP/iam-attestation-runtime"
+          bash "$src/package-runtime.sh" "$dir" "$bundle"
+          # Immutable local test only: no provider credentials, no network,
+          # no JVM installed in the Node container, no additional cloud service.
+          docker pull node:24-bookworm-slim
+          image=$(docker image inspect --format '{{index .RepoDigests 0}}' node:24-bookworm-slim)
+          echo "IAM_PACK_TEST_IMAGE=$image"
+          docker run --rm --cpus=0.25 --memory=256m --memory-swap=256m --pids-limit=512 \
+            --network=none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+            --cap-drop=ALL --security-opt=no-new-privileges --user=1000:1000 \
+            -v "$bundle:/verifier:ro" \
+            -v "$dir/build/classes/kotlin/test:/test-classes:ro" \
+            -v "$dir/testdata/tegu/sdk36/TEE_EC_2026_ROOT.pem:/fixture.pem:ro" \
+            -v "$GITHUB_WORKSPACE/server/alchemist/onreza26:/app:ro" \
+            "$image" node /app/research/iam/packaging_benchmark.mjs /verifier /test-classes /fixture.pem
