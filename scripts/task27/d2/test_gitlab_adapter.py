@@ -15,6 +15,7 @@ def context(phase):
          "CI_COMMIT_REF_PROTECTED": "true", "CI_CONFIG_PATH": ".gitlab-ci.yml",
          "GITLAB_USER_LOGIN": g.OWNER, "GITLAB_USER_ID": g.OWNER_ID,
          "CI_JOB_NAME": "apk_" + phase, "CI_COMMIT_SHA": "a" * 40,
+         "D2_PHASE": "release",
          "D2_GITLAB_CONTROL_SHA": "a" * 40,
          "D2_CONFIRMATION": g.SIGN_CONFIRM if phase == "sign" else g.BUILD_CONFIRM}
     if phase == "sign":
@@ -24,17 +25,21 @@ def context(phase):
 
 class Gates(unittest.TestCase):
     def test_exact_context(self):
-        for phase in ("build", "sign"):
+        for phase in ("build", "verify", "sign"):
             e = context(phase)
             self.assertTrue(g.matches(e, phase))
             for k in e:
                 with self.subTest(phase=phase, missing=k):
                     self.assertFalse(g.matches({x: y for x, y in e.items() if x != k}, phase))
+            self.assertTrue(g.matches(dict(e, CI_PIPELINE_SOURCE="api"), phase))
             self.assertFalse(g.matches(dict(e, CI_PIPELINE_SOURCE="push"), phase))
+            self.assertFalse(g.matches(dict(e, CI_DEBUG_TRACE="true"), phase))
+            self.assertFalse(g.matches(dict(e, D2_PHASE="disabled"), phase))
             self.assertFalse(g.matches(dict(e, CI_COMMIT_SHA="b" * 40), phase))
             self.assertFalse(g.matches(dict(e, GITLAB_USER_ID="1"), phase))
         self.assertFalse(g.matches(dict(context("build"), CI_ENVIRONMENT_NAME=g.SIGN_ENV), "build"))
         self.assertFalse(g.matches(context("sign"), "unknown"))
+        self.assertFalse(g.matches(dict(context("sign"), D2_PHASE="build"), "sign"))
 
 
 class Transport(unittest.TestCase):

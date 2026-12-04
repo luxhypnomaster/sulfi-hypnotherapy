@@ -123,7 +123,7 @@ class Gates(unittest.TestCase):
                "GITLAB_USER_LOGIN": gl.OWNER, "GITLAB_USER_ID": gl.OWNER_ID,
                "CI_JOB_NAME": "apk_sign",
                "CI_ENVIRONMENT_NAME": gl.SIGN_ENV, "D2_CONFIRMATION": d.SIGN_CONFIRM,
-               "D2_PRIVATE_HANDOFF_VERIFIED": "true", "CI_COMMIT_SHA": "b" * 40,
+               "D2_PRIVATE_HANDOFF_VERIFIED": "true", "D2_PHASE": "release", "CI_COMMIT_SHA": "b" * 40,
                "D2_GITLAB_CONTROL_SHA": "b" * 40}
         env.update({k: "synthetic-test-only" for k in d.KEYS})
         d.signing_guard(env)

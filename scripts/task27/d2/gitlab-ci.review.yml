@@ -1,9 +1,9 @@
-# DORMANT REVIEW TEMPLATE. Not a root CI configuration.
-# Promote ONLY after owner approval, protected-control and immutable images verified.
+# DORMANT REVIEW TEMPLATE. Promote only after trusted ref and pins verified.
+# GitLab Free: all release stages use native needs artifacts in ONE pipeline.
 spec:
   inputs:
     phase:
-      options: [disabled, build, sign]
+      options: [disabled, prepare_images, build, release]
       default: disabled
     control_sha:
       regex: '^[0-9a-f]{40}$'
@@ -11,42 +11,81 @@ spec:
     approval_sha:
       regex: '^[0-9a-f]{64}$'
       default: '0000000000000000000000000000000000000000000000000000000000000000'
-    build_job_id:
-      regex: '^[0-9]{1,16}$'
-      default: '0'
-    receipt_sha:
-      regex: '^[0-9a-f]{64}$'
-      default: '0000000000000000000000000000000000000000000000000000000000000000'
+    accept_sdk_license:
+      type: boolean
+      default: false
 ---
 workflow:
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "release/apk-control" && $GITLAB_USER_LOGIN == "luxhypnomaster" && $GITLAB_USER_ID == "45138250" && $D2_PHASE != "disabled" && $CI_COMMIT_SHA == "$[[ inputs.control_sha ]]"'
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "release/apk-control" && $GITLAB_USER_LOGIN == "luxhypnomaster" && $GITLAB_USER_ID == "45138250" && $D2_PHASE != "disabled" && $CI_COMMIT_SHA == "$[[ inputs.control_sha ]]"'
     - when: never
-stages: [release]
+stages: [prepare, build, verify, sign]
 default:
   tags: [saas-linux-small-amd64]
   retry: 0
   interruptible: false
 variables:
   D2_PHASE: '$[[ inputs.phase ]]'
-  GIT_DEPTH: "0"
-  GIT_STRATEGY: clone
   D2_GITLAB_CONTROL_SHA: '$[[ inputs.control_sha ]]'
   D2_APPROVAL_SHA: '$[[ inputs.approval_sha ]]'
-  D2_RECEIPT_SHA: '$[[ inputs.receipt_sha ]]'
-  D2_BUILD_JOB: '$[[ inputs.build_job_id ]]'
+  D2_SDK_LICENSE: '$[[ inputs.accept_sdk_license ]]'
+  GIT_DEPTH: "0"
+  GIT_STRATEGY: clone
   GIT_SUBMODULE_STRATEGY: none
+apk_prepare_images:
+  stage: prepare
+  image:
+    name: docker.io/moby/buildkit@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    entrypoint: [""]
+  timeout: 45m
+  resource_group: apk-release
+  rules:
+    - if: '$D2_PHASE == "prepare_images" && $D2_SDK_LICENSE == "true"'
+  variables:
+    BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+  script:
+    - |
+      set -eu
+      umask 077
+      test "${CI_DEBUG_TRACE:-false}" != true
+      test "$CI_PROJECT_ID" = 89848224
+      test "$CI_COMMIT_SHA" = "$D2_GITLAB_CONTROL_SHA"
+      test "$CI_COMMIT_REF_PROTECTED" = true
+      test "$GITLAB_USER_ID" = 45138250
+      test "$CI_REGISTRY" = registry.gitlab.com
+      test "$CI_REGISTRY_IMAGE" = registry.gitlab.com/luxhypnomaster/sulfi-hypnotherapy
+      test "$D2_SDK_LICENSE" = true
+      if env | cut -d= -f1 | grep -qE '^SULFI_(TEST_|SIGNING_)'; then exit 1; fi
+      base='docker.io/library/ubuntu@sha256:0000000000000000000000000000000000000000000000000000000000000000'
+      case "$base" in *'@sha256:0000000000000000000000000000000000000000000000000000000000000000') echo 'BLOCKED: BASE_IMAGE_PIN_REQUIRED'; exit 1;; esac
+      work="$(mktemp -d)"
+      export DOCKER_CONFIG="$work/docker"
+      trap 'rm -rf "$work"' EXIT
+      mkdir -m 700 "$DOCKER_CONFIG" "$work/context"
+      cp scripts/task27/d2/Dockerfile.apk-toolchain "$work/context/Dockerfile"
+      auth="$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')"
+      printf '{"auths":{"registry.gitlab.com":{"auth":"%s"}}}\n' "$auth" > "$DOCKER_CONFIG/config.json"
+      unset auth
+      test ! -e d2-images
+      mkdir -m 700 d2-images
+      for target in builder signer; do
+        if [ "$target" = builder ]; then repo=apk-toolchain; else repo=apk-signer; fi
+        buildctl-daemonless.sh build --frontend dockerfile.v0 --local context="$work/context" --local dockerfile="$work/context" --opt platform=linux/amd64 --opt target="$target" --opt build-arg:BASE_IMAGE="$base" --opt build-arg:ACCEPT_ANDROID_LICENSES=yes --output "type=image,name=$CI_REGISTRY_IMAGE/$repo:$CI_COMMIT_SHA,push=true" --metadata-file "$CI_PROJECT_DIR/d2-images/$target.json"
+      done
+      echo IMAGE_METADATA_READY_REVIEW_DIGESTS_BEFORE_PROMOTION
+  artifacts:
+    access: maintainer
+    expire_in: 3 days
+    paths: [d2-images/]
 apk_build:
   image:
     name: registry.gitlab.com/luxhypnomaster/sulfi-hypnotherapy/apk-toolchain@sha256:0000000000000000000000000000000000000000000000000000000000000000
     entrypoint: [""]
-  stage: release
+  stage: build
   timeout: 50m
   resource_group: apk-release
   rules:
-    - if: '$D2_PHASE == "build"'
-      when: manual
-      allow_failure: false
+    - if: '$D2_PHASE == "build" || $D2_PHASE == "release"'
   variables:
     D2_CONFIRMATION: BUILD_D2_OWNER_ONLY_NO_DEPLOY
   script:
@@ -76,17 +115,54 @@ apk_build:
     access: maintainer
     expire_in: 3 days
     paths: [d2-out/]
+apk_verify:
+  image:
+    name: registry.gitlab.com/luxhypnomaster/sulfi-hypnotherapy/apk-signer@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    entrypoint: [""]
+  stage: verify
+  timeout: 8m
+  resource_group: apk-release
+  needs:
+    - job: apk_build
+      artifacts: true
+  rules:
+    - if: '$D2_PHASE == "build" || $D2_PHASE == "release"'
+  variables:
+    D2_CONFIRMATION: BUILD_D2_OWNER_ONLY_NO_DEPLOY
+  script:
+    - |
+      set -eu
+      umask 077
+      cd "$CI_PROJECT_DIR"
+      helper="$CI_PROJECT_DIR/scripts/task27/d2"
+      plan="$helper/release-approval.json"
+      python3 "$helper/gitlab_gate.py" verify
+      python3 -c 'import os,sys; sys.exit(any(k.startswith(("SULFI_TEST_","SULFI_SIGNING_")) for k in os.environ))'
+      test -d d2-out && test ! -L d2-out
+      chmod 700 d2-out
+      receipt="$(sha256sum d2-out/unsigned-receipt.json | cut -d ' ' -f1)"
+      python3 "$helper/owner_pair.py" verify-unsigned --approval "$plan" --approval-sha "$D2_APPROVAL_SHA" --unsigned "$CI_PROJECT_DIR/d2-out" --receipt-sha "$receipt"
+      test ! -e d2-verified
+      mkdir -m 700 d2-verified
+      printf '%s\n' "$receipt" > d2-verified/receipt.sha256
+  artifacts:
+    access: maintainer
+    expire_in: 3 days
+    paths: [d2-verified/]
 apk_sign:
   image:
     name: registry.gitlab.com/luxhypnomaster/sulfi-hypnotherapy/apk-signer@sha256:0000000000000000000000000000000000000000000000000000000000000000
     entrypoint: [""]
-  stage: release
+  stage: sign
   timeout: 10m
   resource_group: apk-release
+  needs:
+    - job: apk_build
+      artifacts: true
+    - job: apk_verify
+      artifacts: true
   rules:
-    - if: '$D2_PHASE == "sign"'
-      when: manual
-      allow_failure: false
+    - if: '$D2_PHASE == "release"'
   environment:
     name: apk-signing
     action: access
@@ -100,12 +176,14 @@ apk_sign:
       helper="$CI_PROJECT_DIR/scripts/task27/d2"
       plan="$helper/release-approval.json"
       python3 "$helper/gitlab_gate.py" sign
-      printf '%s  %s\n' "$D2_APPROVAL_SHA" "$plan" | sha256sum -c -
+      test -d d2-out && test ! -L d2-out
+      test -f d2-verified/receipt.sha256 && test ! -L d2-verified/receipt.sha256
+      chmod 700 d2-out
+      receipt="$(cat d2-verified/receipt.sha256)"
       work="$(mktemp -d)"
       trap 'rm -rf "$work"' EXIT
-      env -i HOME="$HOME" PATH="$PATH" CI_JOB_TOKEN="$CI_JOB_TOKEN" D2_RECEIPT_SHA="$D2_RECEIPT_SHA" python3 "$helper/gitlab_fetch.py" "$D2_BUILD_JOB" "$plan" "$work/unsigned"
       unset CI_JOB_TOKEN CI_REPOSITORY_URL CI_REGISTRY_PASSWORD CI_DEPENDENCY_PROXY_PASSWORD CI_JOB_JWT CI_JOB_JWT_V2
-      python3 "$helper/owner_pair.py" sign --approval "$plan" --approval-sha "$D2_APPROVAL_SHA" --unsigned "$work/unsigned" --receipt-sha "$D2_RECEIPT_SHA" --signed "$work/signed"
+      python3 "$helper/owner_pair.py" sign --approval "$plan" --approval-sha "$D2_APPROVAL_SHA" --unsigned "$CI_PROJECT_DIR/d2-out" --receipt-sha "$receipt" --signed "$work/signed"
       test ! -e d2-signed
       mv "$work/signed" d2-signed
       sha256sum d2-signed/signed-receipt.json
