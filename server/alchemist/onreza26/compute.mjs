@@ -23,6 +23,8 @@ import {DriveBinaryStore,driveChunkBytes} from './adapters/drive_binary.mjs';
 import {PackageMedia,packageMediaPath} from './adapters/package_media.mjs';
 import {backupActions} from './adapters/backup_service.mjs';
 import {driveOAuthVault,vaultDriveCredential} from './adapters/drive_oauth_vault.mjs';
+import {backupDiagnosticPath} from './core/backup_diagnostic_control.mjs';
+import {createBackupDiagnostic} from './adapters/backup_diagnostic.mjs';
 
 const backupPrefix='/_staging/admin/backup/';
 const adminRoutes = new Set(['/_staging/admin/overview','/_staging/admin/installation']);
@@ -36,7 +38,7 @@ const proofActions=new Set(['submit','status','run']);
 const publishCourseV2='/_staging/course/publish-v2';
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
-export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,inspectE0=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,capsuleProofs=null,contentV2=null,capsuleJobs=null,backup=null,admin=null,adminV1=null,env={},checkSchema=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,inspectE0=null,driveSetup=null,rotationPin=null,driveProbe=null,backupDiagnostic=null,packageGate=null,packageMedia=null,courses=null,capsuleProofs=null,contentV2=null,capsuleJobs=null,backup=null,admin=null,adminV1=null,env={},checkSchema=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
  if ((capsuleProofs || contentV2 || capsuleJobs) && !packageMedia) fail('CAPSULE_CAPABILITY_REQUIRES_MEDIA');
  if (contentV2 && (!capsuleJobs || !packageGate)) fail('CAPSULE_V2_CONFIG_REQUIRED');
  if (contentV2) packageGate.v2=contentV2;
@@ -45,6 +47,7 @@ export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=
   try {
    if (rotationPin && req.url===driveRotationPinPath) return await rotationPin(req,reply);
    if (driveProbe && req.url===driveProbePath) return driveProbe(req,reply);
+   if (req.url===backupDiagnosticPath) return backupDiagnostic?await backupDiagnostic(req,reply):reply(404,{error:'NOT_FOUND'});
    if (driveSetup && req.url?.startsWith(driveSetupPath) && await driveSetup(req,res)) return;
    if(req.url==='/healthz'){if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});return reply(200,{status:'ok',environment:'staging'});}
    if (inspectE0 && req.url===e0PreflightPath) {
@@ -316,7 +319,7 @@ export async function start(env=process.env) {
   backup=createStagingBackup(env,{pool,repository});
  }
  return listen(env,handler({
-  repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,rotationPin,driveProbe:driveProbeControl(env),enabled,env,checkSchema,
+  repository,identityKey,sessionKey,verifyGoogleIdentity,applyMigration,driveSetup,rotationPin,driveProbe:driveProbeControl(env),backupDiagnostic:createBackupDiagnostic(env,{pool}),enabled,env,checkSchema,
   admin:enabled && env.P22_STAGING_ADMIN==='enabled' ? new StagingAdmin(repository,{driveQuota}) : null,
   adminV1:adminV1Enabled ? new AdminV1(repository,{key:sessionKey,backup,driveQuota,
    driveBinding:driveQuota?digest(['storage-quota',env.P22_DRIVE_CLIENT_ID,env.P22_DRIVE_PROBE_FOLDER_ID]):null,
