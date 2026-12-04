@@ -21,6 +21,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.19.0'
+          node-version-file: server/alchemist/onreza26/.node-version
+      - name: Verify Protocol22 runtime contract
+        run: node runtime-check.mjs --runner
+        working-directory: server/alchemist/onreza26
       - run: npm ci --no-audit --no-fund
       - run: node --test --test-concurrency=2 test/*.test.mjs
