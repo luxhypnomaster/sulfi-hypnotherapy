@@ -23,6 +23,7 @@ const stateSql=`SELECT f.family_id,f.uid,f.iid,f.resume_digest,f.revoked_at,
  JOIN p22_stage26.installation_security s ON s.iid=f.iid
  JOIN p22_stage26.installations anchor ON anchor.iid=f.iid
  JOIN p22_stage26.authority a ON a.uid=f.uid
+ JOIN p22_stage26.iam_security_state recovery ON recovery.scope='global' AND recovery.recovery_status='READY'
  WHERE f.family_id=$1
  FOR UPDATE OF f FOR SHARE OF l,i,u,s,anchor,a`;
 function binding(row,environment,audience) {

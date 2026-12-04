@@ -7,6 +7,7 @@ import {EnrollmentRepository} from './enrollment_repository.mjs';
 import {TrustControl} from './trust_control.mjs';
 import {StepUpRepository,stepUpProofBytes} from './stepup_repository.mjs';
 import {AuthRateGate} from './auth_rate_gate.mjs';
+import {quarantineRestoredIam} from './restore_quarantine.mjs';
 import {ResumeRepository} from './resume_repository.mjs';
 import {assertBoundSession} from './bound_session.mjs';
 import {enrollmentProofBytes} from './enrollment_crypto.mjs';
@@ -15,6 +16,8 @@ async function fixture(t){
  const db=new PGlite(); t.after(()=>db.close());
  for(const file of ['../../sql/001_staging.sql','../../sql/003_installation_authority.sql','./009_iam_trust_preview.sql','./010_iam_cutover_preview.sql','./012_iam_auth_ephemeral_preview.sql'])
   await db.exec(await readFile(new URL(file,import.meta.url),'utf8'));
+ // Synthetic controlled bootstrap; not a production opening path.
+ await db.exec("UPDATE p22_stage26.iam_security_state SET recovery_status='READY' WHERE scope='global'");
  const repository={async transaction(fn){await db.exec('BEGIN ISOLATION LEVEL SERIALIZABLE');try{const r=await fn(db);await db.exec('COMMIT');return r;}catch(e){await db.exec('ROLLBACK');throw e;}}};
  const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
  const spki=publicKey.export({format:'der',type:'spki'}).toString('base64url');
@@ -154,4 +157,23 @@ test('auth rate windows persist rejected attempts, bound peer allocation and res
  const rows=(await f.db.query('SELECT bucket_hash,attempts FROM p22_stage26.iam_rate_windows')).rows;
  assert.equal(rows.length,3);assert.ok(rows.every(r=>/^[a-f0-9]{64}$/.test(r.bucket_hash)));
  now=120;assert.equal(await gate.admit('ENROLL_ISSUE','peer-a'),true);
+});
+
+test('restored IAM gate refuses fresh enrollment and old credential reuse; quarantine is repeatable',async t=>{
+ const f=await fixture(t);const first=await f.service.complete(f.proof(await f.service.issue({purpose:'REGISTER',iid:'i',product:'MASTER'})));
+ const oldClaims=f.claims(first.session);
+ const stale=await f.service.issue({purpose:'LINK',iid:'i',product:'MASTER'});
+ const q=await f.repository.transaction(c=>quarantineRestoredIam(c));
+ assert.deepEqual(q,{recoveryStatus:'QUARANTINED',archivedRevision:'1'});
+ assert.deepEqual(await f.repository.transaction(c=>quarantineRestoredIam(c)),q);
+ await assert.rejects(assertBoundSession(f.db,oldClaims,101));
+ await assert.rejects(f.service.issue({purpose:'REGISTER',iid:'new',product:'CLIENT'}),{code:'IAM_RECOVERY_CLOSED'});
+ await assert.rejects(f.service.complete(f.proof(stale)));
+ const state=(await f.db.query("SELECT recovery_status,revision FROM p22_stage26.iam_security_state WHERE scope='global'")).rows[0];
+ assert.equal(state.recovery_status,'QUARANTINED');assert.equal(Number(state.revision),1);
+ const counts=(await f.db.query("SELECT (SELECT count(*) FROM p22_stage26.iam_session_families WHERE revoked_at IS NULL) active_families,(SELECT count(*) FROM p22_stage26.iam_access_bindings) bindings,(SELECT count(*) FROM p22_stage26.iam_enrollment_challenges) challenges")).rows[0];
+ assert.ok(Object.values(counts).every(v=>Number(v)===0));
+ // Test-only state flip: even that cannot revive the old sessions.
+ await f.db.exec("UPDATE p22_stage26.iam_security_state SET recovery_status='READY'");
+ await assert.rejects(assertBoundSession(f.db,oldClaims,101));
 });

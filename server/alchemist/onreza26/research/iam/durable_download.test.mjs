@@ -9,10 +9,12 @@ import {opaqueProof,resumeDigest,parseInstallationKey,resumeTranscript} from './
 import {ResumeRepository} from './resume_repository.mjs';
 import {bindOrdinaryDownload,assertOrdinaryDownload} from './durable_download.mjs';
 import {appendSecurityMutation,lockSecurityRevision} from './security_revision.mjs';
+import {quarantineRestoredIam} from './restore_quarantine.mjs';
 async function fixture(t){
  const db=new PGlite(); t.after(()=>db.close());
- for(const path of ['../../sql/001_staging.sql','../../sql/003_installation_authority.sql','../../sql/005_package_admission.sql','../../sql/006_package_media.sql','../../sql/007_capsules_v2.sql','./009_iam_trust_preview.sql','./010_iam_cutover_preview.sql','./011_iam_operations_preview.sql'])
+ for(const path of ['../../sql/001_staging.sql','../../sql/003_installation_authority.sql','../../sql/005_package_admission.sql','../../sql/006_package_media.sql','../../sql/007_capsules_v2.sql','./009_iam_trust_preview.sql','./010_iam_cutover_preview.sql','./011_iam_operations_preview.sql','./012_iam_auth_ephemeral_preview.sql'])
   await db.exec(await readFile(new URL(path,import.meta.url),'utf8'));
+ await db.exec("UPDATE p22_stage26.iam_security_state SET recovery_status='READY' WHERE scope='global'");
  const repository={async transaction(fn){await db.exec('BEGIN ISOLATION LEVEL SERIALIZABLE');try{const r=await fn(db);await db.exec('COMMIT');return r;}catch(e){await db.exec('ROLLBACK');throw e;}}};
  const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
  const der=publicKey.export({format:'der',type:'spki'}),fingerprint=parseInstallationKey(der.toString('base64url')).fingerprint,secret=opaqueProof();
@@ -64,4 +66,15 @@ test('explicit security content denial or trust change halts an already admitted
  await assert.rejects(f.read(f.claims),{code:'IAM_CONTENT_SECURITY_DENIED'});
  await f.db.exec("DELETE FROM p22_stage26.iam_content_denials; UPDATE p22_stage26.iam_trust_links SET revision=2 WHERE uid='u' AND iid='i'; UPDATE p22_stage26.iam_session_families SET trust_revision=2 WHERE family_id='f'");
  await assert.rejects(f.read(f.claims)); // even newly valid session/family cannot revive old binding
+});
+
+test('restored downloads remain cancelled and renewal is closed until independent recovery',async t=>{
+ const f=await fixture(t);await f.bind();
+ await f.repository.transaction(c=>quarantineRestoredIam(c,{operations:true}));
+ await assert.rejects(f.read(f.claims));
+ await assert.rejects(f.session());
+ const saved=(await f.db.query("SELECT cancelled FROM p22_stage26.package_admissions WHERE operation_id='download-1'")).rows[0];
+ assert.equal(saved.cancelled,true);
+ const count=(await f.db.query('SELECT count(*) n FROM p22_stage26.iam_download_bindings')).rows[0];
+ assert.equal(Number(count.n),1); // archival evidence preserved; no active byte grant
 });
