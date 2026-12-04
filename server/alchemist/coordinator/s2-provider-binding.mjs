@@ -9,7 +9,7 @@ export function createS2ProviderBinding(c){
   }
   function callback(v,proof,nowSec){
     const binding=expected(v),num=x=>typeof x==="string"&&/^[1-9][0-9]{0,19}$/.test(x);
-    if(!["TEST_ACK","TEST_FINAL","TEST_STATUS"].includes(v.messageType)||!Number.isSafeInteger(nowSec)||nowSec>=v.expiresAt||!proof||proof.status!=="VERIFIED_PROVIDER_BINDING"||proof.bindingDigest!==c.digest(binding)||!num(proof.workflowId)||!num(proof.runId)||!num(proof.jobId)||!Number.isSafeInteger(proof.runAttempt)||proof.runAttempt<1||!Number.isSafeInteger(proof.expiresAt)||proof.expiresAt<=nowSec||typeof proof.proofRef!=="string"||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(proof.proofRef))throw Error("S2D_PROVIDER_PROOF_REQUIRED");
+    if(!["TEST_ACK","TEST_FINAL"].includes(v.messageType)||!Number.isSafeInteger(nowSec)||nowSec>=v.expiresAt||!proof||proof.status!=="VERIFIED_PROVIDER_BINDING"||proof.bindingDigest!==c.digest(binding)||!num(proof.workflowId)||!num(proof.runId)||!num(proof.jobId)||!Number.isSafeInteger(proof.runAttempt)||proof.runAttempt<1||!Number.isSafeInteger(proof.expiresAt)||proof.expiresAt<=nowSec||typeof proof.proofRef!=="string"||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(proof.proofRef))throw Error("S2D_PROVIDER_PROOF_REQUIRED");
     return {kind:"CONTROLLED_PROVIDER_PROJECTION",binding,workflowId:proof.workflowId,runId:proof.runId,runAttempt:proof.runAttempt,jobId:proof.jobId,proofRef:proof.proofRef,providerMutation:false};
   }
   return {expected,callback};

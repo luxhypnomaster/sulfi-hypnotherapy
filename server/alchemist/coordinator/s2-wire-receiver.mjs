@@ -1,4 +1,4 @@
-export function createS2WireReceiver({contract:c,profile,clockSec}){
+export function createS2WireReceiver({contract:c,profile,clockSec,provider}){
   // Internal consumer of IAM verified binding only. No ingress, crypto,
   // signer, effect executor or fallback. Backend transaction is a trusted port.
   const fail=k=>{throw Error(k)},check=(ok,k)=>{if(!ok)fail(k)},copy=x=>JSON.parse(JSON.stringify(x));
@@ -14,16 +14,18 @@ export function createS2WireReceiver({contract:c,profile,clockSec}){
     check(exact(s,["version","profileDigest","revision","nextFence","exchange","replay"])&&s.version===1&&s.profileDigest===profileDigest&&Number.isSafeInteger(s.revision)&&s.revision>=0&&pos(s.nextFence)&&Array.isArray(s.replay)&&s.replay.length<=64,"S2C_STATE");
     const keys=new Set(),permits=new Set();
     for(const r of s.replay){
-      check(exact(r,["principal","messageId","permitId","envelopeDigest","receiptRef","messageType","receiverFence"])&&[r.principal,r.messageId,r.permitId,r.receiptRef].every(id)&&hex(r.envelopeDigest,64)&&Object.hasOwn(p.principals,r.messageType)&&r.principal===p.principals[r.messageType]&&pos(r.receiverFence),"S2C_REPLAY_STATE");
+      check(exact(r,["principal","messageId","permitId","envelopeDigest","receiptRef","messageType","receiverFence","statusSnapshot"])&&[r.principal,r.messageId,r.permitId,r.receiptRef].every(id)&&hex(r.envelopeDigest,64)&&Object.hasOwn(p.principals,r.messageType)&&r.principal===p.principals[r.messageType]&&pos(r.receiverFence),"S2C_REPLAY_STATE");
+      check(r.messageType==="TEST_STATUS"?r.statusSnapshot&&["HELLO_RESERVED","ACK_RECORDED","FINAL_RECORDED"].includes(r.statusSnapshot.phase)&&id(r.statusSnapshot.helloRef):r.statusSnapshot===null,"S2C_STATUS_SNAPSHOT");
       const key=r.principal+":"+r.messageId;check(!keys.has(key)&&!permits.has(r.permitId),"S2C_REPLAY_STATE");keys.add(key);permits.add(r.permitId);
     }
     check(s.revision===s.replay.length,"S2C_REVISION");
     if(s.exchange===null)check(s.revision===0&&s.nextFence===1,"S2C_NO_GENESIS");
     else{
-      const x=s.exchange;check(exact(x,["receiverFence","phase","helloRef","ackRef","finalRef"])&&pos(x.receiverFence)&&s.nextFence===x.receiverFence+1&&["HELLO_RESERVED","ACK_RECORDED","FINAL_RECORDED"].includes(x.phase)&&id(x.helloRef),"S2C_EXCHANGE");
+      const x=s.exchange;check(exact(x,["receiverFence","phase","helloRef","ackRef","finalRef","providerRun"])&&pos(x.receiverFence)&&s.nextFence===x.receiverFence+1&&["HELLO_RESERVED","ACK_RECORDED","FINAL_RECORDED"].includes(x.phase)&&id(x.helloRef),"S2C_EXCHANGE");
       check(s.replay.every(r=>r.receiverFence===x.receiverFence)&&s.replay.filter(r=>r.messageType==="TEST_HELLO"&&r.receiptRef===x.helloRef).length===1,"S2C_EXCHANGE");
       check(x.phase==="HELLO_RESERVED"?x.ackRef===null&&x.finalRef===null:id(x.ackRef)&&s.replay.filter(r=>r.messageType==="TEST_ACK"&&r.receiptRef===x.ackRef).length===1,"S2C_EXCHANGE");
       check(x.phase==="FINAL_RECORDED"?id(x.finalRef)&&s.replay.filter(r=>r.messageType==="TEST_FINAL"&&r.receiptRef===x.finalRef).length===1:x.finalRef===null,"S2C_EXCHANGE");
+      check(x.phase==="HELLO_RESERVED"?x.providerRun===null:exact(x.providerRun,["workflowId","runId","runAttempt","jobId"])&&[x.providerRun.workflowId,x.providerRun.runId,x.providerRun.jobId].every(v=>typeof v==="string"&&/^[1-9][0-9]{0,19}$/.test(v))&&pos(x.providerRun.runAttempt),"S2C_PROVIDER_STATE");
     }return s;
   }
   function verifyBinding(v,now){
@@ -36,12 +38,21 @@ export function createS2WireReceiver({contract:c,profile,clockSec}){
     const read=await tx.readVerifiedState(profileDigest);
     check(read?.kind==="CURRENT"&&id(read.anchorRef)&&read.stateDigest===c.digest(read.state),"S2C_STATE_UNKNOWN");
     const s=validate(read.state),old=s.replay.find(r=>r.principal===v.principal&&r.messageId===v.messageId);
+    let run=null,providerProofRef=null;
+    if(v.messageType==="TEST_ACK"||v.messageType==="TEST_FINAL"){
+      check(provider&&typeof tx.verifyProviderBinding==="function","S2C_PROVIDER_REQUIRED");
+      const proof=await tx.verifyProviderBinding(v);
+      const projection=provider.callback(v,proof,clockSec());
+      run={workflowId:projection.workflowId,runId:projection.runId,runAttempt:projection.runAttempt,jobId:projection.jobId};providerProofRef=projection.proofRef;
+      if(s.exchange?.providerRun)check(c.digest(s.exchange.providerRun)===c.digest(run),"S2C_PROVIDER_RUN_CONFLICT");
+    }
     if(old){
       check(old.envelopeDigest===v.envelopeDigest&&old.permitId===v.permitId,"S2C_MESSAGE_CONFLICT");
       return {status:"DUPLICATE",envelopeDigest:old.envelopeDigest,receiptRef:old.receiptRef};
     }
     check(!s.replay.some(r=>r.permitId===v.permitId),"S2C_PERMIT_REPLAY");
-    check(s.replay.length<64,"S2C_CAPACITY");
+    // Keep two slots reserved for ACK/FINAL while the exchange is open.
+    check(s.replay.length<64&&(v.messageType!=="TEST_STATUS"||s.exchange?.phase==="FINAL_RECORDED"||s.replay.length<62),"S2C_CAPACITY");
     const next=copy(s),x=next.exchange;
     let fence;
     if(v.messageType==="TEST_HELLO"){
@@ -57,16 +68,17 @@ export function createS2WireReceiver({contract:c,profile,clockSec}){
       if(v.messageType==="TEST_STATUS")check([x.helloRef,x.ackRef,x.finalRef].includes(v.evidenceRef),"S2C_STATUS_REF");
     }
     const receiptRef="s2r-"+c.digest({profileDigest,principal:v.principal,messageId:v.messageId,permitId:v.permitId,envelopeDigest:v.envelopeDigest,receiverFence:fence});
-    if(v.messageType==="TEST_HELLO")next.exchange={receiverFence:fence,phase:"HELLO_RESERVED",helloRef:receiptRef,ackRef:null,finalRef:null};
-    if(v.messageType==="TEST_ACK"){x.phase="ACK_RECORDED";x.ackRef=receiptRef;}
+    if(v.messageType==="TEST_HELLO")next.exchange={receiverFence:fence,phase:"HELLO_RESERVED",helloRef:receiptRef,ackRef:null,finalRef:null,providerRun:null};
+    if(v.messageType==="TEST_ACK"){x.phase="ACK_RECORDED";x.ackRef=receiptRef;x.providerRun=run;}
     if(v.messageType==="TEST_FINAL"){x.phase="FINAL_RECORDED";x.finalRef=receiptRef;}
-    next.replay.push({principal:v.principal,messageId:v.messageId,permitId:v.permitId,envelopeDigest:v.envelopeDigest,receiptRef,messageType:v.messageType,receiverFence:fence});
+    const statusSnapshot=v.messageType==="TEST_STATUS"?copy(x):null;
+    next.replay.push({principal:v.principal,messageId:v.messageId,permitId:v.permitId,envelopeDigest:v.envelopeDigest,receiptRef,messageType:v.messageType,receiverFence:fence,statusSnapshot});
     next.revision++;validate(next);
     // Real backend MUST atomically check latest authority, expiry, exact
     // permitted transition, independent anchor, uniqueness across namespaces,
     // and commit receipts. Not merely an equality test against caller input.
     const request={profileDigest,expectedAnchorRef:read.anchorRef,expectedDigest:read.stateDigest,nextDigest:c.digest(next),authorityEpoch:v.authorityEpoch,authorityRevisionRef:v.authorityRevisionRef,registryDigest:v.registryDigest,expiresAt:v.expiresAt,envelopeDigest:v.envelopeDigest,permitId:v.permitId,principal:v.principal,messageId:v.messageId};
-    const result=await tx.commitGuarded({request,requestDigest:c.digest(request),nextState:next});
+    const result=await tx.commitGuarded({request,requestDigest:c.digest(request),verifiedBinding:v,providerProofRef,nextState:next});
     check(result?.kind==="COMMITTED"&&result.requestDigest===c.digest(request)&&result.stateDigest===request.nextDigest&&id(result.proofRef),"S2C_COMMIT_UNKNOWN");
     const actual=await tx.readVerifiedState(profileDigest);
     check(actual?.kind==="CURRENT"&&actual.stateDigest===request.nextDigest&&c.digest(validate(actual.state))===request.nextDigest,"S2C_READBACK_UNKNOWN");
@@ -76,5 +88,19 @@ export function createS2WireReceiver({contract:c,profile,clockSec}){
     check(typeof backend?.transaction==="function","S2C_BACKEND_REQUIRED");
     return {transaction:fn=>backend.transaction(async tx=>fn({currentAuthority:()=>tx.currentAuthority(),reserve:v=>reserve(tx,v)}))};
   }
-  return {emptyFixture,validate,port};
+  // Resolve the exact immutable status receipt, not a mutable "latest" view.
+  // Caller must supply fresh verified TEST_STATUS; the backend MUST authorize
+  // the read in the current transaction, including principal and receipt binding.
+  async function resolveStatus(tx,v,receiptRef){
+    verifyBinding(v,clockSec());check(v.messageType==="TEST_STATUS"&&id(receiptRef),"S2C_STATUS_REQUIRED");
+    const read=await tx.readVerifiedState(profileDigest);
+    check(read?.kind==="CURRENT"&&id(read.anchorRef)&&read.stateDigest===c.digest(read.state),"S2C_STATE_UNKNOWN");
+    const s=validate(read.state),r=s.replay.find(r=>r.receiptRef===receiptRef);
+    check(r&&r.messageType==="TEST_STATUS"&&r.principal===v.principal&&r.messageId===v.messageId&&r.permitId===v.permitId&&r.envelopeDigest===v.envelopeDigest,"S2C_STATUS_BINDING");
+    const q={profileDigest,anchorRef:read.anchorRef,receiptRef,envelopeDigest:v.envelopeDigest,permitId:v.permitId,authorityEpoch:v.authorityEpoch,authorityRevisionRef:v.authorityRevisionRef,registryDigest:v.registryDigest,expiresAt:v.expiresAt};
+    const proof=await tx.verifyStatusRead(q,v);
+    check(proof?.decision==="ALLOW"&&proof.queryDigest===c.digest(q)&&id(proof.proofRef)&&clockSec()<v.expiresAt,"S2C_STATUS_READ_DENIED");
+    return {kind:"CONTROLLED_STATUS_RECEIPT",receiptRef,snapshot:copy(r.statusSnapshot),providerMutation:false};
+  }
+  return {emptyFixture,validate,port,resolveStatus};
 }
