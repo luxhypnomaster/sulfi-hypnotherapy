@@ -1,8 +1,9 @@
 // Protocol22 runtime policy; no provider credentials, network or deployment.
 export const expectedPolicy=Object.freeze({
- schemaVersion:1,profile:'protocol22-compute',engineSelector:'24',
+ schemaVersion:1,profile:'protocol22-compute',engineSelector:'>=24.19.0 <25',
  minimumNode:'24.19.0',runnerNode:'24.22.3',providerNodeMajor:'24',
- providerSelectorStatus:'CANDIDATE_REQUIRES_PREFLIGHT'
+ providerProfile:'NODE_24',providerBuildTarget:'node-24',
+ providerSelectorStatus:'SYNTAX_VERIFIED_LIVE_NOT_ATTESTED'
 });
 export function parseNode(value) {
  if(typeof value!=='string')return null;
@@ -36,8 +37,9 @@ export function checkRuntime({policy,packageEngine,lockEngine,nodeVersionFile,to
  if(mode==='provider'){
   if(providerSelector===undefined||providerActual===undefined)issues.push('PROVIDER_READBACK_MISSING');
   else {
-   // Local admission policy, not a claim about the provider parser.
-   if(providerSelector!==expectedPolicy.providerNodeMajor)issues.push('PROVIDER_SELECTOR_REVIEW_REQUIRED');
+   // nrz v0.55.0 node_build_target parses canonical RuntimeProfile NODE_<major>.
+   // This is a local check of the observed admitted profile, not an attestation.
+   if(providerSelector!==expectedPolicy.providerProfile)issues.push('PROVIDER_SELECTOR_REVIEW_REQUIRED');
    if(!compatibleNode(providerActual))issues.push('PROVIDER_NODE_INCOMPATIBLE');
   }
  }
