@@ -54,7 +54,7 @@ function oidcFixture(){
   executor:{repositoryId:'1234',jobRef:'controlled',workflowRef:'.github/workflows/test.yml',workflowSha:'d'.repeat(40),sourceSha:'e'.repeat(40),ref:'refs/heads/test/s2'}};
  const claims={iss:'https://token.actions.githubusercontent.com',aud:callbackAudience(b),sub:b.subject,repository_id:b.executor.repositoryId,repository:b.repository,ref:b.executor.ref,sha:b.executor.sourceSha,workflow_sha:b.executor.workflowSha,workflow_ref:b.repository+'/'+b.executor.workflowRef+'@'+b.executor.ref,run_id:b.runId,run_attempt:b.runAttempt,event_name:'workflow_dispatch',iat:now-10,nbf:now-10,exp:now+290,jti:'jti-1'};
  const keyPort=createOidcKeys({clock:()=>time,transport:async req=>{calls++;assert.equal(req.url,'https://token.actions.githubusercontent.com/.well-known/jwks');assert.equal(req.redirect,'error');return {status:200,body:JSON.stringify({keys}),cacheControl:'max-age=300',age:0};}});
- const adapter=createOidcVerifier({keys:keyPort,clock:()=>time,resolveCurrentJob:async req=>{jobCalls++;return {...req,status:'VERIFIED_CURRENT',observedAt:time,...jobEdit};}});
+ const adapter=createOidcVerifier({keys:keyPort,clock:()=>time,resolveCurrentJob:async req=>{jobCalls++;return {...req,status:'VERIFIED_CURRENT',observedAt:time,isolatedWorkflowVerified:true,exclusiveOidcJob:true,workflowJobCount:1,...jobEdit};}});
  const token=(edit={},header={},key=kp.privateKey)=>{const s=enc(JSON.stringify({alg:'RS256',kid:'k1',typ:'JWT',...header}))+'.'+enc(JSON.stringify({...claims,...edit}));return s+'.'+sig(s,key);};
  return {b,claims,token,adapter,keyPort,calls:()=>calls,jobCalls:()=>jobCalls,setKeys:k=>keys=k,setJob:e=>jobEdit=e,advance:n=>time+=n};
 }
@@ -88,4 +88,21 @@ test('OIDC JWKS rotates on demand; expired cache never substitutes for missing k
 test('OIDC malformed JWKS and failed key refresh deny without fallback',async()=>{
  const f=oidcFixture();await f.adapter.verify(f.token(),f.b);f.setKeys([]);f.advance(301);
  await assert.rejects(f.keyPort.get('k1'),{code:'S2_OIDC_KEYS'});
+});
+
+test('OIDC rejects an otherwise matching job without independent exclusive single-job workflow proof',async()=>{
+ const f=oidcFixture();for(const edit of [{isolatedWorkflowVerified:false},{exclusiveOidcJob:false},{workflowJobCount:2},{workflowJobCount:undefined}]){
+  f.setJob(edit);await assert.rejects(f.adapter.verify(f.token(),f.b),{code:'S2_OIDC_JOB'});
+ }
+});
+test('OIDC snapshots admission before asynchronous key lookup, rejects later unsigned substitutions',async()=>{
+ const f=oidcFixture(),token=f.token(),original=f.b.payloadDigest;
+ const p=f.adapter.verify(token,f.b);f.b.payloadDigest='f'.repeat(64);f.b.executor.repositoryId='9';
+ const result=await p;assert.equal(result.payloadDigest,original);assert.equal(result.repositoryId,'1234');
+});
+test('App denies a shortened current grant after token mint instead of returning nearly expired credentials',async()=>{
+ const f=appFixture();let calls=0;
+ const prior=f.options.checkCurrentGrant;
+ f.options.checkCurrentGrant=async q=>{const g=await prior(q);calls++;return calls>=3?{...g,expiresAt:now+5}:g;};
+ await assert.rejects(createAppTokenIssuer(f.options).getToken(),{code:'S2_APP_GRANT'});
 });

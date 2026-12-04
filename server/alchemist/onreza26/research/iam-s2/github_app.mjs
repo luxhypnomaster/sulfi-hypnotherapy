@@ -45,7 +45,7 @@ export function createAppTokenIssuer({clientId,installationId,repositoryId,mode,
   cache=null;
   if(!pending)pending=mint(g).finally(()=>{pending=null;});
   const result=await pending,current=await grant();
-  check(result.revisionRef===current.revisionRef&&result.expiresAt>clock()+60,'S2_APP_GRANT');
+  check(result.revisionRef===current.revisionRef&&Math.min(result.expiresAt,current.expiresAt)>clock()+60,'S2_APP_GRANT');
   cache={...result,expiresAt:Math.min(result.expiresAt,current.expiresAt)};
   return Object.freeze({...cache});
  }});

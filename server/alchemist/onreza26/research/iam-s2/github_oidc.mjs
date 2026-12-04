@@ -42,6 +42,7 @@ export function createOidcKeys({transport,clock=nowSec}){
   check(Number.isSafeInteger(age)&&age>=0&&Number.isSafeInteger(max),'S2_OIDC_KEYS');
   const ttl=/\b(?:no-cache|no-store)\b/i.test(cc)?0:Math.max(0,Math.min(300,max-age));
   const at=clock();
+  check(Number.isSafeInteger(at)&&at>=0,'S2_OIDC_KEYS');
   cache={keys,at,until:at+ttl};
   return cache;
  }
@@ -67,6 +68,8 @@ export function callbackAudience(binding){
 export function createOidcVerifier({keys,resolveCurrentJob,clock=nowSec}){
  check(typeof keys?.get==='function'&&typeof resolveCurrentJob==='function'&&typeof clock==='function','S2_OIDC_CONFIG');
  return Object.freeze({async verify(token,binding){
+  // Snapshot trusted admission dimensions before any async key/job lookup.
+  binding=structuredClone(binding);
   const expected=callbackAudience(binding);
   const e=binding.executor;
   check(obj(e)&&num(e.repositoryId)&&hex(e.workflowSha,40)&&hex(e.sourceSha,40)&&id(e.jobRef)&&
@@ -88,7 +91,10 @@ export function createOidcVerifier({keys,resolveCurrentJob,clock=nowSec}){
   // read current GitHub run/job metadata and match exact approved job/run.
   let job;try{job=await resolveCurrentJob({repositoryId:e.repositoryId,runId:binding.runId,runAttempt:binding.runAttempt,jobId:binding.jobId,jobRef:e.jobRef,workflowSha:e.workflowSha,sourceSha:e.sourceSha,ref:e.ref,workflowRef:e.workflowRef});}catch{fail('S2_OIDC_JOB');}
   const finished=clock();
-  check(job?.status==='VERIFIED_CURRENT'&&job.repositoryId===e.repositoryId&&job.runId===binding.runId&&job.runAttempt===binding.runAttempt&&job.jobId===binding.jobId&&job.jobRef===e.jobRef&&job.workflowSha===e.workflowSha&&job.sourceSha===e.sourceSha&&job.ref===e.ref&&job.workflowRef===e.workflowRef&&
+  // A matching job record alone cannot prove which job requested the OIDC
+  // token. Require independently reviewed immutable single-job workflow and
+  // exclusive OIDC permission; an actual provider-backed resolver is OPEN.
+  check(job?.status==='VERIFIED_CURRENT'&&job.isolatedWorkflowVerified===true&&job.exclusiveOidcJob===true&&job.workflowJobCount===1&&job.repositoryId===e.repositoryId&&job.runId===binding.runId&&job.runAttempt===binding.runAttempt&&job.jobId===binding.jobId&&job.jobRef===e.jobRef&&job.workflowSha===e.workflowSha&&job.sourceSha===e.sourceSha&&job.ref===e.ref&&job.workflowRef===e.workflowRef&&
    Number.isSafeInteger(job.observedAt)&&job.observedAt<=finished&&finished-job.observedAt<=30&&finished<claims.exp,'S2_OIDC_JOB');
   return Object.freeze({status:'IDENTITY_VERIFIED_NOT_ADMITTED',issuer,jti:claims.jti,audience:expected,repositoryId:e.repositoryId,runId:binding.runId,runAttempt:binding.runAttempt,jobId:binding.jobId,envelopeDigest:binding.envelopeDigest,payloadDigest:binding.payloadDigest,challenge:binding.challenge,expiresAt:claims.exp});
  }});
