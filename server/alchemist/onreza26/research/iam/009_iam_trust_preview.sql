@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS p22_stage26.iam_resume_challenges (
  consumed_at bigint CHECK(consumed_at>=created_at AND consumed_at<expires_at)
 );
 CREATE INDEX IF NOT EXISTS iam_resume_challenges_expiry ON p22_stage26.iam_resume_challenges(expires_at);
-CREATE INDEX IF NOT EXISTS iam_resume_challenges_family ON p22_stage26.iam_resume_challenges(family_id);
+CREATE UNIQUE INDEX IF NOT EXISTS iam_resume_challenges_family ON p22_stage26.iam_resume_challenges(family_id);
 -- Associate future short-lived existing P22 sessions with a family. Both owner bindings
 -- must agree, not just the opaque IDs. Legacy sessions are never silently upgraded.
 CREATE UNIQUE INDEX IF NOT EXISTS iam_family_owner_binding

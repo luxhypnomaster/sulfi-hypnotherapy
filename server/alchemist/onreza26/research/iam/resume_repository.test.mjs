@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,sign} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {PGlite} from '@electric-sql/pglite';
+import {ResumeRepository} from './resume_repository.mjs';
+import {opaqueProof,resumeDigest,resumeTranscript,parseInstallationKey} from './resume_crypto.mjs';
+
+async function fixture(t) {
+ const db=new PGlite(); t.after(()=>db.close());
+ for(const path of ['../../sql/001_staging.sql','../../sql/003_installation_authority.sql','./009_iam_trust_preview.sql','./010_iam_cutover_preview.sql'])
+  await db.exec(await readFile(new URL(path,import.meta.url),'utf8'));
+ const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+ const der=publicKey.export({format:'der',type:'spki'});
+ const fp=parseInstallationKey(der.toString('base64url')).fingerprint;
+ const secret=opaqueProof();
+ await db.exec("INSERT INTO p22_stage26.identities VALUES ('u','synthetic','u'); INSERT INTO p22_stage26.authority(uid) VALUES ('u'); INSERT INTO p22_stage26.installations(iid) VALUES ('i'); INSERT INTO p22_stage26.installation_security VALUES ('i',false,1); INSERT INTO p22_stage26.iam_user_security(uid) VALUES ('u')");
+ await db.query("INSERT INTO p22_stage26.iam_installation_identity(iid,product,device_mode,key_id,public_key_spki,key_fingerprint,verified_at) VALUES ('i','MASTER','PERSONAL','k',$1,$2,CURRENT_TIMESTAMP)",[new Uint8Array(der),fp]);
+ await db.exec("INSERT INTO p22_stage26.iam_trust_links(uid,iid,product,device_mode,status,confirmed_at) VALUES ('u','i','MASTER','PERSONAL','ACTIVE',CURRENT_TIMESTAMP)");
+ await db.query("INSERT INTO p22_stage26.iam_session_families(family_id,uid,iid,trust_revision,installation_generation,user_generation,key_version,resume_digest) VALUES ('f','u','i',1,1,1,1,$1)",[resumeDigest(secret)]);
+ const repository={async transaction(fn){await db.exec('BEGIN ISOLATION LEVEL SERIALIZABLE');try{const r=await fn(db);await db.exec('COMMIT');return r;}catch(e){await db.exec('ROLLBACK');throw e;}}};
+ let now=100;
+ const service=new ResumeRepository(repository,{environment:'test',audience:'p22',clock:()=>now});
+ const input={familyId:'f',secret};
+ const proof=ch=>({...input,challengeId:ch.challengeId,signature:sign('sha256',resumeTranscript(ch),privateKey).toString('base64url')});
+ return {db,service,input,proof,clock:n=>now=n};
+}
+test('challenge issuance is idempotent while pending, consume is one-use and new challenge is allowed',async t=>{
+ const f=await fixture(t);const ch=await f.service.issue(f.input);
+ assert.deepEqual(await f.service.issue(f.input),ch);
+ assert.deepEqual(await f.service.consume(f.proof(ch)),{proofAccepted:true});
+ await assert.rejects(f.service.consume(f.proof(ch)),{code:'IAM_RESUME_DENIED'});
+ const next=await f.service.issue(f.input);assert.notEqual(next.challengeId,ch.challengeId);
+ await assert.rejects(f.service.consume(f.proof(ch)),{code:'IAM_RESUME_DENIED'});
+ assert.deepEqual(await f.service.consume(f.proof(next)),{proofAccepted:true});
+ const rows=(await f.db.query('SELECT count(*) n FROM p22_stage26.iam_resume_challenges')).rows;
+ assert.equal(Number(rows[0].n),1);
+});
+test('wrong secret, expired challenge, revocation after challenge issuance and generation mismatch fail closed',async t=>{
+ const f=await fixture(t);await assert.rejects(f.service.issue({...f.input,secret:opaqueProof()}));
+ const ch=await f.service.issue(f.input);f.clock(220);
+ await assert.rejects(f.service.consume(f.proof(ch)));
+ const next=await f.service.issue(f.input);
+ await f.db.exec("UPDATE p22_stage26.installation_security SET blocked=true,generation=2 WHERE iid='i'");
+ await assert.rejects(f.service.consume(f.proof(next)),{code:'IAM_RESUME_DENIED'});
+ await f.db.exec("UPDATE p22_stage26.installation_security SET blocked=false WHERE iid='i'");
+ await assert.rejects(f.service.issue(f.input),{code:'IAM_RESUME_DENIED'});
+});
+test('calendar inactivity alone does not expire trusted family; user/link revocations do',async t=>{
+ const f=await fixture(t);f.clock(100+365*86400);
+ const ch=await f.service.issue(f.input);
+ await f.db.exec("UPDATE p22_stage26.iam_trust_links SET status='REVOKED',revision=2,revoked_at=CURRENT_TIMESTAMP WHERE uid='u' AND iid='i'");
+ await assert.rejects(f.service.consume(f.proof(ch)),{code:'IAM_RESUME_DENIED'});
+ await assert.rejects(f.service.issue(f.input),{code:'IAM_RESUME_DENIED'});
+});
