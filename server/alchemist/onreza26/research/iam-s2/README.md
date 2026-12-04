@@ -30,3 +30,6 @@ Explicit version 2 (no automatic fallback; v1 regression-only) binds the full GA
 
 ## S2 v2 alignment review
 First exact GAS7 cross-contract run 47426453390: 39/39 PASS. Before freezing vectors, enforce read-only STATUS when receiver fence unknown after lost initial ACK; forbid TRANSITION even with a valid signature for STATUS/ACK. HELLO/FINAL transition still requires independent closure/current state as appropriate. Re-test and fixed public vectors pending.
+
+## CHECKPOINT 04.12.2026 — wire v2 exact GAS7 controlled interoperability PASS
+Run https://github.com/luxhypnomaster/sulfi-hypnotherapy/actions/runs/47426636623 job 145368760477 SUCCESS, Node24.22.3 39 PASS/0 FAIL/0 SKIP. Exact tested source 76a4d677b4b918d0e923d1d0c0df6a9a82671c38, exact GAS7 77966635175586bc9bdbbc7eb83d2be4b8cfc422. Previous 39/39 run 47426453390; current adds read-only STATUS without receiver fence after lost initial ACK and signed STATUS transition denial. Fixed public vectors captured verbatim from successful CI, switched CI to replay exact fixed JSON, no per-run regeneration. WIRE-V2.md exact formats and scope/gaps; pending fixed-vector replay. No production authorization. No actual durable backend/closure, real GAS execution or provider identity/dispatch and I1 not run.

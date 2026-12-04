@@ -1,0 +1,1027 @@
+{
+  "version": 2,
+  "fixtureClock": 1000,
+  "registryRootPem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuLWiEKl4UWpdurAZZe9F\nK2xSn7llbKMumeqQBBQ8y80e8mtrAwB9mfD9ZKvp/TQnJ5PifX0ylTyKRLsn5PI9\nakTu+YOU3AyosyDZ7q31r86XOMKYE476UwpV4FaoMRQfTE2DdPJCY8mH5IuhGfbA\nMwDk80mMuVFxY1STKDAXpyqja17Ydx7HVdATEFkvZ9/alJxFFLW4xl6ZicNIiorY\nbKAvB1dKVFKZBFmY0Cwyq5mhBV62yiXLEsJSakkMapuM3lkLjEkzxRGQgsXlwRs2\nNbPsfbEhxeyB30cbDFD2JPEyUtxSg+cAhEigIZ1NeNaKU2GRCcTiN1f9Jh1GsM3J\nwQIDAQAB\n-----END PUBLIC KEY-----\n",
+  "profile": {
+    "version": 1,
+    "purpose": "SYNTHETIC_ROUNDTRIP",
+    "environment": "synthetic-test",
+    "testId": "vector-test",
+    "repositoryId": "1234",
+    "installationId": "4321",
+    "workflowId": "5678",
+    "workflowRef": "example/test/.github/workflows/test.yml@refs/heads/test/s2",
+    "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+    "gitRef": "refs/heads/test/s2",
+    "jobRef": "controlled",
+    "gasTestRef": "gas-fixture",
+    "machineProfileRef": "machine-fixture",
+    "expiresAt": 1100
+  },
+  "registryPacket": {
+    "value": {
+      "version": 2,
+      "environment": "synthetic-i1",
+      "epoch": 7,
+      "revisionRef": "rev-8",
+      "issuedAt": 950,
+      "expiresAt": 1100,
+      "state": "READY",
+      "pendingIntents": [],
+      "credentials": [
+        {
+          "keyId": "sender-key",
+          "keyVersion": 1,
+          "publicKey": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo+SfUFfV7BU1tHwTdpPE\n8X3mq4Uvg2y++2oW5AzPutz5ax1vpzEPzBbnyLJUzcDC+Gx7+fYX+odW73myxXh5\nLak9XWKV+4zKpDjmF+Pr6zsCT2+eNAyY4l7x8IsveDgobujW6sTfJ9ghzcRffWPk\nqEkajXmVmdeS3glSUc+a+IA+G7RKfhm7xXBddKEFDnTxCoUtL9bPM01NuMcuClkG\nMR6RaFV1yGyMI9sVbD0zPtVLzXEWi3sg43XliiLQwR/8szenu4Q6DaMbQxyInpeF\nJBV7Med4KbwfmYH10pXNuiWYKaBfpq1j2sJPN/8Ny6Uq26SHYy2ID0whpyv2a+AB\nPQIDAQAB\n-----END PUBLIC KEY-----\n",
+          "fingerprint": "66ce5cbbf20dbb75d2eb5063afb012b44d4fc691914a0c642cef9742272f9c05",
+          "status": "ACTIVE",
+          "notBefore": 900,
+          "notAfter": 1200,
+          "purpose": "SYNTHETIC_I1",
+          "principal": "sender-fixture",
+          "issuer": "sender-issuer",
+          "audience": "fixture-receiver",
+          "messageTypes": [
+            "TEST_HELLO",
+            "TEST_STATUS"
+          ],
+          "binding": {
+            "scope": {
+              "serverId": "fixture-server",
+              "environment": "synthetic-i1"
+            },
+            "targetRef": "fixture-target",
+            "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "profileRevision": 1,
+            "policyRevision": 2,
+            "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+            "executor": {
+              "executorId": "fixture-executor",
+              "projectRef": "fixture-project",
+              "repositoryId": "1234",
+              "workflowRef": ".github/workflows/test.yml",
+              "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+              "jobRef": "controlled",
+              "ref": "refs/heads/test/s2"
+            }
+          }
+        },
+        {
+          "keyId": "callback-key",
+          "keyVersion": 1,
+          "publicKey": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqYzyqND55U118TE2hifG\nNFU5APyquvIuXUbYek+UObEmaCfr4gKPHnk50o/vzM6yDNW3B3pxCC+SaZFqPGCl\nAgxXqOSLwtpnQIhWW30pex+MiyyiXRh/aW102ZY646QtiEbR2+uV4mfXFk5tcr5j\nLWMhTHI7QDzKKmz7v6vGTgm+CqU/AxUnWsCn5VTJ63syEXEJbv84PVoKHEtBO8DD\ntFd2dX6Oa6dyRt0TFDDYK0O/mhkBlOLPwIHCUdFy9RTGHcmzVGSA1n+/PKEyd+hb\nr6y12gCJQq1fYUw69/WZBk714eVHTDCZUMRNfwFqZFm0CJymMDfyTvkTKp6x3cCc\nGQIDAQAB\n-----END PUBLIC KEY-----\n",
+          "fingerprint": "0ea5b54f0d0325ed560ff27419764f1bbfda688cc9349603d08b5b05dda2d1e6",
+          "status": "ACTIVE",
+          "notBefore": 900,
+          "notAfter": 1200,
+          "purpose": "SYNTHETIC_I1",
+          "principal": "callback-fixture",
+          "issuer": "callback-issuer",
+          "audience": "fixture-receiver",
+          "messageTypes": [
+            "TEST_ACK",
+            "TEST_FINAL"
+          ],
+          "binding": {
+            "scope": {
+              "serverId": "fixture-server",
+              "environment": "synthetic-i1"
+            },
+            "targetRef": "fixture-target",
+            "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "profileRevision": 1,
+            "policyRevision": 2,
+            "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+            "executor": {
+              "executorId": "fixture-executor",
+              "projectRef": "fixture-project",
+              "repositoryId": "1234",
+              "workflowRef": ".github/workflows/test.yml",
+              "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+              "jobRef": "controlled",
+              "ref": "refs/heads/test/s2"
+            }
+          }
+        }
+      ],
+      "authorizers": [
+        {
+          "keyId": "approval-key",
+          "keyVersion": 1,
+          "publicKey": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7c6I6hbDVVm964SYkCPk\nRV33FYmARoTc2oVl990Q4UZCDFMkCqS2M7eNa2CvrJ8ohHpld1dOUTnqdPV1mg7T\nVXOa6BtJl9inl+gU3uegqKrS7DS18rNZFUTy9JrPOtVC1fjXw9Yvk6ts4U5Bc9UC\nFoaSeaN4c/uBgTX2HgZFtt+nolNTagdzLiTAyMWIKgg/oQJoYFz5/fUKjwh+UuzH\nXGJWaqI1bwvgbWiTX0etWiSNGR+gg7mgYaOV2gekqKtj8p1u9VhLFQe9NKtTwkKS\nKFMkwqzOShJZpzHo1pDYjKSljZw1Paj3mGaMB1jr1P2V3FdjgHb38faRU2GflSF+\nYQIDAQAB\n-----END PUBLIC KEY-----\n",
+          "fingerprint": "254aa7fb2626a69ebd96b2f93367aeab6c0ae48f19567ed3a34587ed9065e29f",
+          "status": "ACTIVE",
+          "notBefore": 900,
+          "notAfter": 1200,
+          "purpose": "SYNTHETIC_I1"
+        }
+      ]
+    },
+    "signature": "Z0g_vUpeXT-wZ_Fi-8E6FocFW-tTVHShTJUs0IldPVvZOMkODBGcS-4-qgaFdx75t3VVuFm1xbDHKyvsckmm4-B9wqBm-_eaxcgijMxqZqfl__KsxIQFq7D46-pepIKO5_wL_h5SzaVJdYDYr8AN-WphXaXO_CfDYsZkOQU8mAmBCC1ex6vL71YUPc_-fGnD79uXmleb6RwtbvjAMIoJWVW250YuWVVEK7F4-e145u_HgxgIs6QyjFdDRGL8AG9TI2LMu2_bxXDEpXvUDR-1Q-t2lamB01QB9Rvl1kw9ZDzC1bEFfPIIWEUuyUO8368t3kkTnCDr41-zMr0hF69WeA"
+  },
+  "checkpoint": {
+    "state": "READY",
+    "environment": "synthetic-i1",
+    "epoch": 7,
+    "revisionRef": "rev-8",
+    "registryDigest": "2e50cd77d3e974a052a26653d96de1d5546f789bfb17b3ef93361cdab5127882",
+    "pendingIntents": [],
+    "observedAt": 1000
+  },
+  "packets": {
+    "hello": {
+      "envelopePacket": {
+        "value": {
+          "version": 2,
+          "messageType": "TEST_HELLO",
+          "purpose": "SYNTHETIC_I1",
+          "issuer": "sender-issuer",
+          "audience": "fixture-receiver",
+          "principal": "sender-fixture",
+          "keyId": "sender-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "issuedAt": 990,
+          "expiresAt": 1050,
+          "messageId": "hello-1",
+          "payloadDigest": "5fac52e4c3366c51668b8a954ebb04e22297de5186f6d70174b30e2382626f1b",
+          "requestId": "request-1",
+          "operationId": "operation-1",
+          "intentFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "binding": {
+            "scope": {
+              "serverId": "fixture-server",
+              "environment": "synthetic-i1"
+            },
+            "targetRef": "fixture-target",
+            "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "profileRevision": 1,
+            "policyRevision": 2,
+            "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+            "executor": {
+              "executorId": "fixture-executor",
+              "projectRef": "fixture-project",
+              "repositoryId": "1234",
+              "workflowRef": ".github/workflows/test.yml",
+              "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+              "jobRef": "controlled",
+              "ref": "refs/heads/test/s2"
+            }
+          },
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "coordinatorEpoch": 2,
+          "localFence": 3,
+          "receiverFence": null
+        },
+        "signature": "hy5ETeI0I0ULtgXZIeO7RN7c9tidy2YphT581vUPYwY5dzF_unMRCZBNCy6U9PwwUiXwuLSpfBCW5sBQ3mDrL_PRuzlvLqC-lrexN4v6oxRAx35TTsBk8nZS-7GvR3pS3GzO3qFqFwII1-JlMD6TvdTkr_KdY6cp7ijmX3ErDqPbqstJt7k1iPW9JAC6CFHOtn8voqj76TDKTogRB3WXyrTfrdEcEaWHyvlcgMbdqMC-FrpIqLLk3-OrWzZIL9jRAB4QdYdZu3L2YnDYxI1fye2KpdakvOEA1XfnJGiTQy3caGiWPQGIrR9H9OAdhK5j-Be1UyK9k68-_BDHLwg1FQ"
+      },
+      "payload": {
+        "version": 1,
+        "type": "TEST_HELLO",
+        "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+        "testId": "vector-test",
+        "requestId": "request-1",
+        "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "messageId": "hello-1",
+        "payload": {
+          "kind": "TEST_HELLO"
+        }
+      },
+      "permitPacket": {
+        "value": {
+          "version": 2,
+          "decision": "ALLOW",
+          "permitId": "permit-hello",
+          "approvalRef": "approval-fixture",
+          "keyId": "approval-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "purpose": "SYNTHETIC_I1",
+          "audience": "fixture-receiver",
+          "envelopeDigest": "3bac947993fa7745ccd7b318b625500a9e492931ce21abdfde07b39aafa9ec41",
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "registryDigest": "2e50cd77d3e974a052a26653d96de1d5546f789bfb17b3ef93361cdab5127882",
+          "issuedAt": 991,
+          "expiresAt": 1040,
+          "action": "MESSAGE",
+          "transitionDigest": null
+        },
+        "signature": "iO8IL5AQ5GtEdmtG6LmqPjFau8I8iH-TwsYG73Gcgl2IHoTd3DMlnPAvmC86WcEbpyLHNa-AHyBUpLmma3ugn_v8H4q5odI_LJQ13fgr9MuY5irw5IPpsYCI99j8cutc9qZbAsA1eEZ0SvI-gLjyCcqg5NZCetWWK0KTRBR2oX-aq316kJmppUpno6rhL0rngCFO72H1qZ5sZTwA5LIF8JkpYOqbGwHLhXdks8lBNgFbTSXCl4YtpZXdSlzOliPqA4rjIwJ26BMk3NxQUkKYbHyeS32SuPYGvTcQrXWGxvTSU28e8sB8f7jgee9W8iPlfFSPhrYXEwpweWY3tQCaVQ"
+      }
+    },
+    "ack": {
+      "envelopePacket": {
+        "value": {
+          "version": 2,
+          "messageType": "TEST_ACK",
+          "purpose": "SYNTHETIC_I1",
+          "issuer": "callback-issuer",
+          "audience": "fixture-receiver",
+          "principal": "callback-fixture",
+          "keyId": "callback-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "issuedAt": 990,
+          "expiresAt": 1050,
+          "messageId": "ack-1",
+          "payloadDigest": "c6bf7cd3b1f4935018ea295642d75bfb982df03439ea5432bea3a46df856fc4e",
+          "requestId": "request-1",
+          "operationId": "operation-1",
+          "intentFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "binding": {
+            "scope": {
+              "serverId": "fixture-server",
+              "environment": "synthetic-i1"
+            },
+            "targetRef": "fixture-target",
+            "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "profileRevision": 1,
+            "policyRevision": 2,
+            "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+            "executor": {
+              "executorId": "fixture-executor",
+              "projectRef": "fixture-project",
+              "repositoryId": "1234",
+              "workflowRef": ".github/workflows/test.yml",
+              "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+              "jobRef": "controlled",
+              "ref": "refs/heads/test/s2"
+            }
+          },
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "coordinatorEpoch": 2,
+          "localFence": 3,
+          "receiverFence": 4
+        },
+        "signature": "nhYqcGUMhQay3sAylcn076ZQ1z7mQ4Emtktuqki9LzXw2SPtQkIUeBaVUcoRd7oo518CbTICElrlZZ2naGP5AojxIojXLOlbQ_HsZfHCdax30N-W4RlDLjMO623Qibo7M1moosk6P4KCzh-FpcBznrAk6xSWPPFzys5YwlghKxnf10n-7BAXp_LVMto4DqvX1DYZEiOhuXJsG7eNV0d_wfg1Xf53EZzuxyJwZQXFz_FWRb7TGPNZu9FSSdtqIj3k-7N0w2xzOjLr-63jq-jkufHzUdQDeM5K0XYQAxRGX_MPs-FpqLiX2JZXGpSD-_X1GokNlxAEyPP1zEAtZej7CQ"
+      },
+      "payload": {
+        "version": 1,
+        "type": "TEST_ACK",
+        "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+        "testId": "vector-test",
+        "requestId": "request-1",
+        "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "messageId": "ack-1",
+        "payload": {
+          "kind": "TEST_ACK",
+          "receipt": {
+            "kind": "TEST_ACK",
+            "testId": "vector-test",
+            "requestId": "request-1",
+            "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "messageId": "hello-1",
+            "messageDigest": "5fac52e4c3366c51668b8a954ebb04e22297de5186f6d70174b30e2382626f1b",
+            "recordedAt": 1000,
+            "revision": 1,
+            "providerMutation": false
+          }
+        }
+      },
+      "permitPacket": {
+        "value": {
+          "version": 2,
+          "decision": "ALLOW",
+          "permitId": "permit-ack",
+          "approvalRef": "approval-fixture",
+          "keyId": "approval-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "purpose": "SYNTHETIC_I1",
+          "audience": "fixture-receiver",
+          "envelopeDigest": "a6db212c0a0b3b28d7d14858987890e9509d04b8e41851709ef703d301fce193",
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "registryDigest": "2e50cd77d3e974a052a26653d96de1d5546f789bfb17b3ef93361cdab5127882",
+          "issuedAt": 991,
+          "expiresAt": 1040,
+          "action": "MESSAGE",
+          "transitionDigest": null
+        },
+        "signature": "fF2qaAXiqhwxgYrg-awUn8Jld2uFsVXfwBFHro78QlyIpFZcMB3dI3lEE0ZzxvAOsprDFD6h5KKpCxifc7O4OQF6EZTpxpZ9P5TnbPNeKi1lO6Kd4sxVBIr8O0xeGsr83gjGe_uHJlBi09tNdUFwq0LqhVbAcqblkSa321Q6yORaetAN-ni4vtV-AIQsNEiEQlkEWtRGK3iSWLtjn6wf7ZT8kggErUy9REIloi7ErQhtgj13bc1clCiNq_iK1gKKHMqqpBLl-FuOS_9uC4JS_IOuMy_0g1hrVpSfVN9yk6yvUTR1lBFBlZWTHXCjtsEPig-fiioqeI1neO_w7Mlt9w"
+      }
+    },
+    "final": {
+      "envelopePacket": {
+        "value": {
+          "version": 2,
+          "messageType": "TEST_FINAL",
+          "purpose": "SYNTHETIC_I1",
+          "issuer": "callback-issuer",
+          "audience": "fixture-receiver",
+          "principal": "callback-fixture",
+          "keyId": "callback-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "issuedAt": 990,
+          "expiresAt": 1050,
+          "messageId": "final-1",
+          "payloadDigest": "2fc10f8468160bbb0c7e3f751c9148f86affa15fd359dee46392d8e0c95640db",
+          "requestId": "request-1",
+          "operationId": "operation-1",
+          "intentFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "binding": {
+            "scope": {
+              "serverId": "fixture-server",
+              "environment": "synthetic-i1"
+            },
+            "targetRef": "fixture-target",
+            "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "profileRevision": 1,
+            "policyRevision": 2,
+            "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+            "executor": {
+              "executorId": "fixture-executor",
+              "projectRef": "fixture-project",
+              "repositoryId": "1234",
+              "workflowRef": ".github/workflows/test.yml",
+              "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+              "jobRef": "controlled",
+              "ref": "refs/heads/test/s2"
+            }
+          },
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "coordinatorEpoch": 2,
+          "localFence": 3,
+          "receiverFence": 4
+        },
+        "signature": "nI4g3mSwSLtYMnS505BWpwZVJh_L0PZwa5_tCYJr0CVJ5Ek2Fh1bNzjH6Gg-ARp87yf1SD69LUsnuYtyBEDvns28O69bbNKdfijN_LZgqvnfO896191DpCvo_mftxPyKyBrNmSHtYm5iIwSBN357Cds_ZkVS2cLTR6CZupn8chbm7lLGrI4Wn95NQCV3oZM66H3z3VRaNE6uoqApMHhcbi8Sen0ymXdhqSVbsQ5fED3TNmrPmdEJanAJw0cts9TOk8Q_Ut-0rbgs5tHAk1RmOjaAwJC8Y2L4mYcxCDk2JIK0Gq4pwsUZjRKjmAcGidA0G6CBo5cNjXLznmUytD5R2w"
+      },
+      "payload": {
+        "version": 1,
+        "type": "TEST_FINAL",
+        "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+        "testId": "vector-test",
+        "requestId": "request-1",
+        "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "messageId": "final-1",
+        "payload": {
+          "kind": "TEST_FINAL",
+          "ackDigest": "447698d2be43b89132d6266a3c49a8f7232497a16b54b40d38b1ad7d1bf136c0"
+        }
+      },
+      "permitPacket": {
+        "value": {
+          "version": 2,
+          "decision": "ALLOW",
+          "permitId": "permit-final",
+          "approvalRef": "approval-fixture",
+          "keyId": "approval-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "purpose": "SYNTHETIC_I1",
+          "audience": "fixture-receiver",
+          "envelopeDigest": "cfb1faf2ff2b954e96831b7ff813fd634cb1fbda8b1cd212d63d25c46880b34c",
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "registryDigest": "2e50cd77d3e974a052a26653d96de1d5546f789bfb17b3ef93361cdab5127882",
+          "issuedAt": 991,
+          "expiresAt": 1040,
+          "action": "MESSAGE",
+          "transitionDigest": null
+        },
+        "signature": "07K-GvBBjnM7gsA7ZPDxetgkclxaFDGXsCuQdD6YFJGx4dGEjID4uAWKb-Pnz7LTBH4pNeVdcEe4jQXuZ7GpF98yd0XHekvdg8Bvpl_g2GfujpnFlaC3uJPp4BEuqrNReziLhDsHc3xqRrYfCe8guyW1toYQLysbxsK0BU-04xjqMH_ruQ51LT9JHJtn5p4ZcqV5dXcU7d05nfFSh_xhnz7m4Osn7iQ9i-Aadcy59AfnZdHM0m1SxmuMDO7d7XxYaeojswy_uJ-BEHiVj4n4cSppMDeR0VPtI-QdLPR5n9S8MT7TzocgzHBJ7rAAk5vwnGUV1gJZ9VHnXoiRrehO7Q"
+      }
+    },
+    "status": {
+      "envelopePacket": {
+        "value": {
+          "version": 2,
+          "messageType": "TEST_STATUS",
+          "purpose": "SYNTHETIC_I1",
+          "issuer": "sender-issuer",
+          "audience": "fixture-receiver",
+          "principal": "sender-fixture",
+          "keyId": "sender-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "issuedAt": 990,
+          "expiresAt": 1050,
+          "messageId": "status-1",
+          "payloadDigest": "8636e9d6835d80024f9372f612d3a6956d011bced4ed48f0fc5af837f11bb91e",
+          "requestId": "request-1",
+          "operationId": "operation-1",
+          "intentFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "binding": {
+            "scope": {
+              "serverId": "fixture-server",
+              "environment": "synthetic-i1"
+            },
+            "targetRef": "fixture-target",
+            "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "profileRevision": 1,
+            "policyRevision": 2,
+            "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+            "executor": {
+              "executorId": "fixture-executor",
+              "projectRef": "fixture-project",
+              "repositoryId": "1234",
+              "workflowRef": ".github/workflows/test.yml",
+              "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+              "jobRef": "controlled",
+              "ref": "refs/heads/test/s2"
+            }
+          },
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "coordinatorEpoch": 2,
+          "localFence": 3,
+          "receiverFence": null
+        },
+        "signature": "fDRI6yUtida9Bp3osa-bpFTW7eUUHKzgaK1EWuxVWO6ixATLl9NvuhnHSzFeAvE3u86HYGtEXllQI8cA-Rs_vacyCpf24HGiZuC2abDqqjsHn-m8MGfMP5uJvWa-jUL5LYs5OMJjdjDTLmvHx8I29AbutITJiu6cKf7cHHF2qIep9HaVAjROInDiujW1Uc998hYdzRt35Uim5DdfdRYiGt2B-iJBke8Tu7d4WajP0PeT_r56Vy-BoDgR9uHl_RYSD3Ewiu21LvC1dIhDcKTsQQlF5MRAwCkoQqLqQQP27KERa-f0S6gCkwhqZfzYMqB9I1tCM5E__AoA3Pn4ucDOiA"
+      },
+      "payload": {
+        "version": 1,
+        "type": "TEST_STATUS",
+        "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+        "testId": "vector-test",
+        "requestId": "request-1",
+        "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "messageId": "status-1",
+        "payload": {
+          "kind": "TEST_STATUS"
+        }
+      },
+      "permitPacket": {
+        "value": {
+          "version": 2,
+          "decision": "ALLOW",
+          "permitId": "permit-status",
+          "approvalRef": "approval-fixture",
+          "keyId": "approval-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "purpose": "SYNTHETIC_I1",
+          "audience": "fixture-receiver",
+          "envelopeDigest": "3126f2281525f592b42479f672f97e626d7ca354fbb1e1820220bf9bff46c667",
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "registryDigest": "2e50cd77d3e974a052a26653d96de1d5546f789bfb17b3ef93361cdab5127882",
+          "issuedAt": 991,
+          "expiresAt": 1040,
+          "action": "MESSAGE",
+          "transitionDigest": null
+        },
+        "signature": "x0-t7p1A2vRbOCt8RjGNn_CKEWADjNwBufKO-8qqPtRcwYUfn7A6zxRUg_hc59PrMY25_s7InoVsl1eUTIKT8RsHBmu7M5ij8ZA530wvoMbVgdq2B3oPp9Dueig1FCmdn3lOB87k8n-Vn_O6hnSsoj15j9AO5jhCeseWk09tMRpVNvwan0xSBjbeVw92WX-bHxKs0jFRvRD_jp3J9d3zvsl6tBvexD20JwOoBcpyVI42pHQIBjECS2kcXg2nQZp4e3YSw7TYScFOOaGVhleco6ZlBoSsXOsF7zoTAsFLSPwwVMHmgLMyPQgSmVxJzRL-fPhGchQa7D5pxB0XUCUTCg"
+      }
+    },
+    "helloTransition": {
+      "envelopePacket": {
+        "value": {
+          "version": 2,
+          "messageType": "TEST_HELLO",
+          "purpose": "SYNTHETIC_I1",
+          "issuer": "sender-issuer",
+          "audience": "fixture-receiver",
+          "principal": "sender-fixture",
+          "keyId": "sender-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "issuedAt": 990,
+          "expiresAt": 1050,
+          "messageId": "hello-1",
+          "payloadDigest": "5fac52e4c3366c51668b8a954ebb04e22297de5186f6d70174b30e2382626f1b",
+          "requestId": "request-1",
+          "operationId": "operation-1",
+          "intentFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "binding": {
+            "scope": {
+              "serverId": "fixture-server",
+              "environment": "synthetic-i1"
+            },
+            "targetRef": "fixture-target",
+            "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "profileRevision": 1,
+            "policyRevision": 2,
+            "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+            "executor": {
+              "executorId": "fixture-executor",
+              "projectRef": "fixture-project",
+              "repositoryId": "1234",
+              "workflowRef": ".github/workflows/test.yml",
+              "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+              "jobRef": "controlled",
+              "ref": "refs/heads/test/s2"
+            }
+          },
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "coordinatorEpoch": 2,
+          "localFence": 3,
+          "receiverFence": null
+        },
+        "signature": "hy5ETeI0I0ULtgXZIeO7RN7c9tidy2YphT581vUPYwY5dzF_unMRCZBNCy6U9PwwUiXwuLSpfBCW5sBQ3mDrL_PRuzlvLqC-lrexN4v6oxRAx35TTsBk8nZS-7GvR3pS3GzO3qFqFwII1-JlMD6TvdTkr_KdY6cp7ijmX3ErDqPbqstJt7k1iPW9JAC6CFHOtn8voqj76TDKTogRB3WXyrTfrdEcEaWHyvlcgMbdqMC-FrpIqLLk3-OrWzZIL9jRAB4QdYdZu3L2YnDYxI1fye2KpdakvOEA1XfnJGiTQy3caGiWPQGIrR9H9OAdhK5j-Be1UyK9k68-_BDHLwg1FQ"
+      },
+      "payload": {
+        "version": 1,
+        "type": "TEST_HELLO",
+        "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+        "testId": "vector-test",
+        "requestId": "request-1",
+        "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "messageId": "hello-1",
+        "payload": {
+          "kind": "TEST_HELLO"
+        }
+      },
+      "permitPacket": {
+        "value": {
+          "version": 2,
+          "decision": "ALLOW",
+          "permitId": "permit-hello-transition",
+          "approvalRef": "approval-fixture",
+          "keyId": "approval-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "purpose": "SYNTHETIC_I1",
+          "audience": "fixture-receiver",
+          "envelopeDigest": "3bac947993fa7745ccd7b318b625500a9e492931ce21abdfde07b39aafa9ec41",
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "registryDigest": "2e50cd77d3e974a052a26653d96de1d5546f789bfb17b3ef93361cdab5127882",
+          "issuedAt": 991,
+          "expiresAt": 1040,
+          "action": "TRANSITION",
+          "transitionDigest": "fc17432c4aff9c271368b21720ee215216e8fa1f660fc97c044711a65d131e55"
+        },
+        "signature": "1HQn6tSmNHnS33UcC77xTcFm9djyNEai3cwcyclYolsb54A8PDfWHRKuv41PmNo2AfsBRdRsccNX5S6F6zx2ijAGyisL_nX5j8g3yLAx3km6y-rWOBuS4c1y11hxBQiGfUbqlXi_zKIaepdwzZfGP2Izx_yVH-0xw7-rIcaUGWRY1We1gxXdTo4dKI2gYD0pf_oMnoqmmxD5kSV1rZ4uxU0bpiIje4nQwgaNoBB5qWBBCcwOgJsrOvMRGeoAP8AVE0suF5wRsE_gwv1YXbxOCKGPHHUIoumCLDvUE8CsxQXlBDdCa2iqu7mvDyeIAP2D4GGByGp5mQzv4GxfG3pr2A"
+      }
+    },
+    "finalTransition": {
+      "envelopePacket": {
+        "value": {
+          "version": 2,
+          "messageType": "TEST_FINAL",
+          "purpose": "SYNTHETIC_I1",
+          "issuer": "callback-issuer",
+          "audience": "fixture-receiver",
+          "principal": "callback-fixture",
+          "keyId": "callback-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "issuedAt": 990,
+          "expiresAt": 1050,
+          "messageId": "final-1",
+          "payloadDigest": "2fc10f8468160bbb0c7e3f751c9148f86affa15fd359dee46392d8e0c95640db",
+          "requestId": "request-1",
+          "operationId": "operation-1",
+          "intentFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "binding": {
+            "scope": {
+              "serverId": "fixture-server",
+              "environment": "synthetic-i1"
+            },
+            "targetRef": "fixture-target",
+            "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "profileRevision": 1,
+            "policyRevision": 2,
+            "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+            "executor": {
+              "executorId": "fixture-executor",
+              "projectRef": "fixture-project",
+              "repositoryId": "1234",
+              "workflowRef": ".github/workflows/test.yml",
+              "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+              "jobRef": "controlled",
+              "ref": "refs/heads/test/s2"
+            }
+          },
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "coordinatorEpoch": 2,
+          "localFence": 3,
+          "receiverFence": 4
+        },
+        "signature": "nI4g3mSwSLtYMnS505BWpwZVJh_L0PZwa5_tCYJr0CVJ5Ek2Fh1bNzjH6Gg-ARp87yf1SD69LUsnuYtyBEDvns28O69bbNKdfijN_LZgqvnfO896191DpCvo_mftxPyKyBrNmSHtYm5iIwSBN357Cds_ZkVS2cLTR6CZupn8chbm7lLGrI4Wn95NQCV3oZM66H3z3VRaNE6uoqApMHhcbi8Sen0ymXdhqSVbsQ5fED3TNmrPmdEJanAJw0cts9TOk8Q_Ut-0rbgs5tHAk1RmOjaAwJC8Y2L4mYcxCDk2JIK0Gq4pwsUZjRKjmAcGidA0G6CBo5cNjXLznmUytD5R2w"
+      },
+      "payload": {
+        "version": 1,
+        "type": "TEST_FINAL",
+        "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+        "testId": "vector-test",
+        "requestId": "request-1",
+        "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "messageId": "final-1",
+        "payload": {
+          "kind": "TEST_FINAL",
+          "ackDigest": "447698d2be43b89132d6266a3c49a8f7232497a16b54b40d38b1ad7d1bf136c0"
+        }
+      },
+      "permitPacket": {
+        "value": {
+          "version": 2,
+          "decision": "ALLOW",
+          "permitId": "permit-final-transition",
+          "approvalRef": "approval-fixture",
+          "keyId": "approval-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "purpose": "SYNTHETIC_I1",
+          "audience": "fixture-receiver",
+          "envelopeDigest": "cfb1faf2ff2b954e96831b7ff813fd634cb1fbda8b1cd212d63d25c46880b34c",
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "registryDigest": "2e50cd77d3e974a052a26653d96de1d5546f789bfb17b3ef93361cdab5127882",
+          "issuedAt": 991,
+          "expiresAt": 1040,
+          "action": "TRANSITION",
+          "transitionDigest": "fc66054d45a7afeccba5a55433f33b286d76ff865c25a2430e65f229a6798108"
+        },
+        "signature": "qt4WtxOc8zq24sppZO8C5xAfDyS52pkdLTRYloWuUlTPHiVIvKTBsDr62gsB3bbXrSoWMLjU5d6_hN1ep8xBEg1kK4LIlVYi1vAx4LO-arLDqyv8yB3JhdY9brBZmxP9eJxxYZ2dD2oPzHtWlPbAgpB6FOGBkuovyzz-Vs6DgtUobx4_q-q_fL__7akEi7oQsyYrHRUojegXBdxFIFsWM3SBMIa1u9W08irNyRt3U5AcMwSiWw0oE5aWwe4IJjRNQ8LYLABO9MeSUtPdlI2Rf9xvpLkhbTgEmkTbejqmI96JnEQYk5wwkDanSS0xuHJthSWXnJ9_fOp347PtgQrrcg"
+      }
+    },
+    "deniedStatusTransition": {
+      "envelopePacket": {
+        "value": {
+          "version": 2,
+          "messageType": "TEST_STATUS",
+          "purpose": "SYNTHETIC_I1",
+          "issuer": "sender-issuer",
+          "audience": "fixture-receiver",
+          "principal": "sender-fixture",
+          "keyId": "sender-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "issuedAt": 990,
+          "expiresAt": 1050,
+          "messageId": "status-1",
+          "payloadDigest": "8636e9d6835d80024f9372f612d3a6956d011bced4ed48f0fc5af837f11bb91e",
+          "requestId": "request-1",
+          "operationId": "operation-1",
+          "intentFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "binding": {
+            "scope": {
+              "serverId": "fixture-server",
+              "environment": "synthetic-i1"
+            },
+            "targetRef": "fixture-target",
+            "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "profileRevision": 1,
+            "policyRevision": 2,
+            "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+            "executor": {
+              "executorId": "fixture-executor",
+              "projectRef": "fixture-project",
+              "repositoryId": "1234",
+              "workflowRef": ".github/workflows/test.yml",
+              "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+              "jobRef": "controlled",
+              "ref": "refs/heads/test/s2"
+            }
+          },
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "coordinatorEpoch": 2,
+          "localFence": 3,
+          "receiverFence": null
+        },
+        "signature": "fDRI6yUtida9Bp3osa-bpFTW7eUUHKzgaK1EWuxVWO6ixATLl9NvuhnHSzFeAvE3u86HYGtEXllQI8cA-Rs_vacyCpf24HGiZuC2abDqqjsHn-m8MGfMP5uJvWa-jUL5LYs5OMJjdjDTLmvHx8I29AbutITJiu6cKf7cHHF2qIep9HaVAjROInDiujW1Uc998hYdzRt35Uim5DdfdRYiGt2B-iJBke8Tu7d4WajP0PeT_r56Vy-BoDgR9uHl_RYSD3Ewiu21LvC1dIhDcKTsQQlF5MRAwCkoQqLqQQP27KERa-f0S6gCkwhqZfzYMqB9I1tCM5E__AoA3Pn4ucDOiA"
+      },
+      "payload": {
+        "version": 1,
+        "type": "TEST_STATUS",
+        "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+        "testId": "vector-test",
+        "requestId": "request-1",
+        "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "messageId": "status-1",
+        "payload": {
+          "kind": "TEST_STATUS"
+        }
+      },
+      "permitPacket": {
+        "value": {
+          "version": 2,
+          "decision": "ALLOW",
+          "permitId": "permit-denied-status-transition",
+          "approvalRef": "approval-fixture",
+          "keyId": "approval-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "purpose": "SYNTHETIC_I1",
+          "audience": "fixture-receiver",
+          "envelopeDigest": "3126f2281525f592b42479f672f97e626d7ca354fbb1e1820220bf9bff46c667",
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-8",
+          "registryDigest": "2e50cd77d3e974a052a26653d96de1d5546f789bfb17b3ef93361cdab5127882",
+          "issuedAt": 991,
+          "expiresAt": 1040,
+          "action": "TRANSITION",
+          "transitionDigest": "fc17432c4aff9c271368b21720ee215216e8fa1f660fc97c044711a65d131e55"
+        },
+        "signature": "AvZQluCdCPX2DApiANNU8LgxEfmDR_psQLXoTq3ywK8YY6BQuMoDJXYlcqHgMdgxkHzO_9yfmC_TGxZqj5ZtHF72wDaro808SP_IvucXLPS7j8FNHQEW58aeQTXldpt-NBeXfCzfP-fTOBabRKhx2bfS2YdAE-RbAEBZNIjEtYaTcvhid_3O73pAIfEGVDuuo8anu2-GK7a7dOlwjnrCni74djIEDhCBQGlKsTLN8HYI0Jd34Q_fu9K4WyZe9_TVYhMy2qiOshhK7BxVFEIfgP8x_fj4NAIWIA2zvZ2yONifvE-SMhENvrae5FRCPU79dUbnP6zwibsdJugqnLNWKQ"
+      }
+    }
+  },
+  "negative": {
+    "revokedRegistry": {
+      "value": {
+        "version": 2,
+        "environment": "synthetic-i1",
+        "epoch": 7,
+        "revisionRef": "rev-9",
+        "issuedAt": 950,
+        "expiresAt": 1100,
+        "state": "READY",
+        "pendingIntents": [],
+        "credentials": [
+          {
+            "keyId": "sender-key",
+            "keyVersion": 1,
+            "publicKey": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo+SfUFfV7BU1tHwTdpPE\n8X3mq4Uvg2y++2oW5AzPutz5ax1vpzEPzBbnyLJUzcDC+Gx7+fYX+odW73myxXh5\nLak9XWKV+4zKpDjmF+Pr6zsCT2+eNAyY4l7x8IsveDgobujW6sTfJ9ghzcRffWPk\nqEkajXmVmdeS3glSUc+a+IA+G7RKfhm7xXBddKEFDnTxCoUtL9bPM01NuMcuClkG\nMR6RaFV1yGyMI9sVbD0zPtVLzXEWi3sg43XliiLQwR/8szenu4Q6DaMbQxyInpeF\nJBV7Med4KbwfmYH10pXNuiWYKaBfpq1j2sJPN/8Ny6Uq26SHYy2ID0whpyv2a+AB\nPQIDAQAB\n-----END PUBLIC KEY-----\n",
+            "fingerprint": "66ce5cbbf20dbb75d2eb5063afb012b44d4fc691914a0c642cef9742272f9c05",
+            "status": "REVOKED",
+            "notBefore": 900,
+            "notAfter": 1200,
+            "purpose": "SYNTHETIC_I1",
+            "principal": "sender-fixture",
+            "issuer": "sender-issuer",
+            "audience": "fixture-receiver",
+            "messageTypes": [
+              "TEST_HELLO",
+              "TEST_STATUS"
+            ],
+            "binding": {
+              "scope": {
+                "serverId": "fixture-server",
+                "environment": "synthetic-i1"
+              },
+              "targetRef": "fixture-target",
+              "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "profileRevision": 1,
+              "policyRevision": 2,
+              "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+              "executor": {
+                "executorId": "fixture-executor",
+                "projectRef": "fixture-project",
+                "repositoryId": "1234",
+                "workflowRef": ".github/workflows/test.yml",
+                "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+                "jobRef": "controlled",
+                "ref": "refs/heads/test/s2"
+              }
+            }
+          },
+          {
+            "keyId": "callback-key",
+            "keyVersion": 1,
+            "publicKey": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqYzyqND55U118TE2hifG\nNFU5APyquvIuXUbYek+UObEmaCfr4gKPHnk50o/vzM6yDNW3B3pxCC+SaZFqPGCl\nAgxXqOSLwtpnQIhWW30pex+MiyyiXRh/aW102ZY646QtiEbR2+uV4mfXFk5tcr5j\nLWMhTHI7QDzKKmz7v6vGTgm+CqU/AxUnWsCn5VTJ63syEXEJbv84PVoKHEtBO8DD\ntFd2dX6Oa6dyRt0TFDDYK0O/mhkBlOLPwIHCUdFy9RTGHcmzVGSA1n+/PKEyd+hb\nr6y12gCJQq1fYUw69/WZBk714eVHTDCZUMRNfwFqZFm0CJymMDfyTvkTKp6x3cCc\nGQIDAQAB\n-----END PUBLIC KEY-----\n",
+            "fingerprint": "0ea5b54f0d0325ed560ff27419764f1bbfda688cc9349603d08b5b05dda2d1e6",
+            "status": "ACTIVE",
+            "notBefore": 900,
+            "notAfter": 1200,
+            "purpose": "SYNTHETIC_I1",
+            "principal": "callback-fixture",
+            "issuer": "callback-issuer",
+            "audience": "fixture-receiver",
+            "messageTypes": [
+              "TEST_ACK",
+              "TEST_FINAL"
+            ],
+            "binding": {
+              "scope": {
+                "serverId": "fixture-server",
+                "environment": "synthetic-i1"
+              },
+              "targetRef": "fixture-target",
+              "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "profileRevision": 1,
+              "policyRevision": 2,
+              "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+              "executor": {
+                "executorId": "fixture-executor",
+                "projectRef": "fixture-project",
+                "repositoryId": "1234",
+                "workflowRef": ".github/workflows/test.yml",
+                "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+                "jobRef": "controlled",
+                "ref": "refs/heads/test/s2"
+              }
+            }
+          }
+        ],
+        "authorizers": [
+          {
+            "keyId": "approval-key",
+            "keyVersion": 1,
+            "publicKey": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7c6I6hbDVVm964SYkCPk\nRV33FYmARoTc2oVl990Q4UZCDFMkCqS2M7eNa2CvrJ8ohHpld1dOUTnqdPV1mg7T\nVXOa6BtJl9inl+gU3uegqKrS7DS18rNZFUTy9JrPOtVC1fjXw9Yvk6ts4U5Bc9UC\nFoaSeaN4c/uBgTX2HgZFtt+nolNTagdzLiTAyMWIKgg/oQJoYFz5/fUKjwh+UuzH\nXGJWaqI1bwvgbWiTX0etWiSNGR+gg7mgYaOV2gekqKtj8p1u9VhLFQe9NKtTwkKS\nKFMkwqzOShJZpzHo1pDYjKSljZw1Paj3mGaMB1jr1P2V3FdjgHb38faRU2GflSF+\nYQIDAQAB\n-----END PUBLIC KEY-----\n",
+            "fingerprint": "254aa7fb2626a69ebd96b2f93367aeab6c0ae48f19567ed3a34587ed9065e29f",
+            "status": "ACTIVE",
+            "notBefore": 900,
+            "notAfter": 1200,
+            "purpose": "SYNTHETIC_I1"
+          }
+        ]
+      },
+      "signature": "ZPr1H1M78myBF6wa6SLJe5M7snh50wVpuSYlrmNSL4VVTImZGaSp9YkVG8D1VxSOWMjxuWmj4WkpJnsbKOGYoL5jnMpQCDusCV-VOUZocmlutoPFsrJEfXnywxeDiaB_QqW4itj0RLKg3tQb_6TM1QQJlg-zi58UwNURNqHTliG_puSC7mP9W3r7yLfroDgqskfH77Ya-H-cb69k5kbMzhTOBWtLQtF-zutkbhCCW7FxIwVpqioBkrWK8HwNSIymi8WdxysrSTuNYZYy5WhRsni6KVEvCrBKIyx8UZoKpwaq6BqjMfQQW7Nez48fwUnJb-Yhf6g7s4JKnwIuD5TiFg"
+    },
+    "revokedCheckpoint": {
+      "state": "READY",
+      "environment": "synthetic-i1",
+      "epoch": 7,
+      "revisionRef": "rev-9",
+      "registryDigest": "e7847c8a217dde114b4d947a0c0b44f3f5ed38181bf1eb3a2741ba3a4fd28a17",
+      "pendingIntents": [],
+      "observedAt": 1000
+    },
+    "revokedPacket": {
+      "envelopePacket": {
+        "value": {
+          "version": 2,
+          "messageType": "TEST_HELLO",
+          "purpose": "SYNTHETIC_I1",
+          "issuer": "sender-issuer",
+          "audience": "fixture-receiver",
+          "principal": "sender-fixture",
+          "keyId": "sender-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "issuedAt": 990,
+          "expiresAt": 1050,
+          "messageId": "hello-1",
+          "payloadDigest": "5fac52e4c3366c51668b8a954ebb04e22297de5186f6d70174b30e2382626f1b",
+          "requestId": "request-1",
+          "operationId": "operation-1",
+          "intentFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "binding": {
+            "scope": {
+              "serverId": "fixture-server",
+              "environment": "synthetic-i1"
+            },
+            "targetRef": "fixture-target",
+            "releaseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "profileRevision": 1,
+            "policyRevision": 2,
+            "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+            "executor": {
+              "executorId": "fixture-executor",
+              "projectRef": "fixture-project",
+              "repositoryId": "1234",
+              "workflowRef": ".github/workflows/test.yml",
+              "workflowSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "sourceSha": "cccccccccccccccccccccccccccccccccccccccc",
+              "jobRef": "controlled",
+              "ref": "refs/heads/test/s2"
+            }
+          },
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-9",
+          "coordinatorEpoch": 2,
+          "localFence": 3,
+          "receiverFence": null
+        },
+        "signature": "TFwwxWfQuoOJoLy-EWl_gJnq7Ts8-9ByR-v5ZnxWIm0peWWNujQIrMt5rvEI5TXW6gBEZupdOWJHUT68Vi8lZFn3iTP5HTtiKUnx0llILn_6CQn0cwPmkUdUoS2Xk6SMPpmGHo0W_gP9k6PdKnJZPI1K2oQG3yKfBa2JWKd7Q3NO5MGgXztcTaKvP_e4SOuc--FaPElv-jlVJhn9QcthyAAIJ9C7OrZRVPloI8BNUDD81TGIJCMB96g4NwmDLtfgNJPBXjQyYfIRaWF4Hb60ucyWfO49BF0e581zv-XD7hKsFVRC5UwLNfa63XkPVJypTHPhIHnAtfkZBzQUSJiw5Q"
+      },
+      "payload": {
+        "version": 1,
+        "type": "TEST_HELLO",
+        "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+        "testId": "vector-test",
+        "requestId": "request-1",
+        "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "messageId": "hello-1",
+        "payload": {
+          "kind": "TEST_HELLO"
+        }
+      },
+      "permitPacket": {
+        "value": {
+          "version": 2,
+          "decision": "ALLOW",
+          "permitId": "permit-revoked",
+          "approvalRef": "approval-fixture",
+          "keyId": "approval-key",
+          "keyVersion": 1,
+          "environment": "synthetic-i1",
+          "purpose": "SYNTHETIC_I1",
+          "audience": "fixture-receiver",
+          "envelopeDigest": "2fd4c37a8f71c41f37f81b499683d984367932474891c2a81c813e3139f0623f",
+          "authorityEpoch": 7,
+          "authorityRevisionRef": "rev-9",
+          "registryDigest": "e7847c8a217dde114b4d947a0c0b44f3f5ed38181bf1eb3a2741ba3a4fd28a17",
+          "issuedAt": 991,
+          "expiresAt": 1040,
+          "action": "MESSAGE",
+          "transitionDigest": null
+        },
+        "signature": "xNjr2KByBWRT56d_TW3-gIB6pV_loZjVehL-k47sXGlNY1bWxfW33o42rrJJgm8uykmt0chq3WYgucDN_rfQ4qPISZn3AdE_TrMMtMRJtFYpSyIdHgaS6kPySmuXpCPSDp989XuaOoFdMoIKgvjtnRV8XEPUPbWTpBPNlr6JgsQoeN0WMg6VZLhtCO_Z_CfuhC5odnaSvPgLproxU7K626lM1IIMZk_g7nfr1pW0070dO3e9aBqDGbqMffhQIgr0Vj8UPq11cWzRxN5i6cDaL53B3eY06RwkBM6yKtl3aBqWRDAQV94GILrTne1I9IRCsDaBlOgNa2m_5iijge_8cw"
+      }
+    }
+  },
+  "transitions": {
+    "hello": {
+      "namespace": "fixture-namespace",
+      "expectedAnchor": {
+        "namespace": "fixture-namespace",
+        "revision": 0,
+        "stateDigest": "f364920b553c11d2ce18a2090ff20e3e5605e759a73d09b64cf152b86b943867",
+        "anchorRef": "anchor-0"
+      },
+      "nextRevision": 1,
+      "nextDigest": "4aff82691e605c1ee8b35d9ee969dd7dac1579fc2c6e918ae486c752d41a639b"
+    },
+    "final": {
+      "namespace": "fixture-namespace",
+      "expectedAnchor": {
+        "namespace": "fixture-namespace",
+        "revision": 1,
+        "stateDigest": "4aff82691e605c1ee8b35d9ee969dd7dac1579fc2c6e918ae486c752d41a639b",
+        "anchorRef": "anchor-1"
+      },
+      "nextRevision": 2,
+      "nextDigest": "56cb55cb803de2ec540230f4e00a06d3ce09759dbc5f2f37f866644aaed512a5"
+    }
+  },
+  "expected": {
+    "empty": {
+      "version": 1,
+      "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+      "testId": "vector-test",
+      "revision": 0,
+      "lastAt": 0,
+      "exchange": null
+    },
+    "after": {
+      "version": 1,
+      "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+      "testId": "vector-test",
+      "revision": 1,
+      "lastAt": 1000,
+      "exchange": {
+        "requestId": "request-1",
+        "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "hello": {
+          "messageId": "hello-1",
+          "messageDigest": "5fac52e4c3366c51668b8a954ebb04e22297de5186f6d70174b30e2382626f1b"
+        },
+        "ack": {
+          "kind": "TEST_ACK",
+          "testId": "vector-test",
+          "requestId": "request-1",
+          "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "messageId": "hello-1",
+          "messageDigest": "5fac52e4c3366c51668b8a954ebb04e22297de5186f6d70174b30e2382626f1b",
+          "recordedAt": 1000,
+          "revision": 1,
+          "providerMutation": false
+        },
+        "final": null
+      }
+    },
+    "completed": {
+      "version": 1,
+      "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+      "testId": "vector-test",
+      "revision": 2,
+      "lastAt": 1001,
+      "exchange": {
+        "requestId": "request-1",
+        "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "hello": {
+          "messageId": "hello-1",
+          "messageDigest": "5fac52e4c3366c51668b8a954ebb04e22297de5186f6d70174b30e2382626f1b"
+        },
+        "ack": {
+          "kind": "TEST_ACK",
+          "testId": "vector-test",
+          "requestId": "request-1",
+          "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "messageId": "hello-1",
+          "messageDigest": "5fac52e4c3366c51668b8a954ebb04e22297de5186f6d70174b30e2382626f1b",
+          "recordedAt": 1000,
+          "revision": 1,
+          "providerMutation": false
+        },
+        "final": {
+          "kind": "TEST_FINAL",
+          "testId": "vector-test",
+          "requestId": "request-1",
+          "nonce": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "messageId": "final-1",
+          "messageDigest": "2fc10f8468160bbb0c7e3f751c9148f86affa15fd359dee46392d8e0c95640db",
+          "recordedAt": 1001,
+          "revision": 2,
+          "providerMutation": false
+        }
+      }
+    },
+    "profileDigest": "7d01c16737289e2e55f1cd88d9a6bc8671a0189a36b3556f5f357c6bf57d3fd2",
+    "ackDigest": "447698d2be43b89132d6266a3c49a8f7232497a16b54b40d38b1ad7d1bf136c0"
+  }
+}
