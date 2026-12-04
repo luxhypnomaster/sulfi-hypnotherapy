@@ -82,4 +82,45 @@ CREATE TABLE IF NOT EXISTS p22_stage26.iam_security_events (
 );
 CREATE INDEX IF NOT EXISTS iam_security_events_subject ON p22_stage26.iam_security_events(subject_uid,occurred_at);
 CREATE INDEX IF NOT EXISTS iam_security_events_installation ON p22_stage26.iam_security_events(iid,occurred_at);
+-- Session-bound one-use challenges. Rows are ephemeral; restore creates an empty table.
+-- Caller must rate-limit issuance, use a cryptographic random nonce/id and enforce short TTL.
+CREATE TABLE IF NOT EXISTS p22_stage26.iam_resume_challenges (
+ challenge_id text PRIMARY KEY CHECK(challenge_id ~ '^[A-Za-z0-9_-]{43}),
+ family_id text NOT NULL REFERENCES p22_stage26.iam_session_families(family_id),
+ nonce text NOT NULL CHECK(nonce ~ '^[A-Za-z0-9_-]{43}),
+ environment text NOT NULL,
+ audience text NOT NULL,
+ key_version bigint NOT NULL CHECK(key_version>0),
+ created_at bigint NOT NULL CHECK(created_at>=0),
+ expires_at bigint NOT NULL CHECK(expires_at>created_at AND expires_at-created_at<=120),
+ consumed_at bigint CHECK(consumed_at>=created_at AND consumed_at<expires_at)
+);
+CREATE INDEX IF NOT EXISTS iam_resume_challenges_expiry ON p22_stage26.iam_resume_challenges(expires_at);
+CREATE INDEX IF NOT EXISTS iam_resume_challenges_family ON p22_stage26.iam_resume_challenges(family_id);
+-- Associate future short-lived existing P22 sessions with a family. Both owner bindings
+-- must agree, not just the opaque IDs. Legacy sessions are never silently upgraded.
+CREATE UNIQUE INDEX IF NOT EXISTS iam_family_owner_binding
+ ON p22_stage26.iam_session_families(family_id,uid,iid);
+CREATE UNIQUE INDEX IF NOT EXISTS iam_session_owner_binding
+ ON p22_stage26.sessions(sid,uid,iid);
+CREATE TABLE IF NOT EXISTS p22_stage26.iam_access_bindings (
+ sid text PRIMARY KEY,
+ family_id text NOT NULL,
+ uid text NOT NULL,
+ iid text NOT NULL,
+ FOREIGN KEY(sid,uid,iid) REFERENCES p22_stage26.sessions(sid,uid,iid),
+ FOREIGN KEY(family_id,uid,iid) REFERENCES p22_stage26.iam_session_families(family_id,uid,iid)
+);
+CREATE INDEX IF NOT EXISTS iam_access_bindings_family ON p22_stage26.iam_access_bindings(family_id);
+-- Preserve the immutable product association across later key maintenance.
+CREATE OR REPLACE FUNCTION p22_stage26.iam_keep_product() RETURNS trigger
+ LANGUAGE plpgsql AS $ BEGIN
+ IF NEW.iid IS DISTINCT FROM OLD.iid OR NEW.product IS DISTINCT FROM OLD.product THEN
+  RAISE EXCEPTION 'IAM_INSTALLATION_PRODUCT_IMMUTABLE';
+ END IF;
+ RETURN NEW;
+ END $;
+DROP TRIGGER IF EXISTS iam_keep_product ON p22_stage26.iam_installation_identity;
+CREATE TRIGGER iam_keep_product BEFORE UPDATE ON p22_stage26.iam_installation_identity
+ FOR EACH ROW EXECUTE FUNCTION p22_stage26.iam_keep_product();
 COMMIT;

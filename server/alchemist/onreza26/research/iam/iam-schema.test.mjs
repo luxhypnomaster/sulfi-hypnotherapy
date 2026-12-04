@@ -61,3 +61,25 @@ test('policy revisions keep at most one active record per product',async t=>{
  await db.exec("INSERT INTO p22_stage26.iam_policy_versions(product,revision,policy,active) VALUES ('MASTER',1,'{}',true),('PRO',1,'{}',true)");
  await assert.rejects(db.exec("INSERT INTO p22_stage26.iam_policy_versions(product,revision,policy,active) VALUES ('MASTER',2,'{}',true)"));
 });
+
+test('cutover candidate preserves old association for audit but removes ownership from iid anchor',async t=>{
+ const db=await fixture(t); await migrate(db);
+ const cutover=await sql('./010_iam_cutover_preview.sql');
+ await db.exec(cutover); await db.exec(cutover);
+ assert.equal(await count(db,'iam_legacy_installation_claims'),3);
+ assert.equal(await count(db,'iam_trust_links'),0);
+ await db.exec("INSERT INTO p22_stage26.installations(iid) VALUES ('new-pro')");
+ await register(db,'new-pro','PRO','SHARED','d');
+ await link(db,'a','new-pro','PRO','SHARED');await link(db,'b','new-pro','PRO','SHARED');
+ await assert.rejects(db.exec("UPDATE p22_stage26.iam_installation_identity SET product='MASTER' WHERE iid='new-pro'"));
+ assert.equal(await count(db,'iam_trust_links'),2);
+});
+test('access session cannot be bound to another user or installation',async t=>{
+ const db=await fixture(t);await migrate(db);await register(db,'pro','PRO','SHARED','b');
+ await link(db,'a','pro','PRO','SHARED');await link(db,'b','pro','PRO','SHARED');await family(db,'fa','a','pro','a');
+ await db.exec("INSERT INTO p22_stage26.sessions(sid,uid,iid,request_id,expires_at,role_version,scopes) VALUES ('sb','b','pro','r',100,1,'[]'),('sa','a','pro','r',100,1,'[]')");
+ await assert.rejects(db.exec("INSERT INTO p22_stage26.iam_access_bindings VALUES ('sb','fa','b','pro')"));
+ await assert.rejects(db.exec("INSERT INTO p22_stage26.iam_access_bindings VALUES ('sb','fa','a','pro')"));
+ await db.exec("INSERT INTO p22_stage26.iam_access_bindings VALUES ('sa','fa','a','pro')");
+ assert.equal(await count(db,'iam_access_bindings'),1);
+});
