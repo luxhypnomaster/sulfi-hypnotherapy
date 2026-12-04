@@ -13,10 +13,12 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
   const incident=(s,ref)=>{const i=s.incidents.find(i=>i.ref===ref);check(i,"INCIDENT_UNKNOWN");return i};
   const incidentScopeEqual=(a,b)=>a&&b&&c.digest(a)===c.digest(b);
   const scopes=(s,m)=>s.intents.filter(n=>n!==m&&active.has(findJob(s,n).status)&&n.intent.conflictDomainRefs.some(d=>m.intent.conflictDomainRefs.includes(d)));
-  function empty(){return {version:2,revision:0,lastAt:0,coordinatorEpoch,queue:core.emptyState(),intents:[],incidents:[],observations:[],events:[],journal:journal.empty()}}
+  function empty(){return {version:2,revision:0,lastAt:0,coordinatorEpoch,queue:core.emptyState(),intents:[],incidents:[],observations:[],events:[],replayAnchor:null,journal:journal.empty()}}
   function validate(s){
     check(s&&s.version===2&&nat(s.revision)&&nat(s.lastAt)&&s.coordinatorEpoch===coordinatorEpoch&&Array.isArray(s.intents)&&s.intents.length<=64&&Array.isArray(s.incidents)&&s.incidents.length<=32&&Array.isArray(s.observations)&&s.observations.length<=64&&Array.isArray(s.events)&&s.events.length<=256&&Array.isArray(s.queue?.jobs)&&s.queue.jobs.length===s.intents.length,"CF1_STATE");
     journal.verify(s.journal);core.validateState(s.queue);
+    check(s.replayAnchor===null||(pos(s.replayAnchor?.generation)&&/^[a-f0-9]{64}$/.test(s.replayAnchor?.digest)&&id(s.replayAnchor?.proofRef)),"REPLAY_ANCHOR");
+    check(s.events.every(e=>id(e.eventId)&&id(e.operationId)&&/^[a-f0-9]{64}$/.test(e.digest)&&/^[a-f0-9]{64}$/.test(e.sourceKey)&&pos(e.sequence)&&s.intents.some(m=>m.intent.operationId===e.operationId)),"REPLAY_RECORD");
     check(new Set(s.intents.map(m=>m.intent.operationId)).size===s.intents.length&&new Set(s.intents.map(m=>m.jobId)).size===s.intents.length&&new Set(s.incidents.map(i=>i.ref)).size===s.incidents.length&&new Set(s.events.map(e=>e.eventId)).size===s.events.length,"STATE_ID_CONFLICT");
     const requestIds=new Set(),fences=new Set();
     for(const m of s.intents){
@@ -38,7 +40,7 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
     }
     for(const ir of s.incidents){
       check(ir.ref==="inc-"+c.digest({incidentId:ir.state.scope.incidentId,serverId:ir.state.scope.serverId,environment:ir.state.scope.environment})&&Array.isArray(ir.state.attempts)&&ir.state.attempts.length<=3&&ir.state.lastAt<=s.lastAt&&Array.isArray(ir.noticeSends)&&ir.noticeSends.length<=160,"STATE_INCIDENT");
-      check(new Set(ir.noticeSends.map(x=>x.sendRef)).size===ir.noticeSends.length&&ir.noticeSends.every(x=>id(x.sendRef)&&id(x.noticeId)&&id(x.noticeRef)&&pos(x.number)&&x.number<=5&&nat(x.reservedAt)&&nat(x.deadlineAt)&&x.reservedAt<x.deadlineAt&&["RESERVED","UNKNOWN","FAILED","PUBLISHED","DELIVERED","READ"].includes(x.status)),"STATE_NOTICE_SEND");
+      check(new Set(ir.noticeSends.map(x=>x.sendRef)).size===ir.noticeSends.length&&ir.noticeSends.every(x=>id(x.sendRef)&&id(x.noticeId)&&id(x.noticeRef)&&pos(x.number)&&x.number<=5&&nat(x.reservedAt)&&nat(x.deadlineAt)&&x.reservedAt<x.deadlineAt&&["RESERVED","UNKNOWN","FAILED","PUBLISHED","DELIVERED","READ","EXPIRED_UNCONFIRMED"].includes(x.status)),"STATE_NOTICE_SEND");
       for(const a of ir.state.attempts){const m=s.intents.find(m=>m.incidentRef===ir.ref&&m.localAttemptId===a.operationId);check(m&&nat(m.sendAt)&&m.sendAt===a.startedAt,"STATE_ATTEMPT");}
     }
     return s;
@@ -107,9 +109,13 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
       check(cmd.policy===undefined||c.digest(cmd.policy)===c.digest(configuredPolicy),"POLICY_NOT_CONFIGURED");
       const st=policy.createIncident(v,now,configuredPolicy);check(incidentScopeEqual(st.scope,v),"INCIDENT_SCOPE");
       s.incidents.push({ref,state:st,diagnosticRefs:d.evidenceRefs,noticeSends:[]});out={kind:"INCIDENT_OPEN",incidentRef:ref};summary={...summary,incidentRef:ref,evidenceRefs:d.evidenceRefs,scope:st.scope,policy:st.policy};
-    }else if(cmd.kind==="RESERVE_NOTICE"||cmd.kind==="NOTICE"||cmd.kind==="OPERATOR"||cmd.kind==="HEALTHY"){
+    }else if(cmd.kind==="EXPIRE_NOTICE"||cmd.kind==="RESERVE_NOTICE"||cmd.kind==="NOTICE"||cmd.kind==="OPERATOR"||cmd.kind==="HEALTHY"){
       const i=incident(s,cmd.incidentRef);
-      if(cmd.kind==="RESERVE_NOTICE"){
+      if(cmd.kind==="EXPIRE_NOTICE"){
+        const r=i.noticeSends.find(x=>x.sendRef===cmd.sendRef);
+        check(r&&["RESERVED","UNKNOWN","PUBLISHED"].includes(r.status)&&now>=r.deadlineAt,"NOTICE_NOT_EXPIRED");
+        r.status="EXPIRED_UNCONFIRMED";summary={...summary,sendRef:r.sendRef,noticeId:r.noticeId,status:r.status};
+      }else if(cmd.kind==="RESERVE_NOTICE"){
         check(notices&&i.noticeSends.length<160,"NOTICE_CAPACITY");
         const r=notices.reserve(i,cmd.noticeId,now);
         check(!i.noticeSends.some(x=>x.sendRef===r.sendRef),"NOTICE_SEND_CONFLICT");
@@ -125,7 +131,7 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
         const p=ports?.evidence?.verifyNotice?.(copy(i.state.scope),cmd.noticeId,cmd.status,now,copy(r));
         check(p&&p.noticeId===cmd.noticeId&&p.status===cmd.status&&p.sendRef===r.sendRef&&p.noticeRef===r.noticeRef&&incidentScopeEqual(p.scope,i.state.scope)&&id(p.proofRef),"NOTICE_UNVERIFIED");
         if(r.status===cmd.status){check(r.proofRef===p.proofRef,"NOTICE_PROOF_CONFLICT");return {state,changed:false,result:{kind:"NOTICE_DUPLICATE",sendRef:r.sendRef}}}
-        const ranks={RESERVED:0,UNKNOWN:1,FAILED:2,PUBLISHED:3,DELIVERED:4,READ:5};
+        const ranks={RESERVED:0,UNKNOWN:1,PUBLISHED:2,FAILED:3,EXPIRED_UNCONFIRMED:3,DELIVERED:4,READ:5};
         if(ranks[cmd.status]<ranks[r.status])return {state,changed:false,result:{kind:"NOTICE_STALE",sendRef:r.sendRef}};
         check(cmd.status!=="READ"||r.status==="DELIVERED","NOTICE_READ_WITHOUT_DELIVERY");
         r.status=cmd.status;r.proofRef=p.proofRef;
@@ -198,13 +204,20 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
       // In this controlled profile one admitted source epoch per send; rotation is a separate verified protocol.
       check(m.sourceEpoch===undefined||m.sourceEpoch===e.sourceEpoch,"SOURCE_EPOCH_CONFLICT");
       check(proof&&proof.eventDigest===h&&id(proof.proofRef),"EVENT_UNVERIFIED");
+      const key=c.digest({operationId:e.operationId,sourceRef:e.sourceRef,sourceEpoch:e.sourceEpoch,requestId:e.requestId});
       const duplicate=s.events.find(x=>x.eventId===e.eventId);
       if(duplicate){check(duplicate.digest===h,"EVENT_ID_CONFLICT");return {state,changed:false,result:{kind:"ACK_DUPLICATE",eventId:e.eventId}}}
+      if(s.replayAnchor){
+        const q={anchor:copy(s.replayAnchor),eventId:e.eventId,sourceKey:key,sequence:e.sourceSequence};
+        const r=ports?.journal?.lookupVerifiedReplay?.(q);
+        check(r&&r.queryDigest===c.digest(q)&&id(r.proofRef)&&["FOUND","ABSENT"].includes(r.idStatus)&&["FOUND","ABSENT"].includes(r.sequenceStatus),"REPLAY_LOOKUP_UNAVAILABLE");
+        if(r.idStatus==="FOUND"){check(r.eventDigest===h,"EVENT_ID_CONFLICT");return {state,changed:false,result:{kind:"ACK_DUPLICATE",eventId:e.eventId}}}
+        check(r.sequenceStatus==="ABSENT","EVENT_SEQUENCE_CONFLICT");
+      }
       check(s.events.length<256,"EVENT_INDEX_FULL");
-      const key=c.digest({operationId:e.operationId,sourceRef:e.sourceRef,sourceEpoch:e.sourceEpoch,requestId:e.requestId});
       const prior=s.events.filter(x=>x.sourceKey===key);check(!prior.some(x=>x.sequence===e.sourceSequence),"EVENT_SEQUENCE_CONFLICT");
       const stale=prior.some(x=>x.sequence>e.sourceSequence);
-      s.events.push({eventId:e.eventId,digest:h,sourceKey:key,sequence:e.sourceSequence});m.sourceEpoch=e.sourceEpoch;
+      s.events.push({eventId:e.eventId,operationId:e.operationId,digest:h,sourceKey:key,sequence:e.sourceSequence});m.sourceEpoch=e.sourceEpoch;
       // A delayed final receipt is evidence, not progress; never discard it solely due to sequence.
       let ignored=stale&&e.eventType!=="FINAL_RECEIPT";
       if(terminal.has(j.status)){
@@ -243,6 +256,19 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
         }else if(e.eventType==="ERROR")setUnknown(s,m,j,now);
       }
       out={kind:ignored?"ACK_IGNORED":"ACK_COMMITTED",eventId:e.eventId};summary={...summary,eventId:e.eventId,operationId:e.operationId,eventDigest:h,event:e,outcome:out.kind};
+    }else if(cmd.kind==="COMPACT_REPLAY"){
+      // Only terminal operation event identities can leave local state.
+      // Active operations retain their full sequence/replay index.
+      check(Array.isArray(cmd.operationIds)&&cmd.operationIds.length>0&&cmd.operationIds.length<=16&&cmd.operationIds.every(id)&&new Set(cmd.operationIds).size===cmd.operationIds.length,"REPLAY_COMPACT_INPUT");
+      for(const op of cmd.operationIds)check(remoteFinal.has(findJob(s,findMeta(s,op)).status),"REPLAY_OPERATION_ACTIVE");
+      const records=s.events.filter(e=>cmd.operationIds.includes(e.operationId));
+      check(records.length>0,"REPLAY_COMPACT_EMPTY");
+      const batch={previousAnchor:copy(s.replayAnchor),generation:(s.replayAnchor?.generation??0)+1,records:copy(records)};
+      const batchDigest=c.digest(batch),p=ports?.journal?.verifyReplayBatch?.({...batch,batchDigest});
+      check(p&&p.batchDigest===batchDigest&&p.generation===batch.generation&&/^[a-f0-9]{64}$/.test(p.indexDigest)&&id(p.proofRef),"REPLAY_ARCHIVE_PROOF_REQUIRED");
+      s.replayAnchor={generation:p.generation,digest:p.indexDigest,proofRef:p.proofRef};
+      s.events=s.events.filter(e=>!cmd.operationIds.includes(e.operationId));
+      out={kind:"REPLAY_COMPACTED",count:records.length,anchor:copy(s.replayAnchor)};summary={...summary,batchDigest,count:records.length,anchor:copy(s.replayAnchor)};
     }else if(cmd.kind==="COMPACT"){
       s.journal=journal.compact(s.journal,cmd.count,ports?.journal);out={kind:"COMPACTED",anchor:s.journal.anchor};summary={...summary,anchorSequence:s.journal.anchor.sequence};
     }else fail("CF1_COMMAND");
@@ -251,7 +277,7 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
     // Reserve terminal-event slots before accepting other writes. Optional progress
     // must not consume capacity earmarked for already prepared/sent operations.
     const outstanding=s.queue.jobs.filter(j=>active.has(j.status)).length;
-    const noticeOutstanding=s.incidents.reduce((n,i)=>n+i.noticeSends.filter(x=>["RESERVED","UNKNOWN"].includes(x.status)).length,0);
+    const noticeOutstanding=s.incidents.reduce((n,i)=>n+i.noticeSends.filter(x=>["RESERVED","UNKNOWN","PUBLISHED"].includes(x.status)).length,0);
     check(s.journal.records.length+2*outstanding+noticeOutstanding+1<=256&&s.events.length+outstanding<=256,"TERMINAL_RESERVE");
     validate(s);return {state:s,changed:true,result:out};
   }

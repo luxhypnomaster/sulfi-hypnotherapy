@@ -12,14 +12,15 @@ export function createCf1Notices(contract){
       const delivered=updates.some(x=>x.kind==="NOTIFICATION_DELIVERED"),read=updates.some(x=>x.kind==="NOTIFICATION_READ");
       const attempts=updates.filter(x=>x.kind==="NOTIFICATION_ATTEMPTED");
       const last=attempts.at(-1),cutoff=h.at+cap,due=last?last.at+interval:h.at;
-      const outstanding=reservations.filter(x=>x.status==="RESERVED"||x.status==="UNKNOWN");
+      const outstanding=reservations.filter(x=>["RESERVED","UNKNOWN","PUBLISHED"].includes(x.status));
       const nextAt=delivered||attempts.length>=5||now>=cutoff||due>=cutoff?null:due;
-      items.push({noticeId,noticeRef:"notice-"+contract.digest({incidentRef:ref,noticeId}),kind:h.kind,at:h.at,attempt:h.attempt??null,outcome:h.outcome??null,nextRecoveryAt:h.nextAt??null,deliveryStatus:delivered?"DELIVERED":now>=cutoff||attempts.length>=5||updates.some(x=>x.kind==="NOTIFICATION_FAILED")?"FAILED":attempts.length?"ATTEMPTED":updates.some(x=>x.kind==="NOTIFICATION_PUBLISHED")?"PUBLISHED":"PENDING",read,attemptCount:attempts.length,nextAt,deadlineAt:cutoff,unresolvedSendRefs:outstanding.map(x=>x.sendRef)});
+      items.push({noticeId,noticeRef:"notice-"+contract.digest({incidentRef:ref,noticeId}),kind:h.kind,at:h.at,attempt:h.attempt??null,outcome:h.outcome??null,nextRecoveryAt:h.nextAt??null,deliveryStatus:delivered?"DELIVERED":now>=cutoff||attempts.length>=5?"UNCONFIRMED":updates.some(x=>x.kind==="NOTIFICATION_FAILED")?"FAILED":attempts.length?"ATTEMPTED":updates.some(x=>x.kind==="NOTIFICATION_PUBLISHED")?"PUBLISHED":"PENDING",read,attemptCount:attempts.length,nextAt,deadlineAt:cutoff,unresolvedSendRefs:outstanding.map(x=>x.sendRef)});
     }
     return items;
   }
   function wakes(row,now){
-    return project(row,now).filter(n=>n.nextAt!==null).map(n=>({scopeRef:n.noticeRef,phase:"NOTIFICATION",reason:"NOTICE_DUE",nextWakeAt:n.nextAt,deadlineAt:n.deadlineAt,generation:row.state.revision+1,priority:"CRITICAL"}));
+    const due=project(row,now).filter(n=>n.nextAt!==null).map(n=>({scopeRef:n.noticeRef,phase:"NOTIFICATION",reason:"NOTICE_DUE",nextWakeAt:n.nextAt,deadlineAt:n.deadlineAt,generation:row.state.revision+1,priority:"CRITICAL"}));
+    return [...due,...(row.noticeSends??[]).filter(r=>["RESERVED","UNKNOWN","PUBLISHED"].includes(r.status)).map(r=>({scopeRef:r.sendRef,phase:"NOTIFICATION",reason:"NOTICE_EXPIRE",nextWakeAt:r.deadlineAt,deadlineAt:r.deadlineAt,generation:row.state.revision+1,priority:"NORMAL"}))];
   }
   function reserve(row,noticeId,now){
     const n=project(row,now).find(x=>x.noticeId===noticeId);

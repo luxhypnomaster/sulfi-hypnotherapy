@@ -20,15 +20,15 @@ const profiles=['s1','s2','s3'].map(serverId=>({serverId,environment:'test',prof
 const executors=[{executorId:'exec',platform:'GITHUB',projectRef:'repo',trustedJobRef:'job',allowedOperations:['backup.tick','recovery.redeploy','planned.update'],capabilityStatus:'SUPPORTED',observedAt:T-1,validUntil:T+24*H}];
 const scope={incidentId:'i1',serverId:'s1',environment:'test',targetRef:'target',releaseSha:'a'.repeat(40)};
 function fixture(){
- let diagnosis='FAIL',allow=true,safe=true,archived=false,backupProjection=null,nonexecution=false;
+ let diagnosis='FAIL',allow=true,safe=true,archived=false,backupProjection=null,nonexecution=false,replayArchive=false,replayLookup=true;const archivedEvents=[];
  const ports={authority:{evaluate:(i,phase,now)=>allow?{decision:'ALLOW',intentFingerprint:i.intentFingerprint,principalRef:i.initiatorRef,policyRevision:i.policyRevision,coordinatorEpoch:1,authorityRevisionRef:'rev',proofRef:'proof',expiresAt:now+M,role:'OWNER'}:null,operator:(scope,action,now,details)=>({operatorDecision:action,scope,proofRef:'operator',...(details??{})})},
  evidence:{verifiedProbes:(scope,profile,now)=>d.requiredChecks.map(probeId=>({probeId,sourceRef:'diag',diagnosticRevision:'rev',targetRef:scope.targetRef,observedAt:now,validUntil:now+M,status:probeId==='app-ready'?diagnosis:'PASS',evidenceRef:'ev-'+probeId,reasonCode:'TEST'})),verifyNotice:(scope,noticeId,status,now,r)=>({scope,noticeId,status,sendRef:r.sendRef,noticeRef:r.noticeRef,proofRef:'notice'}),verifyEvent:e=>({eventDigest:c.digest(e),proofRef:'ev'}),verifyReceipt:r=>({receiptDigest:c.digest(r),proofRef:'receipt',safeReleaseProofRef:safe?r.safeReleaseProofRef:null,...(nonexecution?{noFurtherEffect:true,receiverFenceClosed:true,noEffectOccurred:true,requestId:'req-'+r.operationId,nonexecutionProofRef:'closed-receiver'}:{})})},
- backup:{readDue:()=>backupProjection},journal:{verifyArchivedBatch:b=>archived?{batchDigest:b.batchDigest,sequence:b.toAnchor.sequence,hash:b.toAnchor.hash,proofRef:'archive'}:null}};
+ backup:{readDue:()=>backupProjection},journal:{verifyArchivedBatch:b=>archived?{batchDigest:b.batchDigest,sequence:b.toAnchor.sequence,hash:b.toAnchor.hash,proofRef:'archive'}:null,verifyReplayBatch:b=>{if(!replayArchive)return null;archivedEvents.push(...b.records);return {batchDigest:b.batchDigest,generation:b.generation,indexDigest:c.digest(archivedEvents),proofRef:'archive-index'}},lookupVerifiedReplay:q=>{if(!replayLookup)return null;const e=archivedEvents.find(e=>e.eventId===q.eventId),seq=archivedEvents.find(e=>e.sourceKey===q.sourceKey&&e.sequence===q.sequence);return {queryDigest:c.digest(q),proofRef:'lookup',idStatus:e?'FOUND':'ABSENT',eventDigest:e?.digest,sequenceStatus:seq?'FOUND':'ABSENT'}}}};
  const a=createCf1Coordinator({contract:c,core:createCoordinatorCore({cf1Controlled:true}),policy:createRecoveryPolicy(),diagnostics:d,journal:j,planner:w,schedule,notices,ports,profiles,executors});
  let s=a.empty();let cas=true,loseReadback=false;
  const store={read:()=>JSON.parse(JSON.stringify(s)),compareAndSwap:(rev,next)=>{if(!cas||s.revision!==rev)return false;s=JSON.parse(JSON.stringify(next));if(loseReadback)throw Error('lost commit response');return true}};
  const apply=(cmd,now=T)=>a.apply(store,cmd,now,s.revision);
- return {a,apply,get s(){return store.read()},setDiagnosis:x=>diagnosis=x,setAllow:x=>allow=x,setSafe:x=>safe=x,setNonexecution:x=>nonexecution=x,setArchived:x=>archived=x,setCas:x=>cas=x,setLost:x=>loseReadback=x,setBackup:x=>backupProjection=x,store};
+ return {a,apply,get s(){return store.read()},setDiagnosis:x=>diagnosis=x,setAllow:x=>allow=x,setSafe:x=>safe=x,setNonexecution:x=>nonexecution=x,setReplayArchive:x=>replayArchive=x,setReplayLookup:x=>replayLookup=x,setArchived:x=>archived=x,setCas:x=>cas=x,setLost:x=>loseReadback=x,setBackup:x=>backupProjection=x,store};
 }
 function intent(serverId,operationId,operationType='backup.tick'){return {contractVersion:1,operationId,operationType,...(operationType==='planned.update'?{releaseSha:'b'.repeat(40)}:{}),serverId,environment:'test',profileRevision:1,conflictDomainRefs:[serverId==='s3'?'other-db':'shared-db'],targetRef:'target',reasonCode:'DUE',requestedAt:T,initiatorRef:'scheduler',mode:'MANUAL',policyRevision:1}}
 function send(f,op,at=T){const claim=f.apply({kind:'CLAIM',operationId:op,executorId:'exec'},at);return f.apply({kind:'BEGIN_SEND',operationId:op,fence:claim.fence,requestId:'req-'+op},at)}
@@ -270,4 +270,30 @@ test('notification reservation survives lost commit response and prevents duplic
  f.apply(cmd,T+4*M);const rev=f.s.revision;assert.equal(f.apply(cmd,T+4*M).kind,'NOTICE_DUPLICATE');assert.equal(f.s.revision,rev);
  assert.equal(f.s.incidents[0].state.nextAt,T+9*M);
  assert.throws(()=>f.apply({kind:'RESERVE_NOTICE',incidentRef:ir,noticeId:'proposal'},T+6*M),/NOTICE_NOT_DUE/);
+});
+
+test('external replay index compacted only after verified archive, old IDs stay protected',()=>{
+ const f=fixture();f.apply({kind:'ENQUEUE',intent:intent('s1','op1')});send(f,'op1');
+ const at=T+M,e=event(f,'op1',1,'RUNNING',{executor:run,stage:'RUNNING'},at);
+ f.apply({kind:'EVENT',event:e},at);
+ assert.throws(()=>f.apply({kind:'COMPACT_REPLAY',operationIds:['op1']},at),/REPLAY_OPERATION_ACTIVE/);
+ f.apply({kind:'EVENT',event:event(f,'op1',2,'FINAL_RECEIPT',receipt(f,'op1',at),at)},at);
+ assert.throws(()=>f.apply({kind:'COMPACT_REPLAY',operationIds:['op1']},at),/REPLAY_ARCHIVE_PROOF_REQUIRED/);
+ f.setReplayArchive(true);assert.equal(f.apply({kind:'COMPACT_REPLAY',operationIds:['op1']},at).count,2);
+ assert.equal(f.s.events.length,0);assert.equal(f.apply({kind:'EVENT',event:e},at).kind,'ACK_DUPLICATE');
+ const conflict={...e,eventType:'ERROR',payload:{reasonCode:'OTHER'},payloadFingerprint:c.digest({reasonCode:'OTHER'})};
+ assert.throws(()=>f.apply({kind:'EVENT',event:conflict},at),/EVENT_ID_CONFLICT/);
+ assert.throws(()=>f.apply({kind:'EVENT',event:{...e,eventId:'different'}},at),/EVENT_SEQUENCE_CONFLICT/);
+ f.setReplayLookup(false);assert.throws(()=>f.apply({kind:'EVENT',event:e},at),/REPLAY_LOOKUP_UNAVAILABLE/);
+});
+test('unconfirmed notices expire without inventing delivery and late proof stays possible',()=>{
+ const f=fixture(),ir=f.apply({kind:'OPEN_INCIDENT',scope}).incidentRef;
+ const r=f.apply({kind:'RESERVE_NOTICE',incidentRef:ir,noticeId:'proposal'},T).send;
+ assert.throws(()=>f.apply({kind:'EXPIRE_NOTICE',incidentRef:ir,sendRef:r.sendRef},T+14*M),/NOTICE_NOT_EXPIRED/);
+ assert.equal(f.a.wakes(f.s,T+15*M).ready.some(x=>x.reason==='NOTICE_EXPIRE'),true);
+ f.apply({kind:'EXPIRE_NOTICE',incidentRef:ir,sendRef:r.sendRef},T+15*M);
+ assert.equal(f.a.report(f.s,ir,T+15*M).notifications.find(n=>n.noticeId==='proposal').deliveryStatus,'UNCONFIRMED');
+ f.apply({kind:'NOTICE',incidentRef:ir,noticeId:'proposal',sendRef:r.sendRef,status:'DELIVERED'},T+16*M);
+ assert.equal(f.a.report(f.s,ir,T+16*M).notifications.find(n=>n.noticeId==='proposal').deliveryStatus,'DELIVERED');
+ assert.equal(f.s.incidents[0].state.nextAt,T+15*M);
 });

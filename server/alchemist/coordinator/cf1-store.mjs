@@ -29,7 +29,7 @@ export function createCf1SnapshotStore(port,{validate,prefix="gas7.cf1.v2.",maxC
     // Conservative ASCII-equivalent allowance for full bounded receipt, event,
     // duplicate snapshot receipt, incident result and control record per active job.
     // Actual GAS quota/UTF-8 overhead still requires protected measurement.
-    const noticeOutstanding=next.incidents.reduce((n,i)=>n+i.noticeSends.filter(x=>["RESERVED","UNKNOWN"].includes(x.status)).length,0);
+    const noticeOutstanding=next.incidents.reduce((n,i)=>n+i.noticeSends.filter(x=>["RESERVED","UNKNOWN","PUBLISHED"].includes(x.status)).length,0);
     if(chunks(raw).length+24*outstanding+noticeOutstanding>maxChunks)fail("CF1_TERMINAL_BYTE_RESERVE");
   }
   return {
