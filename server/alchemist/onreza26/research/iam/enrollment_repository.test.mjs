@@ -7,6 +7,7 @@ import {EnrollmentRepository} from './enrollment_repository.mjs';
 import {TrustControl} from './trust_control.mjs';
 import {RenewableTokenCodec,RenewableCatalogRepository} from './renewable_token.mjs';
 import {RenewableGateway} from './renewable_gateway.mjs';
+import {RenewableAdmin} from './renewable_admin.mjs';
 import {sign as legacySign,verify as legacyVerify} from '../../core/security.mjs';
 import {digest} from '../../core/contracts.mjs';
 import {StepUpRepository,stepUpProofBytes} from './stepup_repository.mjs';
@@ -227,4 +228,49 @@ test('isolated gateway signs only committed bound sessions, rejects legacy and w
  await call('/_iam/r1/catalog/head',{scope:'client:public'},renewed.token);
  await f.db.exec("UPDATE p22_stage26.iam_user_security SET blocked=true");
  await assert.rejects(call('/_iam/r1/catalog/head',{scope:'client:public'},renewed.token),{code:'SESSION_REVOKED'});
+});
+
+test('signed admin gateway reuses role mutation receipts and updates security highwater only once',async t=>{
+ const f=await fixture(t);
+ await f.db.exec(await readFile(new URL('../../sql/008_admin_v1.sql',import.meta.url),'utf8'));
+ f.setSubject('owner');
+ const owner=await f.service.complete(f.proof(await f.service.issue({purpose:'REGISTER',iid:'i',product:'MASTER'})));
+ await f.db.exec("INSERT INTO p22_stage26.identities VALUES ('target','https://accounts.google.com','target'); INSERT INTO p22_stage26.authority(uid) VALUES ('target')");
+ const key=Buffer.alloc(32,8),legacyKey=Buffer.alloc(32,9),clock=()=>101;
+ const codec=new RenewableTokenCodec({key,legacyKey,environment:'test',clock});
+ const catalog=new RenewableCatalogRepository(f.repository,{ownerSubjects:['owner'],clock});
+ const googleAudience='synthetic.apps.googleusercontent.com';
+ const stepUp=new StepUpRepository(f.repository,{environment:'test',audience:'p22',googleAudience,clock,
+  admitAttempt:async()=>true,verifyGoogle:async({expectedNonce})=>({iss:'https://accounts.google.com',aud:googleAudience,sub:'owner',
+   nonce:expectedNonce,emailVerified:true,iat:100,exp:700})});
+ const admin=new RenewableAdmin(f.repository,{catalog,stepUp,ownerSubjects:['owner'],googleAudience,clock});
+ const gateway=new RenewableGateway({enrollment:f.service,resume:{},codec,catalog,admin,rateGate:{admit:async()=>true}});
+ const token=codec.issue(owner.session);
+ const call=(path,body,bearer=token)=>gateway.handle({method:'POST',path,body,bearer,trustedPeer:'test'});
+ const lookup=await call('/_iam/r1/admin/lookup',{by:'installationId',value:'i'});
+ assert.equal(lookup.accounts[0].role,'OWNER');
+ assert.equal(lookup.accounts[0].installations[0].trustRevision,'1');
+ const request={requestId:'role1',accountId:'target',expectedRoleVersion:1,role:'EDITOR',canManageSubordinateRoles:false};
+ const action={operation:'ROLE_SET',request};
+ async function prepared(a){
+  const ch=await call('/_iam/r1/admin/stepup',a),idToken='test.jwt.token';
+  return {challengeId:ch.challengeId,idToken,signature:sign('sha256',stepUpProofBytes(ch,idToken),f.privateKey).toString('base64url')};
+ }
+ const proof=await prepared(action);
+ await assert.rejects(call('/_iam/r1/admin/mutate',{...action,request:{...request,role:'ADMIN'},proof}));
+ const result=await call('/_iam/r1/admin/mutate',{...action,proof});
+ assert.equal(result.account.role,'EDITOR');
+ assert.equal(result.account.roleVersion,2);
+ await assert.rejects(call('/_iam/r1/admin/mutate',{...action,proof}));
+ const retry=await call('/_iam/r1/admin/mutate',{...action,proof:await prepared(action)});
+ assert.deepEqual(retry,result);
+ const state=(await f.db.query("SELECT revision FROM p22_stage26.iam_security_state")).rows[0];
+ assert.equal(Number(state.revision),2);
+ const trust={operation:'TRUST_SET',request:{scope:'USER',action:'BLOCK',uid:'target',expectedVersion:'1'}};
+ assert.equal((await call('/_iam/r1/admin/mutate',{...trust,proof:await prepared(trust)})).state,'BLOCKED');
+ const account=(await call('/_iam/r1/admin/lookup',{by:'accountId',value:'target'})).accounts[0];
+ assert.equal(account.blocked,true);
+ assert.equal(account.generation,'2');
+ assert.equal(account.role,'EDITOR');
+ assert.equal(account.subject,undefined);
 });
