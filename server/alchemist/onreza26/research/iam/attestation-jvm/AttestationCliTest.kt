@@ -28,6 +28,7 @@ class AttestationCliTest {
   val result = AttestationCli.verifyEvidence(req,instant)
   assertEquals("VERIFIED",result["status"])
   assertEquals(nonce,result["challenge"])
+  assertEquals("0",result["versionCode"]) // official fixture is not an approved product
   assertFails { AttestationCli.verifyEvidence(req.copy(expectedNonce="AA"),instant) }
   assertFails { AttestationCli.verifyEvidence(req.copy(revokedSerials=listOf(intermediate.serialNumber.toString(16))),instant) }
  }

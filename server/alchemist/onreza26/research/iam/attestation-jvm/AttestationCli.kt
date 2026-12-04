@@ -59,7 +59,9 @@ object AttestationCli {
   val app = requireNotNull(desc.softwareEnforced.attestationApplicationId)
   val pkg = app.packages.single()
   val signature = app.signatures.single().toByteArray()
-  require(signature.size == 32 && pkg.version.signum() > 0)
+  // A provider fixture can validly attest version 0. Evidence extraction
+  // is not application admission; Node policy requires positive approved version.
+  require(signature.size == 32 && pkg.version.signum() >= 0)
   return mapOf("status" to "VERIFIED","challenge" to url(result.challenge.toByteArray()),
    "spki" to url(result.publicKey.encoded),"securityLevel" to result.securityLevel.name,
    "verifiedBootState" to result.verifiedBootState.name,"deviceLocked" to result.deviceLocked,
