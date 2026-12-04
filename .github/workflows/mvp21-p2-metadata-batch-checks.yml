@@ -49,6 +49,7 @@ jobs:
         with:
           node-version-file: server/alchemist/onreza26/.node-version
       - name: Verify Protocol22 runtime contract
+        if: github.base_ref == 'feat/task27-p22-integration'
         run: node runtime-check.mjs --runner
         working-directory: server/alchemist/onreza26
       - if: github.base_ref == 'feat/task27-p22-integration'

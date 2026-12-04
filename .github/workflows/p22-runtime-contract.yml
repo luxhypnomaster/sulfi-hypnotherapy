@@ -1,5 +1,7 @@
 name: Protocol22 runtime contract (no cloud credentials)
 on:
+  push:
+    branches: [feat/mvp26-runtime-contract]
   pull_request:
     paths:
       - 'server/alchemist/onreza26/runtime-*.mjs'
@@ -15,16 +17,26 @@ permissions:
 jobs:
   contract:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 12
     defaults:
       run:
         working-directory: server/alchemist/onreza26
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: server/alchemist/onreza26/.node-version
       - run: node runtime-check.mjs --runner
-      - run: node --test test/runtime_contract.test.mjs
+      - name: Record actual runner versions
+        run: |
+          node --version
+          npm --version
+      - run: npm ci --no-audit --no-fund
+      - run: node --test --test-concurrency=2 test/*.test.mjs
+      - name: Verify source build and runtime receipt
+        run: |
+          node build.mjs
+          node --input-type=module -e 'import assert from "node:assert/strict"; import {readFileSync} from "node:fs"; const r=JSON.parse(readFileSync("dist/build-receipt.json","utf8")).runtimeContract; assert.equal(r.buildNode,process.versions.node); assert.equal(r.providerAdmission,"NOT_ATTESTED");'

@@ -30,3 +30,32 @@ export function runtimeScenarios(checkRuntime,expectedPolicy,compatibleNode,pars
 }
 test('runtime policy controlled scenarios',()=>assert.equal(runtimeScenarios(checkRuntime,expectedPolicy,compatibleNode,parseNode,assert.ok),39));
 test('real source and current Node meet build policy',async()=>assert.deepEqual((await inspectRuntime()).issues,[]));
+
+// Exercise the actual curated build template in an isolated synthetic workspace.
+import {mkdtemp,cp,mkdir,readFile,writeFile,rm,access} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+test('curated build records measured Node and fails closed before output on nested lock drift',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'p22-runtime-'));
+ try{
+  const source=new URL('../',import.meta.url);
+  for(const name of ['runtime-policy.mjs','runtime-check.mjs','runtime-contract.json','.node-version','package.json','package-lock.json','onreza.toml','onreza.rules.toml'])await cp(new URL(name,source),join(root,name));
+  await cp(new URL('runtime-curated-build.mjs',source),join(root,'build.mjs'));
+  for(const dir of ['onreza26','experimental'])await mkdir(join(root,dir));
+  for(const name of ['package.json','package-lock.json'])await cp(join(root,name),join(root,'onreza26',name));
+  await writeFile(join(root,'runtime-manifest.json'),'{"version":2}');
+  const lock=join(root,'onreza26','package-lock.json');
+  const original=await readFile(lock,'utf8');
+  const bad=JSON.parse(original);bad.packages[''].engines.node='24';
+  await writeFile(lock,JSON.stringify(bad));
+  const run=()=>spawnSync(process.execPath,['build.mjs'],{cwd:root,encoding:'utf8',timeout:30000});
+  const rejected=run();assert.notEqual(rejected.status,0);assert.match(rejected.stderr,/CURATED_ENGINE_DRIFT/);
+  await assert.rejects(access(join(root,'dist')),e=>e.code==='ENOENT');
+  await writeFile(lock,original);
+  const passed=run();assert.equal(passed.status,0,passed.stderr);
+  const receipt=JSON.parse(await readFile(join(root,'dist','runtime-build-receipt.json'),'utf8'));
+  assert.equal(receipt.buildNode,process.versions.node);assert.equal(receipt.providerAdmission,'NOT_ATTESTED');
+  assert.equal(await readFile(join(root,'dist','.onreza','manifest.json'),'utf8'),'{"version":2}');
+ }finally{await rm(root,{recursive:true,force:true});}
+});
