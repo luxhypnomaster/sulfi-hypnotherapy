@@ -83,3 +83,11 @@ P22_CAPSULE_V2_MIGRATION=disabled
 # P22_E0_UPGRADE_SHA256=
 # P22_E0_UPGRADE_UNTIL=
 # P22_E0_APPROVED_COUNTS_SHA256=
+
+# D1-P PROBE-02. Dormant fixed-folder metadata-only operator diagnostic.
+# Enable only on separately approved exact STAGING release/config. No token values in Git.
+P22_BACKUP_DIAG=disabled
+# P22_BACKUP_DIAG_TARGET_BINDING=
+# P22_BACKUP_DIAG_RUN_ID=
+# P22_BACKUP_DIAG_AUTH_SHA256=
+# P22_BACKUP_DIAG_UNTIL_MS=0
