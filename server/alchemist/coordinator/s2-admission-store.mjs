@@ -1,4 +1,4 @@
-export function createS2AdmissionStore({contract:c,validate,backend,namespace,guard,clock}){
+export function createS2AdmissionStore({contract:c,validate,backend,namespace,guardForTransition,clock}){
   // S2-C port. A/B produces verified guard projection; backend must perform
   // one atomic current-authority + independent-anchor + CAS transaction.
   // This module does not implement that authority or backend.
@@ -20,11 +20,18 @@ export function createS2AdmissionStore({contract:c,validate,backend,namespace,gu
     if(b.state.revision!==expected)return false;
     validate(next);check(nat(expected)&&next.revision===expected+1,"S2_CAS_REVISION");
     const now=clock();
-    check(guard&&id(guard.proofRef)&&id(guard.authorityRevisionRef)&&Number.isSafeInteger(guard.authorityEpoch)&&guard.authorityEpoch>0&&hex(guard.actionDigest)&&nat(now)&&nat(guard.expiresAt)&&guard.expiresAt>now,"S2_GUARD_REQUIRED");
-    const request={namespace,expectedAnchor:b.anchor,nextRevision:next.revision,nextDigest:c.digest(next),guard:copy(guard)};
+    const transition={namespace,expectedAnchor:b.anchor,nextRevision:next.revision,nextDigest:c.digest(next)};
+    const transitionDigest=c.digest(transition);
+    // Verified A/B action projection must be bound to this exact transaction.
+    // The backend verifies current authority + transition atomically; this is
+    // not a signer or a substitute for checking authorized transition semantics.
+    const guard=guardForTransition?.(copy(transition),now);
+    check(guard&&guard.transitionDigest===transitionDigest&&id(guard.proofRef)&&id(guard.authorityRevisionRef)&&Number.isSafeInteger(guard.authorityEpoch)&&guard.authorityEpoch>0&&hex(guard.actionDigest)&&nat(now)&&nat(guard.expiresAt)&&guard.expiresAt>now,"S2_GUARD_REQUIRED");
+    const request={...transition,guard:copy(guard)};
     const requestDigest=c.digest(request);
     const r=backend?.commitGuarded?.({...request,requestDigest,nextState:copy(next)});
     if(r?.kind==="CONFLICT")return false;
+    if(r?.kind==="DENIED")fail("S2_COMMIT_DENIED");
     check(r&&r.kind==="COMMITTED"&&r.requestDigest===requestDigest&&id(r.commitProofRef)&&r.anchor?.namespace===namespace&&r.anchor.revision===next.revision&&r.anchor.stateDigest===request.nextDigest&&id(r.anchor.anchorRef),"S2_COMMIT_UNKNOWN");
     const actual=inspect();
     check(c.digest(actual.anchor)===c.digest(r.anchor)&&c.digest(actual.state)===request.nextDigest,"S2_COMMIT_READBACK_UNKNOWN");

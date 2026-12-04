@@ -35,7 +35,12 @@ export function buildDormant(sourceSha){
     +moduleSource('cf1-executor.mjs','Gas7Cf1Executor',[],['createCf1ExecutorDescriptors'])
     +moduleSource('cf1-coordinator.mjs','Gas7Cf1Coordinator',[],['createCf1Coordinator'])
     +moduleSource('cf1-store.mjs','Gas7Cf1Store',[],['createCf1SnapshotStore'])
-    +moduleSource('cf1-checkpoint.mjs','Gas7Cf1Checkpoint',[],['createCf1Checkpoint']);
+    +moduleSource('cf1-checkpoint.mjs','Gas7Cf1Checkpoint',[],['createCf1Checkpoint'])
+    +moduleSource('cf1-receiver.mjs','Gas7Cf1Receiver',[],['createCf1ReceiverGate'])
+    +moduleSource('cf1-test-plan.mjs','Gas7Cf1TestPlan',[],['createCf1SyntheticTestPlan'])
+    +moduleSource('s2-admission-store.mjs','Gas7S2AdmissionStore',[],['createS2AdmissionStore'])
+    +moduleSource('s2-github-adapter.mjs','Gas7S2GithubAdapter',[],['createS2GithubAdapter'])
+    +moduleSource('s2-synthetic-exchange.mjs','Gas7S2SyntheticExchange',[],['createS2SyntheticExchange']);
   // Intentionally no activation path. No access to queue, properties, network, or secrets.
   const runtime='var GAS7_RELEASE = '+JSON.stringify(sourceSha)+';\n'+
     'function gas7Json_(v){return ContentService.createTextOutput(JSON.stringify(v)).setMimeType(ContentService.MimeType.JSON);}\n'+

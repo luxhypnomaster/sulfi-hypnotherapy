@@ -16,11 +16,12 @@ function fixture(){
  const backend={readVerifiedCurrent:()=>missing?null:{kind:'CURRENT',namespace:ns,proofRef:'read',state:structuredClone(s),anchor:stale?{...anchor(),revision:0}:anchor()},commitGuarded:r=>{
    if(!allow)return {kind:'DENIED'};
    if(c.digest(r.expectedAnchor)!==c.digest(anchor()))return {kind:'CONFLICT'};
-   if(r.guard.proofRef!==guard.proofRef)return {kind:'DENIED'};
+   const {namespace,expectedAnchor,nextRevision,nextDigest}=r;
+   if(r.guard.proofRef!==guard.proofRef||r.guard.transitionDigest!==c.digest({namespace,expectedAnchor,nextRevision,nextDigest})||c.digest(r.nextState)!==nextDigest)return {kind:'DENIED'};
    s=structuredClone(r.nextState);if(lost)throw Error('lost backend ACK');
    return {kind:'COMMITTED',requestDigest:r.requestDigest,anchor:anchor(),commitProofRef:'commit'};
  }};
- const make=()=>createS2AdmissionStore({contract:c,validate:gate.validate,backend,namespace:ns,guard,clock:()=>T});
+ const make=()=>createS2AdmissionStore({contract:c,validate:gate.validate,backend,namespace:ns,guardForTransition:v=>({...guard,transitionDigest:c.digest(v)}),clock:()=>T});
  function input(op,serverId='s1',coordinatorRef='c1'){
    const scope={serverId,environment:'test'},intent=c.intent({contractVersion:1,operationId:op,operationType:'backup.create',...scope,profileRevision:1,conflictDomainRefs:['shared'],targetRef:'target',reasonCode:'TEST',requestedAt:T,initiatorRef:'scheduler',mode:'AUTO',policyRevision:1},profile(scope));
    return {intent,coordinatorRef,descriptor:{kind:'CONTROLLED_DESCRIPTOR',platform:'GITHUB',projectRef:'repo',trustedJobRef:'job',executorId:'exec',inputs:{operationId:op,requestId:'req-'+op,intentFingerprint:intent.intentFingerprint,...scope,targetRef:'target',operationType:'backup.create',profileRevision:1,policyRevision:1,coordinatorEpoch:1,fence:1,authorityRevisionRef:'rev'}}};
@@ -32,7 +33,7 @@ test('S2-C existing receiver reducer on independent guarded CAS port, restart an
  assert.equal(r.kind,'CONTROLLED_RECEIVER_RESERVED');const b=f.make();
  assert.equal(f.gate.lookup(b,'op1').record.phase,'RESERVED');
  assert.throws(()=>f.gate.reserve(b,1,T,f.input('op2','s2','c2')),/RECEIVER_DOMAIN_BUSY/);
- f.allow(false);assert.throws(()=>f.gate.begin(b,1,T,{operationId:'op1',bindingDigest:r.bindingDigest,receiverFence:r.receiverFence}),/S2_COMMIT_UNKNOWN/);
+ f.allow(false);assert.throws(()=>f.gate.begin(b,1,T,{operationId:'op1',bindingDigest:r.bindingDigest,receiverFence:r.receiverFence}),/S2_COMMIT_DENIED/);
  assert.equal(b.read().revision,1);
  f.allow(true);f.lost(true);assert.throws(()=>f.gate.begin(b,1,T,{operationId:'op1',bindingDigest:r.bindingDigest,receiverFence:r.receiverFence}),/lost backend ACK/);
  f.lost(false);assert.equal(f.gate.lookup(f.make(),'op1').record.phase,'EFFECT_RESERVED');
@@ -49,12 +50,13 @@ test('S2-D read/dispatch credential scopes separate and test-only exact pins',()
  assert.equal(a.credentialPlan(p,'DISPATCH',T).repositoryWideActionsWrite,true);
  assert.throws(()=>a.profile({...p,repositoryId:123}),/S2_GITHUB_PROFILE/);
  assert.throws(()=>a.profile({...p,environment:'production'}),/S2_GITHUB_PROFILE/);
- assert.throws(()=>a.profile({...p,workflowRef:p.workflowRef.replace('/test','/wrong')}),/S2_GITHUB_PROFILE/);
+ assert.throws(()=>a.profile({...p,workflowRef:p.workflowRef.replace('@refs/heads/test','@refs/heads/wrong')}),/S2_GITHUB_PROFILE/);
  assert.throws(()=>a.profile({...p,url:'https://example.invalid'}),/S2_GITHUB_PROFILE/);
  const input={requestId:'req1',messageId:'msg1',nonce:'nonce1',payloadDigest:c.digest({kind:'TEST_HELLO'})};
  const binding={profileDigest:c.digest(p),testId:p.testId,...input};
  assert.throws(()=>a.dispatchPlan(p,input,null,T),/S2_GITHUB_DISPATCH_PROOF/);
  const plan=a.dispatchPlan(p,input,{decision:'ALLOW',purpose:'SYNTHETIC_DISPATCH',bindingDigest:c.digest(binding),proofRef:'iam',expiresAt:T+1000},T);
+ assert.throws(()=>a.dispatchPlan({...p,workflowId:'790'},input,{decision:'ALLOW',purpose:'SYNTHETIC_DISPATCH',bindingDigest:c.digest(binding),proofRef:'iam',expiresAt:T+1000},T),/S2_GITHUB_DISPATCH_PROOF/);
  assert.equal(plan.providerMutation,false);assert.equal(a.dispatchResult(plan,204).kind,'API_ACK_UNCORRELATED');
  for(const status of [undefined,404,429,500])assert.equal(a.dispatchResult(plan,status).redispatch,false);
  assert.equal(a.lookupPlan(p,'req1').kind,'CORRELATION_LOOKUP_ONLY');
