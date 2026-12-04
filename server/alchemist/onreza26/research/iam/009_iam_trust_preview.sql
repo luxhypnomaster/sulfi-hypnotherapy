@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS p22_stage26.iam_enrollment_challenges (
  environment text NOT NULL,
  audience text NOT NULL,
  existing_key_version bigint CHECK(existing_key_version>0),
+ security_revision bigint NOT NULL DEFAULT 0 CHECK(security_revision>=0),
  created_at bigint NOT NULL CHECK(created_at>=0),
  expires_at bigint NOT NULL CHECK(expires_at>created_at AND expires_at-created_at<=600),
  consumed_at bigint CHECK(consumed_at>=created_at AND consumed_at<expires_at),

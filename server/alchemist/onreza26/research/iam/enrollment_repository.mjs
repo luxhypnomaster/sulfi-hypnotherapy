@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {enrollmentDenied as deny,newEnrollmentChallenge,enrollmentNonces,enrollmentTranscript,assertEnrollmentProof} from './enrollment_crypto.mjs';
 import {insertBoundAccess} from './issue_access.mjs';
+import {lockSecurityRevision,appendSecurityMutation} from './security_revision.mjs';
 
 // Candidate only: trusted adapters are required, not client-supplied flags.
 // No production route is enabled. Verification of provider evidence takes place
@@ -48,15 +49,6 @@ function validateRegistered(row,ch,fingerprint) {
     String(row.key_version)!==String(ch.existingKeyVersion)||
     (fingerprint!==undefined&&row.key_fingerprint!==fingerprint))deny();
 }
-async function securityEvent(c,{eventType,uid,iid}) {
- const {rows}=await c.query(`INSERT INTO p22_stage26.iam_security_state(scope,revision,updated_at)
-  VALUES('global',1,CURRENT_TIMESTAMP)
-  ON CONFLICT(scope) DO UPDATE SET revision=iam_security_state.revision+1,updated_at=CURRENT_TIMESTAMP
-  RETURNING revision`);
- await c.query(`INSERT INTO p22_stage26.iam_security_events
-  (event_id,event_type,security_revision,actor_uid,subject_uid,iid,reason_code)
-  VALUES($1,$2,$3,$4,$4,$5,'GOOGLE_AND_KEY_PROOF')`,[randomUUID(),eventType,rows[0].revision,uid,iid]);
-}
 export class EnrollmentRepository {
  constructor(repository,{environment,audience,googleAudience,verifyGoogle,verifyAttestation,
   assertCurrentBuildPolicy,admitAttempt,allowNew=false,clock=()=>Math.floor(Date.now()/1000)}) {
@@ -70,6 +62,8 @@ export class EnrollmentRepository {
   if(!['REGISTER','LINK'].includes(purpose)||!validId(iid)||!allowedProduct(product))deny();
   if(await this.admitAttempt({phase:'issue',iid,purpose})!==true)deny();
   return this.repository.transaction(async c=>{
+   // Conservative global fence for the rare interactive enrollment flow only.
+   const revision=await lockSecurityRevision(c);
    let existingKeyVersion=null;
    if(purpose==='REGISTER'){
     if((await c.query('SELECT iid FROM '+S+'installations WHERE iid=$1',[iid])).rows.length)deny();
@@ -81,9 +75,9 @@ export class EnrollmentRepository {
    const ch=newEnrollmentChallenge({purpose,iid,product,existingKeyVersion,
     environment:this.environment,audience:this.audience},this.clock());
    await c.query(`INSERT INTO p22_stage26.iam_enrollment_challenges
-    (challenge_id,nonce,purpose,proposed_iid,requested_product,environment,audience,existing_key_version,created_at,expires_at)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-    [ch.challengeId,ch.nonce,ch.purpose,ch.iid,ch.product,ch.environment,ch.audience,ch.existingKeyVersion,ch.createdAt,ch.expiresAt]);
+    (challenge_id,nonce,purpose,proposed_iid,requested_product,environment,audience,existing_key_version,created_at,expires_at,security_revision)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    [ch.challengeId,ch.nonce,ch.purpose,ch.iid,ch.product,ch.environment,ch.audience,ch.existingKeyVersion,ch.createdAt,ch.expiresAt,revision]);
    // Client knows familyId = challengeId even if the successful response is lost.
    return ch;
   });
@@ -105,7 +99,9 @@ export class EnrollmentRepository {
     expectedProduct:ch.product,expectedSpki:spki}),ch,fingerprint,nonces.attestationNonce);
   }
   return this.repository.transaction(async c=>{
+   const revision=await lockSecurityRevision(c);
    const row=(await c.query('SELECT * FROM '+S+'iam_enrollment_challenges WHERE challenge_id=$1 FOR UPDATE',[challengeId])).rows[0];
+   if(!row||String(row.security_revision)!==revision)deny();
    const locked=challengeFrom(row),now=this.clock();
    current(locked,this.environment,this.audience,now);
    if(JSON.stringify(enrollmentTranscript(locked))!==JSON.stringify(enrollmentTranscript(ch)))deny();
@@ -165,7 +161,7 @@ export class EnrollmentRepository {
     (family_id,uid,iid,trust_revision,installation_generation,user_generation,key_version,resume_digest)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
     [familyId,uid,ch.iid,linked.revision,installation.generation,us.generation,installation.key_version,secretDigest]);
-   await securityEvent(c,{eventType:ch.purpose==='REGISTER'?'INSTALLATION_REGISTERED':'INSTALLATION_LINKED',uid,iid:ch.iid});
+   await appendSecurityMutation(c,{eventType:ch.purpose==='REGISTER'?'INSTALLATION_REGISTERED':'INSTALLATION_LINKED',actorUid:uid,subjectUid:uid,iid:ch.iid,reasonCode:'GOOGLE_AND_KEY_PROOF'});
    const session=await insertBoundAccess(c,{uid,iid:ch.iid,product:ch.product,familyId,roleVersion:role.role_version,
     installationGeneration:installation.generation,requestId:challengeId,now});
    return {familyId,session};

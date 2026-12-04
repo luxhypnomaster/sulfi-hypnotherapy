@@ -4,6 +4,7 @@ import {generateKeyPairSync,sign} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {EnrollmentRepository} from './enrollment_repository.mjs';
+import {TrustControl} from './trust_control.mjs';
 import {ResumeRepository} from './resume_repository.mjs';
 import {assertBoundSession} from './bound_session.mjs';
 import {enrollmentProofBytes} from './enrollment_crypto.mjs';
@@ -65,4 +66,56 @@ test('nonce, attestation, current build policy and administrative block are fail
  await assert.rejects(assertBoundSession(f.db,f.claims(first.session),101));
  await assert.rejects(f.service.issue({purpose:'LINK',iid:'i',product:'CLIENT'}));
  await assert.rejects(f.service.issue({purpose:'REGISTER',iid:'i',product:'MASTER'}));
+});
+
+test('logout revokes old access, rejects pre-logout enrollment challenge, permits explicit fresh Google link',async t=>{
+ const f=await fixture(t);const first=await f.service.complete(f.proof(await f.service.issue({purpose:'REGISTER',iid:'i',product:'MASTER'})));
+ const stale=await f.service.issue({purpose:'LINK',iid:'i',product:'MASTER'});
+ const ctl=new TrustControl(f.repository,{ownerSubjects:['owner'],assertStepUp:async()=>false,clock:()=>101});
+ assert.equal((await ctl.mutate(f.claims(first.session),{scope:'LINK',action:'LOGOUT',uid:first.session.uid,iid:'i',expectedVersion:'1'})).state,'REVOKED');
+ await assert.rejects(assertBoundSession(f.db,f.claims(first.session),101));
+ await assert.rejects(f.service.complete(f.proof(stale)));
+ const next=await f.service.complete(f.proof(await f.service.issue({purpose:'LINK',iid:'i',product:'MASTER'})));
+ assert.equal(next.session.uid,first.session.uid);
+ await assertBoundSession(f.db,f.claims(next.session),101);
+});
+test('OWNER can block user and link; no stale grants after unblock; CLIENT and missing step-up denied',async t=>{
+ const f=await fixture(t);
+ f.setSubject('owner');const owner=await f.service.complete(f.proof(await f.service.issue({purpose:'REGISTER',iid:'owner_i',product:'MASTER'})));
+ // Separate installation uses a second real key; verifier fixture derives key from expected SPKI.
+ const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+ const spki=publicKey.export({format:'der',type:'spki'}).toString('base64url');
+ const fingerprint=parseInstallationKey(spki).fingerprint;
+ f.service.verifyAttestation=async({expectedNonce,expectedProduct})=>({challenge:expectedNonce,product:expectedProduct,keyFingerprint:fingerprint,
+ packageName:'synthetic.client',signerSha256:'b'.repeat(64),method:'synthetic',policyRevision:1});
+ f.setSubject('b');
+ const proof=ch=>{const input={idToken:'test.jwt.token',spki,secret:opaqueProof()};return {...input,challengeId:ch.challengeId,signature:sign('sha256',enrollmentProofBytes(ch,input),privateKey).toString('base64url')};};
+ const target=await f.service.complete(proof(await f.service.issue({purpose:'REGISTER',iid:'target_i',product:'CLIENT'})));
+ const stale=await f.service.issue({purpose:'LINK',iid:'target_i',product:'CLIENT'});
+ let stepUp=false;
+ const ctl=new TrustControl(f.repository,{ownerSubjects:['owner'],assertStepUp:async()=>stepUp,clock:()=>101});
+ const ownerClaims=f.claims(owner.session),targetClaims=f.claims(target.session);
+ const q={scope:'USER',action:'BLOCK',uid:target.session.uid,expectedVersion:'1'};
+ await assert.rejects(ctl.mutate(ownerClaims,q),{code:'IAM_STEP_UP_REQUIRED'});
+ stepUp=true;
+ await assert.rejects(ctl.mutate(targetClaims,{...q,uid:owner.session.uid}),{code:'IAM_SECURITY_DENIED'});
+ const result=await ctl.mutate(ownerClaims,q);
+ assert.equal(result.securityRevision,'3');
+ await assert.rejects(assertBoundSession(f.db,targetClaims,101));
+ await assert.rejects(f.service.complete(proof(stale)));
+ await ctl.mutate(ownerClaims,{...q,action:'UNBLOCK',expectedVersion:'2'});
+ await assert.rejects(assertBoundSession(f.db,targetClaims,101));
+ await assert.rejects(f.service.complete(proof(stale)));
+ const renewed=await f.service.complete(proof(await f.service.issue({purpose:'LINK',iid:'target_i',product:'CLIENT'})));
+ const link={scope:'LINK',action:'BLOCK',uid:target.session.uid,iid:'target_i',expectedVersion:'2'};
+ await ctl.mutate(ownerClaims,link);
+ await assert.rejects(f.service.complete(proof(await f.service.issue({purpose:'LINK',iid:'target_i',product:'CLIENT'}))));
+ await ctl.mutate(ownerClaims,{...link,action:'UNBLOCK',expectedVersion:'3'});
+ await assert.rejects(assertBoundSession(f.db,f.claims(renewed.session),101));
+ const fresh=await f.service.complete(proof(await f.service.issue({purpose:'LINK',iid:'target_i',product:'CLIENT'})));
+ await ctl.mutate(ownerClaims,{scope:'INSTALLATION',action:'BLOCK',iid:'target_i',expectedVersion:'1'});
+ await assert.rejects(assertBoundSession(f.db,f.claims(fresh.session),101));
+ await assert.rejects(f.service.issue({purpose:'LINK',iid:'target_i',product:'CLIENT'}));
+ await ctl.mutate(ownerClaims,{scope:'INSTALLATION',action:'UNBLOCK',iid:'target_i',expectedVersion:'2'});
+ await assert.rejects(assertBoundSession(f.db,f.claims(fresh.session),101));
 });
