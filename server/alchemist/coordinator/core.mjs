@@ -1,6 +1,8 @@
 /** GAS7 portable coordinator kernel. No IO, secrets, live authority or deployment. */
-export function createCoordinatorCore() {
+export function createCoordinatorCore({cf1Controlled=false}={}) {
   const OPS = new Set(["backup.tick","backup.create","backup.verify","backup.restore-test","backup.maintenance","recovery.redeploy","recovery.restore","recovery.failover"]);
+  // Only the isolated CF1 aggregate opts into planned work; legacy entry stays unchanged.
+  if(cf1Controlled===true) for(const op of ["planned.update","planned.test","planned.maintenance"]) OPS.add(op);
   const MAY_HAVE_SENT = new Set(["CLAIMED","DISPATCHED","UNKNOWN"]);
   const ACTIVE = new Set(["PREPARED",...MAY_HAVE_SENT]);
   const STAGES = new Set(["ACCEPTED","QUEUED","RUNNING","WAITING","COMPLETED_UNVERIFIED"]);

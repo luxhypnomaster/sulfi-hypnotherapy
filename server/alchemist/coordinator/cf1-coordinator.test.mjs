@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {createCoordinatorCore} from './core.mjs';
+import {createRecoveryPolicy} from './recovery-policy.mjs';
+import {createCf1Contract} from './cf1-contract.mjs';
+import {createCf1Diagnostics} from './cf1-diagnostics.mjs';
+import {createCf1Journal} from './cf1-journal.mjs';
+import {createCf1WakePlanner} from './cf1-wake.mjs';
+import {createCf1Coordinator} from './cf1-coordinator.mjs';
+const T=Date.UTC(2026,11,4,2), M=60000,H=60*M;
+const c=createCf1Contract(s=>createHash('sha256').update(s).digest('hex')),d=createCf1Diagnostics(c),j=createCf1Journal(c),w=createCf1WakePlanner(c);
+const profiles=['s1','s2','s3'].map(serverId=>({serverId,environment:'test',profileRevision:1,providerAdapterRef:'provider',allowedTargetRefs:['target'],conflictDomainRefs:[serverId==='s3'?'other-db':'shared-db'],capabilities:{'backup.tick':'SUPPORTED','recovery.redeploy':'SUPPORTED','planned.update':'SUPPORTED'},verificationProfileRef:'verify',schedulePolicyRef:'schedule'}));
+const executors=[{executorId:'exec',platform:'GITHUB',projectRef:'repo',trustedJobRef:'job',allowedOperations:['backup.tick','recovery.redeploy','planned.update'],capabilityStatus:'SUPPORTED',observedAt:T-1,validUntil:T+24*H}];
+const scope={incidentId:'i1',serverId:'s1',environment:'test',targetRef:'target',releaseSha:'a'.repeat(40)};
+function fixture(){
+ let diagnosis='FAIL',allow=true,safe=true,archived=false;
+ const ports={authority:{evaluate:(i,phase,now)=>allow?{decision:'ALLOW',intentFingerprint:i.intentFingerprint,principalRef:i.initiatorRef,policyRevision:i.policyRevision,coordinatorEpoch:1,authorityRevisionRef:'rev',proofRef:'proof',expiresAt:now+M,role:'OWNER'}:null,operator:(scope,action)=>({operatorDecision:action,scope,proofRef:'operator'})},
+ evidence:{verifiedProbes:(scope,profile,now)=>d.requiredChecks.map(probeId=>({probeId,sourceRef:'diag',diagnosticRevision:'rev',targetRef:scope.targetRef,observedAt:now,validUntil:now+M,status:probeId==='app-ready'?diagnosis:'PASS',evidenceRef:'ev-'+probeId,reasonCode:'TEST'})),verifyNotice:(scope,noticeId,status)=>({scope,noticeId,status,proofRef:'notice'}),verifyEvent:e=>({eventDigest:c.digest(e),proofRef:'ev'}),verifyReceipt:r=>({receiptDigest:c.digest(r),proofRef:'receipt',safeReleaseProofRef:safe?r.safeReleaseProofRef:null})},
+ journal:{verifyArchivedBatch:b=>archived?{batchDigest:b.batchDigest,sequence:b.toAnchor.sequence,hash:b.toAnchor.hash,proofRef:'archive'}:null}};
+ const a=createCf1Coordinator({contract:c,core:createCoordinatorCore({cf1Controlled:true}),policy:createRecoveryPolicy(),diagnostics:d,journal:j,planner:w,ports,profiles,executors});
+ let s=a.empty();let cas=true,loseReadback=false;
+ const store={read:()=>JSON.parse(JSON.stringify(s)),compareAndSwap:(rev,next)=>{if(!cas||s.revision!==rev)return false;s=JSON.parse(JSON.stringify(next));if(loseReadback)throw Error('lost commit response');return true}};
+ const apply=(cmd,now=T)=>a.apply(store,cmd,now,s.revision);
+ return {a,apply,get s(){return store.read()},setDiagnosis:x=>diagnosis=x,setAllow:x=>allow=x,setSafe:x=>safe=x,setArchived:x=>archived=x,setCas:x=>cas=x,setLost:x=>loseReadback=x,store};
+}
+function intent(serverId,operationId,operationType='backup.tick'){return {contractVersion:1,operationId,operationType,serverId,environment:'test',profileRevision:1,conflictDomainRefs:[serverId==='s3'?'other-db':'shared-db'],targetRef:'target',reasonCode:'DUE',requestedAt:T,initiatorRef:'scheduler',mode:'AUTO',policyRevision:1}}
+function send(f,op,at=T){const claim=f.apply({kind:'CLAIM',operationId:op,executorId:'exec'},at);return f.apply({kind:'BEGIN_SEND',operationId:op,fence:claim.fence,requestId:'req-'+op},at)}
+const run={platform:'GITHUB',projectRef:'repo',workflowRunId:'run',runAttempt:1,jobId:'job'};
+function event(f,op,seq,type,payload,at=T+M,eventId='ev-'+op+'-'+seq){const m=f.s.intents.find(x=>x.intent.operationId===op),job=f.s.queue.jobs.find(x=>x.id===m.jobId);return {contractVersion:1,eventId,operationId:op,requestId:m.requestId,...(m.intent.incidentId?{incidentId:m.intent.incidentId}:{}),serverId:m.intent.serverId,environment:m.intent.environment,coordinatorEpoch:1,fence:job.fence,sourceRef:'exec',sourceEpoch:1,sourceSequence:seq,eventType:type,observedAt:at,emittedAt:at,payload,payloadFingerprint:c.digest(payload)}}
+function receipt(f,op,at,outcome='FAIL',safe='release-proof'){const m=f.s.intents.find(x=>x.intent.operationId===op),job=f.s.queue.jobs.find(x=>x.id===m.jobId);return {contractVersion:1,receiptId:'receipt-'+op.slice(0,80),operationId:op,scope:{serverId:m.intent.serverId,environment:m.intent.environment},intentFingerprint:m.intent.intentFingerprint,coordinatorEpoch:1,fence:job.fence,executorRefs:[run],providerRefs:['p1'],outcome,observedAt:at,issuedAt:at,evidenceRefs:['proof'],postcheckSummary:{release:'PASS',data:'PASS',schema:'PASS',security:'PASS',readiness:outcome==='PASS'?'PASS':'FAIL'},safeReleaseProofRef:safe,authorityRevisionRef:'rev'}}
+test('shared domains and planned work serialize through one queue; different domains proceed',()=>{
+ const f=fixture();f.apply({kind:'ENQUEUE',intent:intent('s1','op1','planned.update')});f.apply({kind:'ENQUEUE',intent:intent('s2','op2')});f.apply({kind:'ENQUEUE',intent:intent('s3','op3')});
+ const a=send(f,'op1');assert.equal(a.kind,'SEND_RESERVED_CONTROLLED');assert.throws(()=>send(f,'op2'),/CONFLICT_DOMAIN_BUSY/);send(f,'op3');
+ f.apply({kind:'MARK_UNKNOWN',operationId:'op1',fence:a.fence},T+M);assert.throws(()=>send(f,'op2',T+M),/CONFLICT_DOMAIN_BUSY/);
+ assert.equal(f.apply({kind:'EVENT',event:event(f,'op1',1,'FINAL_RECEIPT',receipt(f,'op1',T+M))},T+M).kind,'ACK_COMMITTED');
+ send(f,'op2',T+M);assert.equal(f.s.queue.jobs.filter(x=>x.status==='CLAIMED').length,2);
+ assert.throws(()=>createCoordinatorCore().normalizeRequest({version:1,requestId:'x',serverId:'s1',environment:'test',operation:'planned.update'}));
+});
+test('CAS failures, authority and expired unsent preparation',()=>{
+ const f=fixture();f.setAllow(false);assert.throws(()=>f.apply({kind:'ENQUEUE',intent:intent('s1','x')}),/AUTHORITY_DENIED/);f.setAllow(true);
+ f.setCas(false);assert.throws(()=>f.apply({kind:'ENQUEUE',intent:intent('s1','x')}),/CAS_UNCERTAIN/);assert.equal(f.s.intents.length,0);f.setCas(true);
+ f.apply({kind:'ENQUEUE',intent:intent('s1','x')});assert.equal(f.apply({kind:'ENQUEUE',intent:intent('s1','x')}).kind,'EXISTS');
+ assert.throws(()=>f.apply({kind:'ENQUEUE',intent:{...intent('s1','x'),reasonCode:'OTHER'}}),/INTENT_CONFLICT/);
+ const p=f.apply({kind:'CLAIM',operationId:'x',executorId:'exec'});f.setAllow(false);assert.throws(()=>f.apply({kind:'BEGIN_SEND',operationId:'x',fence:p.fence,requestId:'req-x'}),/AUTHORITY_DENIED/);
+ f.setAllow(true);f.apply({kind:'REQUEUE_PREPARED',operationId:'x',fence:p.fence},T+M);
+ const p2=f.apply({kind:'CLAIM',operationId:'x',executorId:'exec'},T+M);assert.notEqual(p2.fence,p.fence);
+ assert.throws(()=>f.apply({kind:'BEGIN_SEND',operationId:'x',fence:p.fence,requestId:'req-x'},T+M),/STALE_FENCE/);
+});
+test('events: callback before HTTP response, persistent duplicate ACK, ordering, receipt vs release',()=>{
+ const f=fixture();f.apply({kind:'ENQUEUE',intent:intent('s1','op1')});send(f,'op1');
+ const e=event(f,'op1',2,'RUNNING',{executor:run,stage:'RUNNING'});f.setLost(true);assert.throws(()=>f.apply({kind:'EVENT',event:e},T+M),/lost commit/);f.setLost(false);
+ assert.equal(f.apply({kind:'EVENT',event:e},T+M).kind,'ACK_DUPLICATE');
+ assert.equal(f.apply({kind:'EVENT',event:event(f,'op1',1,'QUEUED',{executor:run,stage:'QUEUED'})},T+M).kind,'ACK_IGNORED');
+ assert.equal(f.s.queue.jobs[0].remoteStage,'RUNNING');
+ assert.throws(()=>f.apply({kind:'EVENT',event:event(f,'op1',3,'ERROR',{reasonCode:'X'},T+M,e.eventId)},T+M),/EVENT_ID_CONFLICT/);
+ f.setSafe(false);const r=receipt(f,'op1',T+M);
+ f.apply({kind:'EVENT',event:event(f,'op1',3,'FINAL_RECEIPT',r)},T+M);assert.equal(f.s.queue.jobs[0].status,'UNKNOWN');
+ f.setSafe(true);f.apply({kind:'EVENT',event:event(f,'op1',4,'FINAL_RECEIPT',r)},T+M);assert.equal(f.s.queue.jobs[0].status,'FAIL');
+ assert.equal(f.apply({kind:'EVENT',event:event(f,'op1',5,'RUNNING',{executor:run,stage:'RUNNING'})},T+M).kind,'ACK_IGNORED');
+});
+test('recovery incident policy + existing queue share one committed revision',()=>{
+ const f=fixture();const ir=f.apply({kind:'OPEN_INCIDENT',scope}).incidentRef;
+ assert.throws(()=>f.apply({kind:'PLAN_RECOVERY',incidentRef:ir,initiatorRef:'scheduler'},T+14*M),/RECOVERY_NOT_ELIGIBLE/);
+ const op=f.apply({kind:'PLAN_RECOVERY',incidentRef:ir,initiatorRef:'scheduler'},T+15*M).operationId;
+ const p=f.apply({kind:'CLAIM',operationId:op,executorId:'exec'},T+15*M);
+ f.apply({kind:'OPERATOR',incidentRef:ir,action:'HOLD'},T+15*M);
+ assert.throws(()=>f.apply({kind:'BEGIN_SEND',operationId:op,fence:p.fence,requestId:'req-'+op},T+15*M),/RECOVERY_RECHECK_DENIED/);
+ assert.equal(f.s.incidents[0].state.attempts.length,0);
+ f.apply({kind:'OPERATOR',incidentRef:ir,action:'RESUME'},T+15*M);
+ f.apply({kind:'BEGIN_SEND',operationId:op,fence:p.fence,requestId:'req-'+op},T+15*M);
+ assert.equal(f.s.incidents[0].state.attempts.length,1);
+ f.apply({kind:'MARK_UNKNOWN',operationId:op,fence:p.fence},T+16*M);assert.equal(f.s.incidents[0].state.phase,'UNKNOWN');
+ const at=T+20*M;f.apply({kind:'EVENT',event:event(f,op,1,'FINAL_RECEIPT',receipt(f,op,at),at)},at);
+ assert.equal(f.s.incidents[0].state.nextAt,at+2*H);
+ assert.throws(()=>f.apply({kind:'PLAN_RECOVERY',incidentRef:ir,initiatorRef:'scheduler'},at+2*H-1),/RECOVERY_NOT_ELIGIBLE/);
+ assert.equal(f.a.wakes(f.s,at).nextWakeAt,at+2*H);
+ const op2=f.apply({kind:'PLAN_RECOVERY',incidentRef:ir,initiatorRef:'scheduler'},at+2*H).operationId;
+ assert.notEqual(op,op2);f.setDiagnosis('PASS');assert.throws(()=>send(f,op2,at+2*H),/RECOVERY_RECHECK_DENIED/);
+ f.apply({kind:'HEALTHY',incidentRef:ir},at+2*H);assert.equal(f.s.incidents[0].state.phase,'RESOLVED');
+});
+test('journal compaction requires readback and retains replay identity; wake generations',()=>{
+ const f=fixture();f.apply({kind:'ENQUEUE',intent:intent('s1','op1')});send(f,'op1');const e=event(f,'op1',1,'RUNNING',{executor:run,stage:'RUNNING'});f.apply({kind:'EVENT',event:e},T+M);
+ const head=j.verify(f.s.journal);assert.throws(()=>f.apply({kind:'COMPACT',count:3},T+M),/ARCHIVE_READBACK_REQUIRED/);f.setArchived(true);f.apply({kind:'COMPACT',count:3},T+M);
+ assert.equal(f.s.journal.anchor.sequence,3);assert.equal(j.verify(f.s.journal).sequence,head.sequence+1);assert.equal(f.apply({kind:'EVENT',event:e},T+M).kind,'ACK_DUPLICATE');
+ const tampered=f.s;tampered.journal.records[0].summary.kind='BAD';assert.throws(()=>f.a.validate(tampered),/JOURNAL_CHAIN/);
+ const wake={scopeRef:'x',phase:'UNKNOWN',reason:'RECONCILE',nextWakeAt:T,deadlineAt:T+M,generation:1,priority:'CRITICAL'};
+ assert.equal(w.plan([wake,{...wake,generation:2,nextWakeAt:T+M}],T).ready.length,0);
+ assert.throws(()=>w.plan([wake,{...wake,nextWakeAt:T+M}],T),/WAKE_CONFLICT/);
+ assert.deepEqual(w.plan([wake],T+2*M).missed,['x']);
+});
