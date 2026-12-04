@@ -21,4 +21,8 @@ The last provider-mode command checks local consistency, not attestation of any 
 
 Sources: https://docs.onreza.ru/projects/build-settings/ ; https://docs.onreza.ru/projects/frameworks/ ; https://docs.onreza.ru/onreza-functions.html ; https://docs.onreza.ru/cli-api.html .
 
-30 isolated policy scenarios executed in JS; Node24 actual package/CI/provider candidate checks NOT_RUN at authoring. Full prior protected package tests remain separate evidence.
+34 isolated policy scenarios executed in JS; Node24 actual package/CI/provider candidate checks NOT_RUN at authoring. Full prior protected package tests remain separate evidence.
+
+## Guard the actual curated release path
+
+The historical release package used a separate root build.mjs that copies onreza26, experimental and runtime-manifest.json; it did not invoke the source build.mjs. Guard both paths. In a separately qualified candidate packaging workspace, place runtime-policy.mjs, runtime-check.mjs, runtime-contract.json and .node-version at the curated root, and use runtime-curated-build.mjs as the root build.mjs. Ensure candidate root and nested onreza26 package.json and package-lock.json all use the same engine selector. Run node runtime-check.mjs --curated before npm ci/build and the guarded build itself checks again before any output. The template retains the existing copy pattern and emits a separate runtime build receipt. Run the existing package/manifest/hash checks and provider preflight too; this is not a complete replacement for the release packer or a proof of provider admission. Never retrofit an already approved immutable release package. If the confirmed provider syntax differs from the candidate, review and requalify rather than weakening checks.
