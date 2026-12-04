@@ -23,7 +23,9 @@ function fixture(){
   s={head:cp(a.next),state:cp(x.nextState),receipt:{intent:D(p),outcome:cancel?'CANCELLED_READ':'COMMITTED',attemptId:claim,requestDigest:p.requestDigest,authorizationDigest:a.authorizationDigest,committedAt:time}};swrites++;
   if(failS==='after'){failS=null;throw Error('lost after store');}return true;
  }
- const store={readCurrent:async()=>cp(s),commitClaimed:async x=>commit(x,false),cancelClaimed:async x=>commit(x,true)};
+ let delayed=null;
+ const store={readCurrent:async()=>cp(s),commitClaimed:async x=>{if(delayed){const d=delayed;delayed=null;d.enter();await d.wait;}return commit(x,false);},cancelClaimed:async x=>commit(x,true)};
+ const delayOriginal=()=>{let release,enter;const entered=new Promise(r=>enter=r),wait=new Promise(r=>release=r);delayed={enter,wait};return {entered,release};};
  const make=()=>createWitnessJournalV2({witness,store,clock:()=>time,authorizePrepare:async()=>allow,authorizeCommit:async()=>allow,authorizeRecovery:async()=>recover,verifyCommitted:async()=>verified,authorizeCancel:async(w,s,a,next)=>allow&&D(next.authority)===D(s.state.authority)&&D(next.business)===D(s.state.business)&&D(next.security)===D(s.state.security)&&D(next.receipts)===D(s.state.receipts)&&D(next.cancellations)===D([...s.state.cancellations,w.intent])});
  const proposal=(kind='STATUS',n='one')=>{
   const next=cp(s.state);next.security.revision++;if(kind==='HELLO')next.business.revision++;if(kind==='AUTHORITY')next.authority.sequence++;
@@ -36,7 +38,7 @@ function fixture(){
   const a={version:2,intent:q.intent,next:{namespace:'fixture',revision:q.p.previous.revision+1,digest:D(next),ref:'cancel-ref'},authorizationDigest:D('separate-recovery-permit'),expiresAt:time+20};
   return {a,next};
  };
- return {make,proposal,cancellation,w:()=>cp(w),s:()=>cp(s),counts:()=>({writes,swrites,submissions,cancels}),failW:x=>failW=x,failS:x=>failS=x,advance:x=>time=x,deny:()=>allow=false,denyRecovery:()=>recover=false,invalid:()=>verified=false,restoreS:x=>s=cp(x),restoreW:x=>w=cp(x)};
+ return {make,proposal,cancellation,delayOriginal,w:()=>cp(w),s:()=>cp(s),counts:()=>({writes,swrites,submissions,cancels}),failW:x=>failW=x,failS:x=>failS=x,advance:x=>time=x,deny:()=>allow=false,denyRecovery:()=>recover=false,invalid:()=>verified=false,restoreS:x=>s=cp(x),restoreW:x=>w=cp(x)};
 }
 test('journal v2 claims exactly once before store; concurrent callers and restart cannot resubmit',async()=>{
  const f=fixture(),q=f.proposal();await f.make().start(q.p,q.next);
@@ -94,4 +96,24 @@ test('journal v2 no implicit v1 upgrade or genesis',async()=>{
 });
 test('journal v2 expired or denied authorization leaves durable pending, no new mutation',async()=>{
  const f=fixture(),q=f.proposal();await f.make().start(q.p,q.next);f.deny();await assert.rejects(f.make().commitPrepared(q.intent,q.next),{code:'S2W2_AUTH'});assert.equal(f.counts().submissions,0);
+});
+
+test('journal v2 delayed original cannot commit after cancellation claim/alternate successor',async()=>{
+ const f=fixture(),q=f.proposal();await f.make().start(q.p,q.next);const d=f.delayOriginal();
+ const original=f.make().commitPrepared(q.intent,q.next);const denied=assert.rejects(original,{code:'S2W2_STORE_CONFLICT'});
+ await d.entered;const {a,next}=f.cancellation(q);await f.make().cancelRead(q.intent,a,next);
+ d.release();await denied;await f.make().finish(q.intent);
+ assert.equal(f.counts().swrites,1);assert.equal((await f.make().observe()).lastResolution.outcome,'CANCELLED_READ');
+});
+test('journal v2 delayed claimed write cannot commit after expiry at storage boundary',async()=>{
+ const f=fixture(),q=f.proposal();await f.make().start(q.p,q.next);const d=f.delayOriginal();
+ const original=f.make().commitPrepared(q.intent,q.next);const denied=assert.rejects(original,{code:'S2W2_STORE_CONFLICT'});
+ await d.entered;f.advance(1030);d.release();await denied;
+ assert.equal(f.counts().swrites,0);assert.equal((await f.make().inspectPending()).result,'PREDECESSOR_UNRESOLVED');
+});
+test('journal v2 lost cancellation claim response prevents cancellation submission and normal resend',async()=>{
+ const f=fixture(),q=f.proposal();await f.make().start(q.p,q.next);const {a,next}=f.cancellation(q);f.failW('after');
+ await assert.rejects(f.make().cancelRead(q.intent,a,next));assert.equal(f.counts().cancels,0);
+ await assert.rejects(f.make().cancelRead(q.intent,a,next));await assert.rejects(f.make().commitPrepared(q.intent,q.next));
+ assert.equal((await f.make().inspectPending()).cancelClaimed,true);await assert.rejects(f.make().finish(q.intent,{recovery:true}));
 });
