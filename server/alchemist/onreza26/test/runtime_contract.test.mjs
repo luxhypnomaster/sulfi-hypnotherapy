@@ -21,8 +21,12 @@ export function runtimeScenarios(checkRuntime,expectedPolicy,compatibleNode,pars
  t({mode:'provider',providerSelector:'24',providerActual:'26.0.0'},'PROVIDER_NODE_INCOMPATIBLE');
  t({mode:'provider',providerSelector:'24',providerActual:'24.18.0'},'PROVIDER_NODE_INCOMPATIBLE');
  t({mode:'unexpected'},'UNKNOWN_MODE');
+ t({curated:true,nestedPackageEngine:'24',nestedLockEngine:'24'});
+ t({curated:true,nestedPackageEngine:'24',nestedLockEngine:'>=24.19.0 <25'},'CURATED_ENGINE_DRIFT');
+ t({curated:true},'CURATED_ENGINE_DRIFT');
+ t({toml:'[deploy]\nruntime = "node"\nruntime = \'bun\'\n'},'COMPUTE_RUNTIME_DRIFT');
  check(!compatibleNode('24.18.0'));check(parseNode('24.22.3').join('.')==='24.22.3');count+=2;
  return count;
 }
-test('runtime policy controlled scenarios',()=>assert.equal(runtimeScenarios(checkRuntime,expectedPolicy,compatibleNode,parseNode,assert.ok),30));
+test('runtime policy controlled scenarios',()=>assert.equal(runtimeScenarios(checkRuntime,expectedPolicy,compatibleNode,parseNode,assert.ok),34));
 test('real source and current Node meet build policy',async()=>assert.deepEqual((await inspectRuntime()).issues,[]));
