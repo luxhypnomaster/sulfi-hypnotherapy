@@ -1,0 +1,111 @@
+# DORMANT REVIEW TEMPLATE. Not a root CI configuration.
+# Promote ONLY after owner approval, protected-control and immutable images verified.
+spec:
+  inputs:
+    phase:
+      options: [disabled, build, sign]
+      default: disabled
+    control_sha:
+      regex: '^[0-9a-f]{40}$'
+      default: '0000000000000000000000000000000000000000'
+    approval_sha:
+      regex: '^[0-9a-f]{64}$'
+      default: '0000000000000000000000000000000000000000000000000000000000000000'
+    toolchain_image:
+      regex: '^registry\.gitlab\.com/luxhypnomaster/sulfi-hypnotherapy/apk-toolchain@sha256:[0-9a-f]{64}$'
+      default: 'registry.gitlab.com/luxhypnomaster/sulfi-hypnotherapy/apk-toolchain@sha256:0000000000000000000000000000000000000000000000000000000000000000'
+    build_job_id:
+      regex: '^[0-9]{1,16}$'
+      default: '0'
+    receipt_sha:
+      regex: '^[0-9a-f]{64}$'
+      default: '0000000000000000000000000000000000000000000000000000000000000000'
+---
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "release/apk-control" && $GITLAB_USER_LOGIN == "luxhypnomaster" && "$[[ inputs.phase ]]" != "disabled" && $CI_COMMIT_SHA == "$[[ inputs.control_sha ]]"'
+    - when: never
+stages: [release]
+default:
+  image: $[[ inputs.toolchain_image ]]
+  tags: [saas-linux-small-amd64]
+  retry: 0
+  interruptible: false
+variables:
+  GIT_DEPTH: "0"
+  D2_GITLAB_CONTROL_SHA: '$[[ inputs.control_sha ]]'
+  D2_APPROVAL_SHA: '$[[ inputs.approval_sha ]]'
+  D2_RECEIPT_SHA: '$[[ inputs.receipt_sha ]]'
+  D2_BUILD_JOB: '$[[ inputs.build_job_id ]]'
+  GIT_SUBMODULE_STRATEGY: none
+apk_build:
+  stage: release
+  timeout: 50m
+  resource_group: apk-release
+  rules:
+    - if: '"$[[ inputs.phase ]]" == "build"'
+      when: manual
+      allow_failure: false
+  variables:
+    D2_CONFIRMATION: BUILD_D2_OWNER_ONLY_NO_DEPLOY
+  script:
+    - |
+      set -eu
+      umask 077
+      cd "$CI_PROJECT_DIR"
+      helper="$CI_PROJECT_DIR/scripts/task27/d2"
+      plan="$helper/release-approval.json"
+      python3 "$helper/gitlab_gate.py" build
+      python3 -c 'import os,sys; sys.exit(any(k.startswith(("SULFI_TEST_","SULFI_SIGNING_")) for k in os.environ))'
+      printf '%s  %s\n' "$D2_APPROVAL_SHA" "$plan" | sha256sum -c -
+      python3 "$helper/owner_pair.py" validate --approval "$plan"
+      pin="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sourceSha"])' "$plan")"
+      work="$(mktemp -d)"
+      trap 'rm -rf "$work"' EXIT
+      git fetch --no-tags origin "$pin"
+      git clone --no-hardlinks --no-checkout "$CI_PROJECT_DIR" "$work/source"
+      git -C "$work/source" checkout --detach "$pin"
+      git -C "$work/source" remote remove origin
+      mkdir -m 700 "$work/home"
+      env -i HOME="$work/home" PATH="$PATH" JAVA_HOME="$JAVA_HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" LANG=C.UTF-8 python3 "$helper/owner_pair.py" build --approval "$plan" --approval-sha "$D2_APPROVAL_SHA" --source "$work/source" --unsigned "$work/unsigned"
+      test ! -e d2-out
+      mv "$work/unsigned" d2-out
+      sha256sum d2-out/unsigned-receipt.json
+  artifacts:
+    access: maintainer
+    expire_in: 3 days
+    paths: [d2-out/]
+apk_sign:
+  stage: release
+  timeout: 10m
+  resource_group: apk-release
+  rules:
+    - if: '"$[[ inputs.phase ]]" == "sign"'
+      when: manual
+      allow_failure: false
+  environment:
+    name: apk-signing
+    action: access
+  variables:
+    D2_CONFIRMATION: SIGN_D2_EXISTING_KEY_OWNER_ONLY
+  script:
+    - |
+      set -eu
+      umask 077
+      cd "$CI_PROJECT_DIR"
+      helper="$CI_PROJECT_DIR/scripts/task27/d2"
+      plan="$helper/release-approval.json"
+      python3 "$helper/gitlab_gate.py" sign
+      printf '%s  %s\n' "$D2_APPROVAL_SHA" "$plan" | sha256sum -c -
+      work="$(mktemp -d)"
+      trap 'rm -rf "$work"' EXIT
+      env -i HOME="$HOME" PATH="$PATH" CI_JOB_TOKEN="$CI_JOB_TOKEN" D2_RECEIPT_SHA="$D2_RECEIPT_SHA" python3 "$helper/gitlab_fetch.py" "$D2_BUILD_JOB" "$plan" "$work/unsigned"
+      unset CI_JOB_TOKEN CI_REPOSITORY_URL CI_REGISTRY_PASSWORD CI_DEPENDENCY_PROXY_PASSWORD CI_JOB_JWT CI_JOB_JWT_V2
+      python3 "$helper/owner_pair.py" sign --approval "$plan" --approval-sha "$D2_APPROVAL_SHA" --unsigned "$work/unsigned" --receipt-sha "$D2_RECEIPT_SHA" --signed "$work/signed"
+      test ! -e d2-signed
+      mv "$work/signed" d2-signed
+      sha256sum d2-signed/signed-receipt.json
+  artifacts:
+    access: maintainer
+    expire_in: 3 days
+    paths: [d2-signed/]

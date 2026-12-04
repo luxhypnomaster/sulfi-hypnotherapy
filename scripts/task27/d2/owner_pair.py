@@ -32,7 +32,9 @@ TOOLCHAIN = {"flutter": "3.47.9", "frameworkRevision": FLUTTER,
              "engineRevision": "89c39edfdfae2949f6806e4a315c0c08522238b7",
              "dartSdkVersion": "3.13.7", "buildTools": "36.0.0"}
 ICONS = {"master": "ic_launcher", "client": "ic_launcher_client"}
-SCOPED_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "NRZ_TOKEN")
+SCOPED_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "NRZ_TOKEN", "GITLAB_TOKEN",
+                 "CI_JOB_TOKEN", "CI_REPOSITORY_URL", "CI_REGISTRY_PASSWORD",
+                 "CI_DEPENDENCY_PROXY_PASSWORD", "CI_JOB_JWT", "CI_JOB_JWT_V2")
 FLAGS = frozenset({
     "SULFI_PROJECT22", "SULFI_METADATA_V1", "SULFI_P22_CATALOG_READ",
     "SULFI_P22_PACKAGE_MEDIA", "SULFI_P22_FILES_V2", "SULFI_P22_ADMIN_READ",
@@ -315,6 +317,11 @@ def verified_pair(root, a, expected_receipt_sha):
     return receipt
 
 def signing_guard(env):
+    if env.get("GITLAB_CI") == "true":
+        from gitlab_gate import matches
+        require(matches(env, "sign"), "TRUSTED_GITLAB_OWNER_SIGNING_REQUIRED")
+        require(all(env.get(k) for k in KEYS), "EXISTING_SIGNING_BINDINGS_REQUIRED")
+        return
     expected = {"GITHUB_REPOSITORY": REPO, "GITHUB_EVENT_NAME": "workflow_dispatch",
                 "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
                 "GITHUB_ACTOR": OWNER, "GITHUB_TRIGGERING_ACTOR": OWNER,

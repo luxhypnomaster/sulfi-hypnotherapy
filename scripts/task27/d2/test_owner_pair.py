@@ -114,6 +114,28 @@ class Gates(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(d.GateError):
                 d.signing_guard({k: v for k, v in env.items() if k != key})
 
+    def test_gitlab_guard_fail_closed(self):
+        import gitlab_gate as gl
+        env = {"GITLAB_CI": "true", "CI_SERVER_URL": "https://gitlab.com",
+               "CI_PROJECT_ID": gl.PROJECT_ID, "CI_PROJECT_PATH": gl.PROJECT_PATH,
+               "CI_PIPELINE_SOURCE": "web", "CI_COMMIT_REF_NAME": gl.CONTROL_REF,
+               "CI_COMMIT_REF_PROTECTED": "true", "CI_CONFIG_PATH": ".gitlab-ci.yml",
+               "GITLAB_USER_LOGIN": gl.OWNER, "CI_JOB_NAME": "apk_sign",
+               "CI_ENVIRONMENT_NAME": gl.SIGN_ENV, "D2_CONFIRMATION": d.SIGN_CONFIRM,
+               "D2_PRIVATE_HANDOFF_VERIFIED": "true", "CI_COMMIT_SHA": "b" * 40,
+               "D2_GITLAB_CONTROL_SHA": "b" * 40}
+        env.update({k: "synthetic-test-only" for k in d.KEYS})
+        d.signing_guard(env)
+        for key in env:
+            with self.subTest(key=key), self.assertRaises(d.GateError):
+                d.signing_guard({k: v for k, v in env.items() if k != key})
+        build = dict(env, CI_JOB_NAME="apk_build", D2_CONFIRMATION=d.BUILD_CONFIRM)
+        build.pop("CI_ENVIRONMENT_NAME")
+        self.assertTrue(gl.matches(build, "build"))
+        self.assertFalse(gl.matches(build, "sign"))
+        build["CI_PIPELINE_SOURCE"] = "push"
+        self.assertFalse(gl.matches(build, "build"))
+
     def test_private_folder_and_secretless_build(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "out"
