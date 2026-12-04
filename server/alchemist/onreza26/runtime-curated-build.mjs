@@ -9,4 +9,4 @@ await mkdir(new URL('.onreza/',out),{recursive:true});
 for(const n of ['onreza26','experimental'])await cp(new URL(n,root),new URL(n,out),{recursive:true});
 await cp(new URL('onreza.rules.toml',root),new URL('onreza.rules.toml',out));
 await cp(new URL('runtime-manifest.json',root),new URL('.onreza/manifest.json',out));
-await writeFile(new URL('runtime-build-receipt.json',out),JSON.stringify({profile:expectedPolicy.profile,engineSelector:expectedPolicy.engineSelector,minimumNode:expectedPolicy.minimumNode,runnerNode:expectedPolicy.runnerNode,buildNode:process.versions.node,providerAdmission:'NOT_ATTESTED'},null,2));
+await writeFile(new URL('runtime-build-receipt.json',out),JSON.stringify({profile:expectedPolicy.profile,engineSelector:expectedPolicy.engineSelector,minimumNode:expectedPolicy.minimumNode,runnerNode:expectedPolicy.runnerNode,providerProfile:expectedPolicy.providerProfile,providerBuildTarget:expectedPolicy.providerBuildTarget,buildNode:process.versions.node,providerAdmission:'NOT_ATTESTED'},null,2));
