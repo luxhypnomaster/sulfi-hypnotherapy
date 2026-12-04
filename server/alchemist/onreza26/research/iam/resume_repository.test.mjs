@@ -4,6 +4,7 @@ import {generateKeyPairSync,sign} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {ResumeRepository} from './resume_repository.mjs';
+import {assertBoundSession} from './bound_session.mjs';
 import {opaqueProof,resumeDigest,resumeTranscript,parseInstallationKey} from './resume_crypto.mjs';
 
 async function fixture(t) {
@@ -28,11 +29,19 @@ async function fixture(t) {
 test('challenge issuance is idempotent while pending, consume is one-use and new challenge is allowed',async t=>{
  const f=await fixture(t);const ch=await f.service.issue(f.input);
  assert.deepEqual(await f.service.issue(f.input),ch);
- assert.deepEqual(await f.service.consume(f.proof(ch)),{proofAccepted:true});
+ const session=await f.service.consume(f.proof(ch));
+ assert.equal(session.uid,'u');assert.equal(session.iid,'i');assert.equal(session.expiresAt,400);
+ const claims={sid:session.sid,sub:session.uid,iid:session.iid,rv:session.roleVersion};
+ assert.deepEqual(await assertBoundSession(f.db,claims,101),{product:'MASTER'});
+ await assert.rejects(assertBoundSession(f.db,{...claims,sub:'other'},101),{code:'SESSION_REVOKED'});
+ await assert.rejects(assertBoundSession(f.db,claims,400),{code:'SESSION_REVOKED'});
  await assert.rejects(f.service.consume(f.proof(ch)),{code:'IAM_RESUME_DENIED'});
  const next=await f.service.issue(f.input);assert.notEqual(next.challengeId,ch.challengeId);
  await assert.rejects(f.service.consume(f.proof(ch)),{code:'IAM_RESUME_DENIED'});
- assert.deepEqual(await f.service.consume(f.proof(next)),{proofAccepted:true});
+ const nextSession=await f.service.consume(f.proof(next));
+ assert.notEqual(nextSession.sid,session.sid);
+ await f.db.exec("UPDATE p22_stage26.iam_session_families SET revoked_at=CURRENT_TIMESTAMP WHERE family_id='f'");
+ await assert.rejects(assertBoundSession(f.db,claims,101),{code:'SESSION_REVOKED'});
  const rows=(await f.db.query('SELECT count(*) n FROM p22_stage26.iam_resume_challenges')).rows;
  assert.equal(Number(rows[0].n),1);
 });
@@ -52,4 +61,13 @@ test('calendar inactivity alone does not expire trusted family; user/link revoca
  await f.db.exec("UPDATE p22_stage26.iam_trust_links SET status='REVOKED',revision=2,revoked_at=CURRENT_TIMESTAMP WHERE uid='u' AND iid='i'");
  await assert.rejects(f.service.consume(f.proof(ch)),{code:'IAM_RESUME_DENIED'});
  await assert.rejects(f.service.issue(f.input),{code:'IAM_RESUME_DENIED'});
+});
+
+test('role changes deny old access, ordinary trust may issue a session at the new role version',async t=>{
+ const f=await fixture(t);const first=await f.service.consume(f.proof(await f.service.issue(f.input)));
+ const claims={sid:first.sid,sub:first.uid,iid:first.iid,rv:first.roleVersion};
+ await f.db.exec("UPDATE p22_stage26.authority SET role_version=2 WHERE uid='u'");
+ await assert.rejects(assertBoundSession(f.db,claims,101),{code:'SESSION_REVOKED'});
+ const next=await f.service.consume(f.proof(await f.service.issue(f.input)));
+ assert.equal(next.roleVersion,2);
 });

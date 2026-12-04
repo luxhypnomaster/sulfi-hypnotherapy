@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS p22_stage26.iam_trust_links (
  iid text NOT NULL,
  product text NOT NULL,
  device_mode text NOT NULL,
- status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','ACTIVE','REVOKED')),
+ status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','ACTIVE','REVOKED','BLOCKED')),
  revision bigint NOT NULL DEFAULT 1 CHECK (revision>0),
  created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
  confirmed_at timestamptz,
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS p22_stage26.iam_trust_links (
  PRIMARY KEY (uid,iid),
  FOREIGN KEY (iid,product,device_mode) REFERENCES p22_stage26.iam_installation_identity(iid,product,device_mode),
  CHECK (status<>'ACTIVE' OR confirmed_at IS NOT NULL),
- CHECK ((status='REVOKED')=(revoked_at IS NOT NULL))
+ CHECK ((status IN ('REVOKED','BLOCKED'))=(revoked_at IS NOT NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS iam_personal_active_link
  ON p22_stage26.iam_trust_links(iid) WHERE status='ACTIVE' AND device_mode='PERSONAL';
