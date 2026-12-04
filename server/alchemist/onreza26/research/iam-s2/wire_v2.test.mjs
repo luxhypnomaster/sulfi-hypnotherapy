@@ -24,6 +24,7 @@ test('all four exact signed public wire messages verify and retain profile, nonc
   if(name==='status')assert.deepEqual(p.query,{testId:m.testId,requestId:m.requestId,nonce:m.nonce});
   else assert.deepEqual(p.message,m);
  }
+ assert.equal(project('status').verified.receiverFence,null);
  assert.equal(project('ack').message.payload.receipt.messageDigest,w.digest(fixture.packets.hello.payload));
  assert.equal(project('final').message.payload.ackDigest,fixture.expected.ackDigest);
 });
@@ -50,6 +51,7 @@ test('exact transition guard is a separate signed permit and cannot be used as m
  assert.equal(g.transitionDigest,w.digest(t));assert.equal(g.authorityEpoch,7);
  assert.throws(()=>guard('hello',{...t,nextDigest:'f'.repeat(64)}),{code:'S2_TRANSITION_BINDING'});
  assert.throws(()=>project('helloTransition'),{code:'S2_TRANSITION_BINDING'});
+ assert.throws(()=>verifyGasTransition({verifier,profile:fixture.profile,packet:full('deniedStatusTransition'),transition:t}),{code:'S2_TRANSITION_BINDING'});
  assert.throws(()=>verifyGasTransition({verifier,profile:fixture.profile,packet:full('hello'),transition:t}),{code:'S2_TRANSITION_BINDING'});
 });
 test('v2 exact replay uses durable receipt port, never a second effect; fixture store only',async()=>{

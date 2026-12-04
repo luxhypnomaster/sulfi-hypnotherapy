@@ -61,7 +61,8 @@ export function createWire(sha256,{version=1}={}){
   check([x.issuer,x.audience,x.principal,x.keyId,x.environment,x.messageId,x.requestId,x.operationId,x.authorityRevisionRef].every(id)&&pos(x.keyVersion)&&pos(x.authorityEpoch)&&pos(x.coordinatorEpoch)&&pos(x.localFence)&&hex(x.payloadDigest,64)&&hex(x.intentFingerprint,64),'S2_ENVELOPE');
   binding(x.binding);
   check(x.binding.scope.environment===x.environment&&x.environment==='synthetic-i1','S2_ISOLATION');
-  check(x.messageType==='TEST_HELLO'?x.receiverFence===null:pos(x.receiverFence),'S2_FENCE');
+  // Read-only STATUS must work even when initial ACK/fence was lost.
+  check(x.messageType==='TEST_HELLO'?x.receiverFence===null:version===2&&x.messageType==='TEST_STATUS'?x.receiverFence===null||pos(x.receiverFence):pos(x.receiverFence),'S2_FENCE');
   lifetime(x,now,maxProofSec);return x;
  }
  function registry(x,now){

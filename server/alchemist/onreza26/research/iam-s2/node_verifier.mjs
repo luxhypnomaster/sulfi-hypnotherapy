@@ -67,7 +67,7 @@ export class MachineVerifier {
   const a=r.authorizers.find(a=>a.keyId===p.keyId&&a.keyVersion===p.keyVersion);
   check(a&&active(a,now)&&a.purpose===e.purpose&&p.issuedAt>=a.notBefore&&p.expiresAt<=a.notAfter,'S2_PERMIT_KEY');
   verifyPacket('PERMIT',permitPacket,keyOf(a.publicKey),wire);
-  if(wire.version===2)check(transition===null?p.action==='MESSAGE':p.action==='TRANSITION'&&p.transitionDigest===wire.digest(transition),'S2_TRANSITION_BINDING');
+  if(wire.version===2)check(transition===null?p.action==='MESSAGE':p.action==='TRANSITION'&&['TEST_HELLO','TEST_FINAL'].includes(e.messageType)&&p.transitionDigest===wire.digest(transition),'S2_TRANSITION_BINDING');
   else check(transition===null,'S2_TRANSITION_BINDING');
   return deepFrozenCopy({status:'VERIFIED_NOT_ADMITTED',principal:e.principal,messageId:e.messageId,permitId:p.permitId,
    // The trusted receiver gets the exact verified operation dimensions,

@@ -27,3 +27,6 @@ GitHub Actions https://github.com/luxhypnomaster/sulfi-hypnotherapy/actions/runs
 
 ## S2 wire v2 alignment candidate
 Explicit version 2 (no automatic fallback; v1 regression-only) binds the full GAS7 §30 internal message, pinned profile digest, request/nonce/message IDs, ACK receipt and FINAL ACK digest; signed permit distinguishes MESSAGE and exact TRANSITION digest. GAS internal version1 and environment synthetic-test are explicitly mapped to IAM wire v2 / synthetic-i1. Projection is produced only from actual cryptographic verification. No closure or provider proof inferred. Full vectors and cross-module tests pending. S2-D run 47421917109 completed 33/33 PASS (prior source 1116649fea4dab2ebb5cd5b018aef83be33ee129). No I1 or runtime changes.
+
+## S2 v2 alignment review
+First exact GAS7 cross-contract run 47426453390: 39/39 PASS. Before freezing vectors, enforce read-only STATUS when receiver fence unknown after lost initial ACK; forbid TRANSITION even with a valid signature for STATUS/ACK. HELLO/FINAL transition still requires independent closure/current state as appropriate. Re-test and fixed public vectors pending.
