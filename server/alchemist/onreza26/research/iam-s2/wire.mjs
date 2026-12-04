@@ -29,7 +29,8 @@ export function canonical(v,depth=0){
   return JSON.stringify(k)+':'+canonical(v[k],depth+1);
  }).join(',')+'}';
 }
-export function createWire(sha256){
+export function createWire(sha256,{version=1}={}){
+ check([1,2].includes(version),'S2_VERSION');
  function digest(v){const s=canonical(v);check(s.length<=131072,'S2_LENGTH');const h=sha256(s);check(hex(h,64),'S2_HASH');return h;}
  // Accept canonical wire only: no duplicate keys, alternate numeric encodings,
  // trailing content or parser disagreements. Adapter must bound UTF-8 bytes.
@@ -38,7 +39,7 @@ export function createWire(sha256){
   let v;try{v=JSON.parse(raw);}catch{fail('S2_JSON');}
   check(canonical(v)===raw,'S2_NONCANONICAL');return v;
  }
- function signed(kind,value){return canonical(['ALCHEMIC-S2',1,kind,value]);}
+ function signed(kind,value){return canonical(['ALCHEMIC-S2',version,kind,value]);}
  function lifetime(x,now,max){
   check(nat(now)&&nat(x.issuedAt)&&pos(x.expiresAt)&&x.issuedAt<=now&&now<x.expiresAt&&x.expiresAt>x.issuedAt&&x.expiresAt-x.issuedAt<=max,'S2_FRESHNESS');
  }
@@ -48,14 +49,15 @@ export function createWire(sha256){
   check(typeof x.workflowRef==='string'&&/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(x.workflowRef)&&typeof x.ref==='string'&&/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_.\/-]{0,190}$/.test(x.ref)&&!x.ref.includes('..')&&!x.ref.includes('//')&&hex(x.workflowSha,40)&&hex(x.sourceSha,40),'S2_PIN');
  }
  function binding(x){
-  exact(x,['scope','targetRef','releaseSha','profileRevision','policyRevision','executor']);
+  exact(x,['scope','targetRef','releaseSha','profileRevision','policyRevision','executor',...(version===2?['profileDigest']:[])]);
+  if(version===2)check(hex(x.profileDigest,64),'S2_PROFILE_DIGEST');
   exact(x.scope,['serverId','environment']);
   check([x.scope.serverId,x.scope.environment,x.targetRef].every(id)&&hex(x.releaseSha,40)&&pos(x.profileRevision)&&pos(x.policyRevision),'S2_BINDING');
   execution(x.executor);
  }
  function envelope(x,now){
   exact(x,['version','messageType','purpose','issuer','audience','principal','keyId','keyVersion','environment','issuedAt','expiresAt','messageId','payloadDigest','requestId','operationId','intentFingerprint','binding','authorityEpoch','authorityRevisionRef','coordinatorEpoch','localFence','receiverFence']);
-  check(x.version===1&&testMessages.includes(x.messageType)&&x.purpose==='SYNTHETIC_I1','S2_PURPOSE_DISABLED');
+  check(x.version===version&&testMessages.includes(x.messageType)&&x.purpose==='SYNTHETIC_I1','S2_PURPOSE_DISABLED');
   check([x.issuer,x.audience,x.principal,x.keyId,x.environment,x.messageId,x.requestId,x.operationId,x.authorityRevisionRef].every(id)&&pos(x.keyVersion)&&pos(x.authorityEpoch)&&pos(x.coordinatorEpoch)&&pos(x.localFence)&&hex(x.payloadDigest,64)&&hex(x.intentFingerprint,64),'S2_ENVELOPE');
   binding(x.binding);
   check(x.binding.scope.environment===x.environment&&x.environment==='synthetic-i1','S2_ISOLATION');
@@ -64,7 +66,7 @@ export function createWire(sha256){
  }
  function registry(x,now){
   exact(x,['version','environment','epoch','revisionRef','issuedAt','expiresAt','state','pendingIntents','credentials','authorizers']);
-  check(x.version===1&&x.environment==='synthetic-i1'&&pos(x.epoch)&&id(x.revisionRef)&&x.state==='READY'&&Array.isArray(x.pendingIntents)&&x.pendingIntents.length===0,'S2_AUTHORITY_CLOSED');
+  check(x.version===version&&x.environment==='synthetic-i1'&&pos(x.epoch)&&id(x.revisionRef)&&x.state==='READY'&&Array.isArray(x.pendingIntents)&&x.pendingIntents.length===0,'S2_AUTHORITY_CLOSED');
   lifetime(x,now,maxRegistrySec);
   check(Array.isArray(x.credentials)&&x.credentials.length>0&&x.credentials.length<=64&&Array.isArray(x.authorizers)&&x.authorizers.length>0&&x.authorizers.length<=16,'S2_REGISTRY');
   const keys=new Set(),fingerprints=new Set();
@@ -85,16 +87,32 @@ export function createWire(sha256){
   return x;
  }
  function permit(x,now){
-  exact(x,['version','decision','permitId','approvalRef','keyId','keyVersion','environment','purpose','audience','envelopeDigest','authorityEpoch','authorityRevisionRef','registryDigest','issuedAt','expiresAt']);
-  check(x.version===1&&x.decision==='ALLOW'&&x.environment==='synthetic-i1'&&x.purpose==='SYNTHETIC_I1'&&[x.permitId,x.approvalRef,x.keyId,x.audience,x.authorityRevisionRef].every(id)&&pos(x.keyVersion)&&pos(x.authorityEpoch)&&hex(x.registryDigest,64)&&hex(x.envelopeDigest,64),'S2_PERMIT');
+  exact(x,['version','decision','permitId','approvalRef','keyId','keyVersion','environment','purpose','audience','envelopeDigest','authorityEpoch','authorityRevisionRef','registryDigest','issuedAt','expiresAt',...(version===2?['action','transitionDigest']:[])]);
+  if(version===2)check(x.action==='MESSAGE'?x.transitionDigest===null:x.action==='TRANSITION'&&hex(x.transitionDigest,64),'S2_PERMIT_ACTION');
+  check(x.version===version&&x.decision==='ALLOW'&&x.environment==='synthetic-i1'&&x.purpose==='SYNTHETIC_I1'&&[x.permitId,x.approvalRef,x.keyId,x.audience,x.authorityRevisionRef].every(id)&&pos(x.keyVersion)&&pos(x.authorityEpoch)&&hex(x.registryDigest,64)&&hex(x.envelopeDigest,64),'S2_PERMIT');
   lifetime(x,now,maxProofSec);return x;
  }
  function packet(p){exact(p,['value','signature']);check(b64(p.signature),'S2_SIGNATURE_FORMAT');return p;}
  // Validate only the exact synthetic message shape; no generic command/payload.
  function payload(x,messageType){
+  if(version===2){
+   exact(x,['version','type','profileDigest','testId','requestId','nonce','messageId','payload']);
+   check(x.version===1&&x.type===messageType&&hex(x.profileDigest,64)&&[x.testId,x.requestId,x.messageId].every(id)&&hex(x.nonce,64),'S2_TEST_PAYLOAD');
+   if(messageType==='TEST_HELLO'||messageType==='TEST_STATUS'){
+    exact(x.payload,['kind']);check(x.payload.kind===messageType,'S2_TEST_PAYLOAD');
+   }else if(messageType==='TEST_FINAL'){
+    exact(x.payload,['kind','ackDigest']);check(x.payload.kind===messageType&&hex(x.payload.ackDigest,64),'S2_TEST_PAYLOAD');
+   }else if(messageType==='TEST_ACK'){
+    exact(x.payload,['kind','receipt']);check(x.payload.kind===messageType,'S2_TEST_PAYLOAD');
+    const r=x.payload.receipt;
+    exact(r,['kind','testId','requestId','nonce','messageId','messageDigest','recordedAt','revision','providerMutation']);
+    check(r.kind==='TEST_ACK'&&r.testId===x.testId&&r.requestId===x.requestId&&r.nonce===x.nonce&&id(r.messageId)&&r.messageId!==x.messageId&&hex(r.messageDigest,64)&&nat(r.recordedAt)&&r.revision===1&&r.providerMutation===false,'S2_ACK_BINDING');
+   }else fail('S2_TEST_PAYLOAD');
+   return x;
+  }
   exact(x,['testId','stage','evidenceRef']);
   check(id(x.testId)&&x.stage===messageType&&(messageType==='TEST_HELLO'?x.evidenceRef===null:id(x.evidenceRef)),'S2_TEST_PAYLOAD');
   return x;
  }
- return {canonical,digest,decode,signed,envelope,registry,permit,packet,payload};
+ return {version,canonical,digest,decode,signed,envelope,registry,permit,packet,payload};
 }
