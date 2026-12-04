@@ -1,0 +1,30 @@
+name: Protocol22 runtime contract (no cloud credentials)
+on:
+  pull_request:
+    paths:
+      - 'server/alchemist/onreza26/runtime-*.mjs'
+      - 'server/alchemist/onreza26/runtime-contract.json'
+      - 'server/alchemist/onreza26/.node-version'
+      - 'server/alchemist/onreza26/package*.json'
+      - 'server/alchemist/onreza26/onreza.toml'
+      - 'server/alchemist/onreza26/build.mjs'
+      - 'server/alchemist/onreza26/test/runtime_contract.test.mjs'
+      - '.github/workflows/p22-runtime-contract.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: server/alchemist/onreza26
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: server/alchemist/onreza26/.node-version
+      - run: node runtime-check.mjs --runner
+      - run: node --test test/runtime_contract.test.mjs
