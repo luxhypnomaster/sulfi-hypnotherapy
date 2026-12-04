@@ -120,7 +120,8 @@ class Gates(unittest.TestCase):
                "CI_PROJECT_ID": gl.PROJECT_ID, "CI_PROJECT_PATH": gl.PROJECT_PATH,
                "CI_PIPELINE_SOURCE": "web", "CI_COMMIT_REF_NAME": gl.CONTROL_REF,
                "CI_COMMIT_REF_PROTECTED": "true", "CI_CONFIG_PATH": ".gitlab-ci.yml",
-               "GITLAB_USER_LOGIN": gl.OWNER, "CI_JOB_NAME": "apk_sign",
+               "GITLAB_USER_LOGIN": gl.OWNER, "GITLAB_USER_ID": gl.OWNER_ID,
+               "CI_JOB_NAME": "apk_sign",
                "CI_ENVIRONMENT_NAME": gl.SIGN_ENV, "D2_CONFIRMATION": d.SIGN_CONFIRM,
                "D2_PRIVATE_HANDOFF_VERIFIED": "true", "CI_COMMIT_SHA": "b" * 40,
                "D2_GITLAB_CONTROL_SHA": "b" * 40}

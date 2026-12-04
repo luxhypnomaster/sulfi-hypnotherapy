@@ -11,9 +11,6 @@ spec:
     approval_sha:
       regex: '^[0-9a-f]{64}$'
       default: '0000000000000000000000000000000000000000000000000000000000000000'
-    toolchain_image:
-      regex: '^registry\.gitlab\.com/luxhypnomaster/sulfi-hypnotherapy/apk-toolchain@sha256:[0-9a-f]{64}$'
-      default: 'registry.gitlab.com/luxhypnomaster/sulfi-hypnotherapy/apk-toolchain@sha256:0000000000000000000000000000000000000000000000000000000000000000'
     build_job_id:
       regex: '^[0-9]{1,16}$'
       default: '0'
@@ -23,27 +20,31 @@ spec:
 ---
 workflow:
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "release/apk-control" && $GITLAB_USER_LOGIN == "luxhypnomaster" && "$[[ inputs.phase ]]" != "disabled" && $CI_COMMIT_SHA == "$[[ inputs.control_sha ]]"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == "release/apk-control" && $GITLAB_USER_LOGIN == "luxhypnomaster" && $GITLAB_USER_ID == "45138250" && $D2_PHASE != "disabled" && $CI_COMMIT_SHA == "$[[ inputs.control_sha ]]"'
     - when: never
 stages: [release]
 default:
-  image: $[[ inputs.toolchain_image ]]
   tags: [saas-linux-small-amd64]
   retry: 0
   interruptible: false
 variables:
+  D2_PHASE: '$[[ inputs.phase ]]'
   GIT_DEPTH: "0"
+  GIT_STRATEGY: clone
   D2_GITLAB_CONTROL_SHA: '$[[ inputs.control_sha ]]'
   D2_APPROVAL_SHA: '$[[ inputs.approval_sha ]]'
   D2_RECEIPT_SHA: '$[[ inputs.receipt_sha ]]'
   D2_BUILD_JOB: '$[[ inputs.build_job_id ]]'
   GIT_SUBMODULE_STRATEGY: none
 apk_build:
+  image:
+    name: registry.gitlab.com/luxhypnomaster/sulfi-hypnotherapy/apk-toolchain@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    entrypoint: [""]
   stage: release
   timeout: 50m
   resource_group: apk-release
   rules:
-    - if: '"$[[ inputs.phase ]]" == "build"'
+    - if: '$D2_PHASE == "build"'
       when: manual
       allow_failure: false
   variables:
@@ -76,11 +77,14 @@ apk_build:
     expire_in: 3 days
     paths: [d2-out/]
 apk_sign:
+  image:
+    name: registry.gitlab.com/luxhypnomaster/sulfi-hypnotherapy/apk-signer@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    entrypoint: [""]
   stage: release
   timeout: 10m
   resource_group: apk-release
   rules:
-    - if: '"$[[ inputs.phase ]]" == "sign"'
+    - if: '$D2_PHASE == "sign"'
       when: manual
       allow_failure: false
   environment:

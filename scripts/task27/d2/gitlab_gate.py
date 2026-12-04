@@ -5,6 +5,7 @@ PROJECT_ID = "89848224"
 PROJECT_PATH = "luxhypnomaster/sulfi-hypnotherapy"
 CONTROL_REF = "release/apk-control"
 OWNER = "luxhypnomaster"
+OWNER_ID = "45138250"
 SIGN_ENV = "apk-signing"
 SIGN_CONFIRM = "SIGN_D2_EXISTING_KEY_OWNER_ONLY"
 BUILD_CONFIRM = "BUILD_D2_OWNER_ONLY_NO_DEPLOY"
@@ -17,7 +18,7 @@ def matches(env, phase):
         "CI_PROJECT_ID": PROJECT_ID, "CI_PROJECT_PATH": PROJECT_PATH,
         "CI_PIPELINE_SOURCE": "web", "CI_COMMIT_REF_NAME": CONTROL_REF,
         "CI_COMMIT_REF_PROTECTED": "true", "CI_CONFIG_PATH": ".gitlab-ci.yml",
-        "GITLAB_USER_LOGIN": OWNER, "CI_JOB_NAME": "apk_" + phase,
+        "GITLAB_USER_LOGIN": OWNER, "GITLAB_USER_ID": OWNER_ID, "CI_JOB_NAME": "apk_" + phase,
         "D2_CONFIRMATION": SIGN_CONFIRM if phase == "sign" else BUILD_CONFIRM,
     }
     if phase == "sign":

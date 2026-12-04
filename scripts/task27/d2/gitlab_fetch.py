@@ -15,18 +15,24 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def fetch(url, token, target, limit):
     opener = urllib.request.build_opener(NoRedirect())
-    req = urllib.request.Request(url, headers={"JOB-TOKEN": token})
-    try:
-        response = opener.open(req, timeout=60)
-    except urllib.error.HTTPError as error:
-        if error.code not in (301, 302, 303, 307, 308):
-            raise
-        dest = urllib.parse.urlsplit(urllib.parse.urljoin(url, error.headers["Location"]))
-        if dest.scheme != "https" or not dest.hostname or dest.username or dest.password:
-            raise ValueError("unsafe redirect")
-        error.close()
-        # CDN URL is a short-lived capability. Never send GitLab credentials to it.
-        response = urllib.request.urlopen(dest.geturl(), timeout=60)
+    headers = {"JOB-TOKEN": token}
+    for _ in range(4):
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            response = opener.open(req, timeout=60)
+            break
+        except urllib.error.HTTPError as error:
+            if error.code not in (301, 302, 303, 307, 308):
+                raise
+            dest = urllib.parse.urlsplit(urllib.parse.urljoin(url, error.headers["Location"]))
+            error.close()
+            if dest.scheme != "https" or not dest.hostname or dest.username or dest.password:
+                raise ValueError("unsafe redirect")
+            url = dest.geturl()
+            # Never forward GitLab credentials after any redirect.
+            headers = {}
+    else:
+        raise ValueError("too many redirects")
     with response, target.open("xb") as out:
         total = 0
         while True:
