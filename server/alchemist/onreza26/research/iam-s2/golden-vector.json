@@ -1,0 +1,19 @@
+{
+  "value": {
+    "z": [
+      true,
+      null,
+      "Сульфи"
+    ],
+    "a": 1,
+    "nested": {
+      "beta": 2,
+      "alpha": "text"
+    }
+  },
+  "canonical": "{\"a\":1,\"nested\":{\"alpha\":\"text\",\"beta\":2},\"z\":[true,null,\"Сульфи\"]}",
+  "digest": "174377205b98538c09c7cf29c40a9d51c8aaacc7ccf34b71878d0581cb52c11a",
+  "signingInput": "[\"ALCHEMIC-S2\",1,\"ENVELOPE\",{\"a\":1,\"nested\":{\"alpha\":\"text\",\"beta\":2},\"z\":[true,null,\"Сульфи\"]}]",
+  "publicKey": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnwo7NyDyrje9Ncfbejzh\nEG2GFT5iWdE3mkhZsrO3xsbY6DjJxyLjSYKE+Iyp1UgBszsy9EKGD/2dN0a4soBJ\nSd5wTeTEJA1ohVFf7y4UohdR1kspLDk7aKcy6i3yC6uoRbO8GR7WmXzyN9xWd1AA\nR+pir3fav3Nga/iox8msT84nntkdLwT1w1CL9WkXiWBI8WJJVFT4EdJ5h5M03lpG\nVzTiigGxFfr7brv+DPKUpkZsyzkhL41yryY7Pa5JQI82CD06xM/pIyRKWnH5Nt7J\n3aP/ssyykb2b+puC2hPP4AhAYCZOCI8UQk90Ij7gcIuAMcjUC6HmtggpiVMRxEE5\nywIDAQAB\n-----END PUBLIC KEY-----\n",
+  "signature": "bq5r0_Tt4Yw18-YxiG_WiBeWpcp6WwRDT2CSgDiw2GGWqsSeW29LtcoRvnBty4mi_pCNlrhfFLt_q70WKZsDUdr5J6b1jfGCXDrHGSvJ34H2q7Z8bkZSws0X-hPtTEJvH5fyke2a0M_xolSfIsoISg_M4pgqK5Uct-qOAMBxv1N9bHmtk0V-7F37EnZo9ERPG7cNkpGNMCMP4xpWmv_UNsVnrHushqrdzQG70zCTS_q8upUIRpAaZVQAORIUpGsBnrdoFI94tZVY2FT6N-1KpZ0LLe5OExq7eej0FLVsQf-BvPBqCgrAZ5NgE--UNteAki2fjbohXSiLecYXOOhHoQ"
+}

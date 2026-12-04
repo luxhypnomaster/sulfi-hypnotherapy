@@ -6,3 +6,6 @@ Replay adapter verifies inside supplied transaction, demands exact reservation d
 
 ## Test iteration 1
 GitHub run 47408234455: 12/13 passed; old-registry rotation test failed because fixture shared mutable object with current state. The old signed packet is now captured as an independent deep copy; the expected rejection remains S2_CURRENT_AUTHORITY. Added tests for revoked approval key, expired machine credential, signature-domain mismatch and invalid reservation. CF1 canonical grammar source blob 56aa8d142bb9961f3a9deea0505522024ab298e7 at pinned GAS7 HEAD. Actual shared backend and GAS execution still NOT_RUN.
+
+## Interoperability evidence
+Run 47408404230: 16/16 PASS Node 24.22.3 after fixture correction. Added golden-vector.json, independently generated with Python cryptography using a discarded synthetic RSA private key. Only public SPKI and signature retained; not a credential, not valid S2 envelope, not an authority. Use for exact canonical UTF-8, SHA-256, domain prefix, signature verification and cross-domain denial. GAS signer utility emulation PASS; actual GAS receiver verification and independent durable state still NOT_RUN. New vector test pending.
