@@ -28,6 +28,7 @@ test('preview is additive, repeatable and does not infer cryptographic trust fro
  assert.equal(await count(db,'iam_installation_identity'),0);
  assert.equal(await count(db,'iam_trust_links'),0);
  assert.equal(await count(db,'iam_session_families'),0);
+ assert.equal((await db.query("SELECT recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows[0].recovery_status,'QUARANTINED');
  const old=(await db.query("SELECT blocked,generation FROM p22_stage26.installation_security WHERE iid='client'")).rows[0];
  assert.equal(old.blocked,true); assert.equal(Number(old.generation),7);
  await assert.rejects(link(db,'a','client','CLIENT','PERSONAL'));
@@ -86,7 +87,7 @@ test('access session cannot be bound to another user or installation',async t=>{
 
 test('security revisions are unique when present; enrollment challenge and key provenance are constrained',async t=>{
  const db=await fixture(t); await migrate(db);
- await db.exec("INSERT INTO p22_stage26.iam_security_state VALUES ('global',1,CURRENT_TIMESTAMP)");
+ await db.exec("UPDATE p22_stage26.iam_security_state SET revision=1 WHERE scope='global'");
  await db.exec("INSERT INTO p22_stage26.iam_security_events(event_id,event_type,security_revision,reason_code) VALUES ('e1','REVOKE',1,'synthetic'),('e2','AUDIT',NULL,'synthetic')");
  await assert.rejects(db.exec("INSERT INTO p22_stage26.iam_security_events(event_id,event_type,security_revision,reason_code) VALUES ('e3','REVOKE',1,'synthetic')"));
  const id='A'.repeat(43),nonce='B'.repeat(43);

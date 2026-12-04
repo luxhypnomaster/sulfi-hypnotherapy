@@ -11,6 +11,7 @@ async function fixture(t) {
  const db=new PGlite(); t.after(()=>db.close());
  for(const path of ['../../sql/001_staging.sql','../../sql/003_installation_authority.sql','./009_iam_trust_preview.sql','./010_iam_cutover_preview.sql'])
   await db.exec(await readFile(new URL(path,import.meta.url),'utf8'));
+ await db.exec("UPDATE p22_stage26.iam_security_state SET recovery_status='READY' WHERE scope='global'");
  const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
  const der=publicKey.export({format:'der',type:'spki'});
  const fp=parseInstallationKey(der.toString('base64url')).fingerprint;

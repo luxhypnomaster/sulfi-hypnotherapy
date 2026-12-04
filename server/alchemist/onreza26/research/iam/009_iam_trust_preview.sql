@@ -81,8 +81,12 @@ CREATE INDEX IF NOT EXISTS iam_security_events_installation ON p22_stage26.iam_s
 CREATE TABLE IF NOT EXISTS p22_stage26.iam_security_state (
  scope text PRIMARY KEY CHECK(scope='global'),
  revision bigint NOT NULL CHECK(revision>=0),
+ recovery_status text NOT NULL DEFAULT 'QUARANTINED' CHECK(recovery_status IN ('QUARANTINED','READY')),
  updated_at timestamptz NOT NULL
 );
+-- A fresh or restored schema is closed until controlled bootstrap/reconciliation.
+INSERT INTO p22_stage26.iam_security_state(scope,revision,recovery_status,updated_at)
+ VALUES('global',0,'QUARANTINED',CURRENT_TIMESTAMP) ON CONFLICT(scope) DO NOTHING;
 -- Ephemeral registration challenge. No raw Google token or attestation chain.
 CREATE TABLE IF NOT EXISTS p22_stage26.iam_enrollment_challenges (
  challenge_id text PRIMARY KEY CHECK(challenge_id ~ '^[A-Za-z0-9_-]{43}$'),

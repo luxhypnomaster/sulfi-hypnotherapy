@@ -17,6 +17,7 @@ export async function assertBoundSession(client,claims,now) {
  JOIN p22_stage26.installation_security x ON x.iid=s.iid
  JOIN p22_stage26.iam_user_security u ON u.uid=s.uid
  JOIN p22_stage26.authority a ON a.uid=s.uid
+ JOIN p22_stage26.iam_security_state recovery ON recovery.scope='global' AND recovery.recovery_status='READY'
  WHERE s.sid=$1 AND s.uid=$2 AND s.iid=$3 AND s.role_version=$4 AND a.role_version=$4
  AND s.expires_at>$5 AND NOT s.revoked
  AND f.revoked_at IS NULL AND l.status='ACTIVE' AND l.revision=f.trust_revision
