@@ -7,7 +7,7 @@ export function createS2JointReceiver({contract:c,createExchange,adapter,iam,ver
   const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
   const num=x=>typeof x==="string"&&/^[1-9][0-9]{0,19}$/.test(x);
   const p=copy(adapter.profile(profile)),profileDigest=D(p);
-  check(verifier?.wire?.version===2&&id(namespace)&&typeof clockSec==="function","JOINT_CONFIG");
+  check(verifier?.wire?.version===2&&typeof iam?.verifyMarkerAuthorization==="function"&&id(namespace)&&typeof clockSec==="function","JOINT_CONFIG");
   const reducer=(messageProof,closure)=>createExchange({contract:c,adapter,profile:p,ports:{evidence:{
     verifyMessage:m=>messageProof&&same(m,messageProof.message)?messageProof.proof:null,
     verifySyntheticClosure:(m,ack)=>closure&&same(m,messageProof.message)&&closure.ackDigest===D(ack)?closure:null
@@ -24,7 +24,7 @@ export function createS2JointReceiver({contract:c,createExchange,adapter,iam,ver
       check(r.state.revision>=1&&a.profileDigest===profileDigest&&a.testId===p.testId&&a.requestId===r.state.exchange.requestId&&a.nonce===r.state.exchange.nonce&&pos(a.receiverFence)&&a.receiverFence<m.nextFence&&id(a.ackRef)&&same(a.ackReceipt,r.state.exchange.ack)&&m.receipts.some(x=>x.ref===a.ackRef&&same(x.value,a.ackReceipt)),"JOINT_ADMISSION_BINDING");
       if(r.state.revision===1)check(m.domainHeld===true&&a.finalReceipt===null&&a.finalRef===null&&m.closure===null,"JOINT_DOMAIN_HELD");
       else check(m.domainHeld===false&&m.pending===null&&m.closure&&id(a.finalRef)&&same(a.finalReceipt,r.state.exchange.final)&&m.receipts.some(x=>x.ref===a.finalRef&&same(x.value,a.finalReceipt)),"JOINT_FINAL_BINDING");
-      if(m.pending)check(m.domainHeld&&m.pending.domainHeld===true&&m.pending.ackRef===a.ackRef&&m.pending.ackDigest===D(a.ackReceipt)&&m.pending.receiverFence===a.receiverFence&&same(m.pending.providerRun,a.providerRun)&&m.markerLink,"JOINT_PENDING_BINDING");
+      if(m.pending)check(m.domainHeld&&m.pending.domainHeld===true&&m.pending.ackRef===a.ackRef&&m.pending.ackDigest===D(a.ackReceipt)&&m.pending.receiverFence===a.receiverFence&&same(m.pending.providerRun,a.providerRun)&&m.markerLink&&m.markerLink.evidence&&m.markerLink.evidenceDigest===D(m.markerLink.evidence)&&m.markerLink.authorizationId===m.markerLink.evidence.markerPacket.value.authorizationId&&m.markerLink.proofRef===m.pending.fenceClosureRef&&m.markerLink.evidence.fencePacket.value.fenceClosureRef===m.pending.fenceClosureRef&&m.markerIds.includes(m.markerLink.authorizationId),"JOINT_PENDING_BINDING");
     }
     return r;
   }
@@ -62,7 +62,7 @@ export function createS2JointReceiver({contract:c,createExchange,adapter,iam,ver
       const packet=full(command.messagePacket,authority,current),project=iam.verifyGasMessage({verifier,profile:p,packet}),v=project.verified;
       check(v.wireVersion===2&&v.status==="VERIFIED_NOT_ADMITTED","JOINT_WIRE");
       const secArgs={current,usedChallenges:m.challenges,messageIndex:new Map(m.messages.map(x=>[x.key,x])),permitIndex:new Map(m.permits.map(x=>[x.id,x.key])),verified:v};
-      let sec=iam.securityAdvance(secArgs),nextState=copy(before.state),result,receiptRef,providerProof=null,markerAuth=null,closure=null,pair=null;
+      let sec=iam.securityAdvance(secArgs),nextState=copy(before.state),result,receiptRef,providerProof=null,markerAuth=null,markerEvidence=null,closure=null,pair=null;
       let expiresAt=sec.expiresAt;
       check(!m.markerIds.includes(v.permitId),"JOINT_MARKER_ID_COLLISION");
       if(command.kind==="CLOSURE_PENDING"){
@@ -70,10 +70,16 @@ export function createS2JointReceiver({contract:c,createExchange,adapter,iam,ver
         providerProof=await provider(tx,v,current);
         check(same(providerProof.run,m.admission.providerRun),"JOINT_PROVIDER_CONFLICT");
         const binding={namespace,expectedAnchor:before.anchor,expectedMetadataDigest:before.metadataDigest,authorityHeadDigest:D(current.head),challenge:current.challenge,envelopeDigest:v.envelopeDigest,messagePermitId:v.permitId,ackRef:m.admission.ackRef,ackDigest:D(m.admission.ackReceipt),receiverFence:m.admission.receiverFence,providerRun:providerProof.run};
-        markerAuth=await tx.verifyMarkerAuthorization(copy(binding));
+        // Trusted backend supplies raw signed evidence and independent gate observation.
+        // Never accept a precomputed ALLOW projection or transport-supplied gate.
+        const raw=await tx.readMarkerEvidence(copy(binding));
+        check(raw?.markerPacket&&raw.fencePacket&&raw.fenceObservation,"JOINT_MARKER_AUTH_REQUIRED");
+        markerEvidence={binding:copy(binding),markerPacket:copy(raw.markerPacket),fencePacket:copy(raw.fencePacket),fenceObservation:copy(raw.fenceObservation),authority:copy(authority),messagePacket:copy(command.messagePacket),admission:copy(m.admission),verifiedAt:clockSec()};
+        markerAuth=iam.verifyMarkerAuthorization({...markerEvidence,trust,verifier,profile:p,now:markerEvidence.verifiedAt});
+        check(markerEvidence.markerPacket.value.approvalRef===packet.permitPacket.value.approvalRef,"JOINT_MARKER_APPROVAL_SCOPE");
         check(markerAuth?.status==="VERIFIED_MARKER_AUTHORIZATION"&&markerAuth.bindingDigest===D(binding)&&id(markerAuth.authorizationId)&&markerAuth.authorizationId!==v.permitId&&!m.markerIds.includes(markerAuth.authorizationId)&&!m.permits.some(x=>x.id===markerAuth.authorizationId)&&id(markerAuth.fenceClosureRef)&&markerAuth.noEffectOccurred===true&&markerAuth.noFurtherEffect===true&&markerAuth.receiverFenceClosed===true&&nat(markerAuth.expiresAt)&&clockSec()<markerAuth.expiresAt,"JOINT_MARKER_AUTH_REQUIRED");
         m.pending={kind:"CLOSURE_PENDING",profileDigest,operationId:v.operationId,receiverFence:m.admission.receiverFence,ackRef:m.admission.ackRef,ackDigest:D(m.admission.ackReceipt),fenceClosureRef:markerAuth.fenceClosureRef,domainHeld:true,providerRun:copy(providerProof.run)};
-        m.markerLink={envelopeDigest:v.envelopeDigest,authorizationId:markerAuth.authorizationId,proofRef:markerAuth.fenceClosureRef};
+        m.markerLink={envelopeDigest:v.envelopeDigest,authorizationId:markerAuth.authorizationId,proofRef:markerAuth.fenceClosureRef,evidenceDigest:D(markerEvidence),evidence:copy(markerEvidence),providerProof:copy(providerProof)};
         m.markerIds.push(markerAuth.authorizationId);
         expiresAt=Math.min(expiresAt,markerAuth.expiresAt,providerProof.expiresAt);
         result={kind:"CLOSURE_PENDING_COMMITTED",pending:copy(m.pending),domainHeld:true,providerMutation:false};
@@ -102,6 +108,10 @@ export function createS2JointReceiver({contract:c,createExchange,adapter,iam,ver
           else{
             check(before.state.revision===1&&m.domainHeld&&m.pending&&m.markerLink?.envelopeDigest===v.envelopeDigest&&matchesAdmission(v,m.admission),"JOINT_CLOSURE_PENDING_REQUIRED");
             providerProof=await provider(tx,v,current);check(same(providerProof.run,m.admission.providerRun),"JOINT_PROVIDER_CONFLICT");
+            // Marker evidence is historical after its commit, not a fresh permit.
+            // Recheck the independently current irreversible gate before FINAL.
+            const gate=await tx.readClosedFence(copy(m.pending),copy(m.markerLink.evidence.fenceObservation));
+            check(gate&&same(gate,m.markerLink.evidence.fenceObservation)&&gate.domainHeld===true&&gate.state==="IRREVERSIBLY_CLOSED"&&gate.effectCount===0,"JOINT_CLOSED_FENCE_REQUIRED");
             closure=iam.verifyFinalClosure({closurePacket:command.closurePacket,...trust,registry:authority.registryPacket.value,currentHead:current.head,verifiedFinal:v,finalMessage:project.message,admission:m.admission,anchor:before.anchor,pending:m.pending,now:clockSec()});
             check(closure.status==="CLOSURE_VERIFIED_NOT_COMMITTED"&&closure.envelopeDigest===v.envelopeDigest,"JOINT_CLOSURE_REQUIRED");
             expiresAt=Math.min(expiresAt,closure.expiresAt,providerProof.expiresAt);
@@ -135,11 +145,11 @@ export function createS2JointReceiver({contract:c,createExchange,adapter,iam,ver
       m.floor=copy(current.head);m.challenges.push(sec.consumeChallenge);m.revision++;
       check(m.challenges.length+(m.domainHeld?3:0)<=128&&m.messages.length+(m.domainHeld?2:0)<=64&&m.permits.length+(m.domainHeld?3:0)<=128&&m.receipts.length+(m.domainHeld?2:0)<=64&&m.markerIds.length<=16,"JOINT_CAPACITY");
       check(clockSec()<expiresAt,"JOINT_EXPIRED_BEFORE_COMMIT");
-      const request={namespace,expectedAnchor:before.anchor,expectedMetadataDigest:before.metadataDigest,expectedAuthorityHeadDigest:D(current.head),expectedFloorDigest:D(before.metadata.floor),challenge:current.challenge,nextRevision:nextState.revision,nextDigest:D(nextState),nextMetadataDigest:D(m),expiresAt,mode:command.kind,planTime:pair?command.planTime:null,actionDigest:v.envelopeDigest,messagePermitId:v.permitId,transitionPermitId:sec.transitionPermitId,markerAuthorizationId:markerAuth?.authorizationId??null,providerProofRef:providerProof?.proofRef??null,closureProofRef:closure?.proofRef??null};
+      const request={namespace,expectedAnchor:before.anchor,expectedMetadataDigest:before.metadataDigest,expectedAuthorityHeadDigest:D(current.head),expectedFloorDigest:D(before.metadata.floor),challenge:current.challenge,nextRevision:nextState.revision,nextDigest:D(nextState),nextMetadataDigest:D(m),expiresAt,mode:command.kind,planTime:pair?command.planTime:null,actionDigest:v.envelopeDigest,messagePermitId:v.permitId,transitionPermitId:sec.transitionPermitId,markerAuthorizationId:markerAuth?.authorizationId??null,markerEvidenceDigest:markerEvidence?D(markerEvidence):null,providerProofRef:providerProof?.proofRef??null,closureProofRef:closure?.proofRef??null};
       // Backend must independently recheck all current guards, exact authorized
       // transition, evidence and global uniqueness in ONE serialization boundary.
       // No response on ambiguous commit or failed readback.
-      const evidence={messagePacket:copy(command.messagePacket),transitionPacket:pair?copy(command.transitionPacket):null,currentProof:copy(authority.currentProof),registryPacket:copy(authority.registryPacket),retired:copy(authority.retired),closurePacket:closure?copy(command.closurePacket):null};
+      const evidence={messagePacket:copy(command.messagePacket),transitionPacket:pair?copy(command.transitionPacket):null,currentProof:copy(authority.currentProof),registryPacket:copy(authority.registryPacket),retired:copy(authority.retired),closurePacket:closure?copy(command.closurePacket):null,markerEvidence:markerEvidence?copy(markerEvidence):null};
       const committed=await tx.commitGuarded({request,requestDigest:D(request),nextState:copy(nextState),nextMetadata:copy(m),evidence,verified:v,pair,markerAuth,closure,providerProof});
       check(committed?.kind==="COMMITTED"&&committed.requestDigest===D(request)&&id(committed.proofRef),"JOINT_COMMIT_UNKNOWN");
       const actual=validateRead(await tx.readVerifiedState(namespace));
