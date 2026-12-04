@@ -5,6 +5,11 @@ export const wire=createWire(sha256);
 const deny=(code='S2_DENIED')=>{throw Object.assign(Error(code),{code});};
 const check=(v,code)=>{if(!v)deny(code);};
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(v);
+const deepFrozenCopy=value=>{
+ const copy=structuredClone(value);
+ const freeze=v=>{if(v!==null&&typeof v==='object'){for(const child of Object.values(v))freeze(child);Object.freeze(v);}return v;};
+ return freeze(copy);
+};
 const active=(k,now)=>k.status==='ACTIVE'&&k.notBefore<=now&&now<k.notAfter;
 function keyOf(pem){
  try{
@@ -59,7 +64,12 @@ export class MachineVerifier {
   const a=r.authorizers.find(a=>a.keyId===p.keyId&&a.keyVersion===p.keyVersion);
   check(a&&active(a,now)&&a.purpose===e.purpose&&p.issuedAt>=a.notBefore&&p.expiresAt<=a.notAfter,'S2_PERMIT_KEY');
   verifyPacket('PERMIT',permitPacket,keyOf(a.publicKey));
-  return Object.freeze({status:'VERIFIED_NOT_ADMITTED',principal:e.principal,messageId:e.messageId,permitId:p.permitId,
+  return deepFrozenCopy({status:'VERIFIED_NOT_ADMITTED',principal:e.principal,messageId:e.messageId,permitId:p.permitId,
+   // The trusted receiver gets the exact verified operation dimensions,
+   // never an unsigned substitute supplied after cryptographic verification.
+   issuer:e.issuer,audience:e.audience,environment:e.environment,purpose:e.purpose,
+   keyId:e.keyId,keyVersion:e.keyVersion,approvalRef:p.approvalRef,approvalKeyId:p.keyId,approvalKeyVersion:p.keyVersion,
+   payloadDigest:e.payloadDigest,testId:payload.testId,evidenceRef:payload.evidenceRef,binding:e.binding,
    envelopeDigest,registryDigest,authorityEpoch:r.epoch,authorityRevisionRef:r.revisionRef,requestId:e.requestId,
    operationId:e.operationId,messageType:e.messageType,receiverFence:e.receiverFence,localFence:e.localFence,
    coordinatorEpoch:e.coordinatorEpoch,intentFingerprint:e.intentFingerprint,expiresAt:Math.min(e.expiresAt,p.expiresAt,r.expiresAt)});
@@ -71,8 +81,10 @@ export class MachineVerifier {
 // No local-memory fallback or automatic retry.
 export async function verifyAndReserve({verifier,port,raw}){
  check(typeof port?.transaction==='function'&&typeof verifier?.verify==='function','S2_PORT_REQUIRED');
+ // Bound actual UTF-8 bytes before parsing, not only JS code units.
+ check(typeof raw==='string'&&Buffer.byteLength(raw,'utf8')<=131072,'S2_LENGTH');
  const input=wire.decode(raw);
- check(Object.keys(input).length===3&&['envelopePacket','payload','permitPacket'].every(k=>Object.hasOwn(input,k)),'S2_FIELDS');
+ check(input!==null&&typeof input==='object'&&!Array.isArray(input)&&Object.keys(input).length===3&&['envelopePacket','payload','permitPacket'].every(k=>Object.hasOwn(input,k)),'S2_FIELDS');
  return port.transaction(async tx=>{
   check(typeof tx?.currentAuthority==='function'&&typeof tx?.reserve==='function','S2_PORT_REQUIRED');
   const current=await tx.currentAuthority();

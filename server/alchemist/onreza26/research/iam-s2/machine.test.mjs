@@ -140,3 +140,26 @@ test('unverified reservation cannot become a receipt or allow effect',async()=>{
   await assert.rejects(verifyAndReserve({verifier:f.verifier,port,raw}),{code:'S2_RESERVATION_UNKNOWN'});
  }
 });
+
+test('receiver obtains an immutable complete verified binding without unsigned substitutions',()=>{
+ const f=fixture(),packet=f.pack(),b=f.verifier.verify(packet);
+ assert.equal(b.issuer,f.e.issuer);assert.equal(b.audience,f.e.audience);
+ assert.equal(b.purpose,'SYNTHETIC_I1');assert.equal(b.environment,'synthetic-i1');
+ assert.equal(b.keyId,f.e.keyId);assert.equal(b.keyVersion,f.e.keyVersion);
+ assert.equal(b.approvalRef,packet.permitPacket.value.approvalRef);
+ assert.equal(b.approvalKeyVersion,packet.permitPacket.value.keyVersion);
+ assert.equal(b.payloadDigest,f.e.payloadDigest);assert.equal(b.testId,f.p.testId);
+ assert.equal(b.evidenceRef,null);assert.deepEqual(b.binding,f.e.binding);
+ assert.ok(Object.isFrozen(b.binding.executor));assert.ok(Object.isFrozen(b.binding.scope));
+ assert.throws(()=>{b.binding.executor.repositoryId='999'},TypeError);
+ f.e.binding.executor.repositoryId='999';f.p.testId='changed';
+ assert.equal(b.binding.executor.repositoryId,'1234');assert.equal(b.testId,'test-1');
+ assert.equal(b.status,'VERIFIED_NOT_ADMITTED');
+});
+test('reservation ingress rejects oversized UTF8, malformed top-level JSON before touching store',async()=>{
+ const f=fixture(),port={transaction:async()=>{throw Error('must not open transaction')}};
+ const raw=wire.canonical(Array.from({length:40},()=> 'Ж'.repeat(2048)));
+ assert.ok(raw.length<131072&&Buffer.byteLength(raw,'utf8')>131072);
+ await assert.rejects(verifyAndReserve({verifier:f.verifier,port,raw}),{code:'S2_LENGTH'});
+ for(const raw of ['null','[]','1','{}'])await assert.rejects(verifyAndReserve({verifier:f.verifier,port,raw}),{code:'S2_FIELDS'});
+});
