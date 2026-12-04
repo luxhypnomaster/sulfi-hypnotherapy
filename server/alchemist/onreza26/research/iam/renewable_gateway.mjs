@@ -21,6 +21,7 @@ export class RenewableGateway {
   if(!enrollment||!resume||!codec||!catalog||typeof rateGate?.admit!=='function')throw Error('IAM_GATEWAY_ADAPTERS_REQUIRED');
   Object.assign(this,{enrollment,resume,codec,catalog,rateGate,admin});
  }
+ handles(path){return routes.has(path)&&(!path.startsWith('/_iam/r1/admin/')||!!this.admin);}
  async handle({method,path,body,bearer,trustedPeer}){
   if(method!=='POST'||!routes.has(path))fail('NOT_FOUND',404);
   if(path.startsWith('/_iam/r1/admin/')&&!this.admin)fail('NOT_FOUND',404);

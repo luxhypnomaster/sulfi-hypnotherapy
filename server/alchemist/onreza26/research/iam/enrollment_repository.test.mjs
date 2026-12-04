@@ -7,6 +7,9 @@ import {EnrollmentRepository} from './enrollment_repository.mjs';
 import {TrustControl} from './trust_control.mjs';
 import {RenewableTokenCodec,RenewableCatalogRepository} from './renewable_token.mjs';
 import {RenewableGateway} from './renewable_gateway.mjs';
+import {createRenewableHttpHandler} from './renewable_http.mjs';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
 import {RenewableAdmin} from './renewable_admin.mjs';
 import {sign as legacySign,verify as legacyVerify} from '../../core/security.mjs';
 import {digest} from '../../core/contracts.mjs';
@@ -273,4 +276,49 @@ test('signed admin gateway reuses role mutation receipts and updates security hi
  assert.equal(account.generation,'2');
  assert.equal(account.role,'EDITOR');
  assert.equal(account.subject,undefined);
+});
+
+test('isolated HTTP server authenticates and rate limits real JSON requests with no legacy fallback',async t=>{
+ const f=await fixture(t);f.setSubject('owner');
+ const clock=()=>101,key=Buffer.alloc(32,8),legacyKey=Buffer.alloc(32,9);
+ const codec=new RenewableTokenCodec({key,legacyKey,environment:'test',clock});
+ const resume=new ResumeRepository(f.repository,{environment:'test',audience:'p22',clock});
+ const catalog=new RenewableCatalogRepository(f.repository,{ownerSubjects:['owner'],clock});
+ const rateGate=new AuthRateGate(f.repository,{key:Buffer.alloc(32,7),clock,
+  policies:Object.fromEntries(['ENROLL_ISSUE','ENROLL_COMPLETE','RESUME_ISSUE','RESUME_COMPLETE'].map(a=>[a,{windowSec:60,perPeer:2,global:8}]))});
+ const gateway=new RenewableGateway({enrollment:f.service,resume,codec,catalog,rateGate});
+ const server=createServer({requestTimeout:10000},createRenewableHttpHandler({gateway,enabled:true,
+  peerFromRequest:req=>req.socket.remoteAddress}));
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+ const url='http://127.0.0.1:'+server.address().port;
+ const call=async(path,body,{token,method='POST',headers={}}={})=>{
+  const r=await fetch(url+path,{method,headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...headers},
+   ...(method==='POST'?{body:typeof body==='string'?body:JSON.stringify(body)}:{})});
+  assert.equal(r.headers.get('cache-control'),'no-store');
+  return {status:r.status,body:await r.json()};
+ };
+ assert.equal((await call('/_staging/session/google',{})).status,404);
+ assert.equal((await call('/_iam/r1/admin/lookup',{})).status,404);
+ assert.equal((await call('/_iam/r1/enroll/challenge',{}, {method:'GET'})).status,405);
+ assert.equal((await call('/_iam/r1/enroll/challenge','not json')).status,422);
+ assert.equal((await call('/_iam/r1/enroll/challenge',{}, {headers:{'Content-Type':'text/plain'}})).status,415);
+ const ch=await call('/_iam/r1/enroll/challenge',{purpose:'REGISTER',iid:'i',product:'MASTER'});
+ assert.equal(ch.status,200);
+ const registered=await call('/_iam/r1/enroll/complete',f.proof(ch.body));
+ assert.equal(registered.status,200);
+ const token=registered.body.token;
+ assert.equal(codec.verify(token).product,'MASTER');
+ assert.equal(registered.body.secret,undefined);
+ assert.equal((await call('/_iam/r1/catalog/head',{scope:'client:public'})).status,401);
+ const snapshot={scope:'client:public',catalogRevision:1,items:[]};
+ const snapshotHash=digest(snapshot),snapshotId='sha256-'+snapshotHash,head={scope:'client:public',catalogRevision:1,snapshotHash,snapshotId};
+ await f.db.query("INSERT INTO p22_stage26.snapshots VALUES($1,'client:public',$2,$3)",[snapshotId,snapshotHash,snapshot]);
+ await f.db.query("INSERT INTO p22_stage26.heads VALUES('client:public',1,$1,$2)",[snapshotHash,head]);
+ assert.deepEqual((await call('/_iam/r1/catalog/head',{scope:'client:public'},{token})).body.head,head);
+ const second=await call('/_iam/r1/enroll/challenge',{purpose:'REGISTER',iid:'other',product:'CLIENT'},{headers:{'X-Forwarded-For':'1.2.3.4'}});
+ assert.equal(second.status,200);
+ const blocked=await call('/_iam/r1/enroll/challenge',{purpose:'REGISTER',iid:'third',product:'CLIENT'},{headers:{'X-Forwarded-For':'4.3.2.1'}});
+ assert.equal(blocked.status,429);
+ assert.equal(blocked.body.error,'IAM_RATE_LIMITED');
 });
