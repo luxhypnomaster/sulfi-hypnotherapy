@@ -1,5 +1,5 @@
+-- Caller owns the transaction; never run outside an isolated controlled migration/restore.
 -- Isolated candidate: 012 requires IAM 009/010. Temporary authentication state.
-BEGIN;
 CREATE TABLE IF NOT EXISTS p22_stage26.iam_stepup_challenges (
  challenge_id text PRIMARY KEY CHECK(challenge_id ~ '^[A-Za-z0-9_-]{43}$'),
  sid text NOT NULL REFERENCES p22_stage26.iam_access_bindings(sid),
@@ -23,4 +23,3 @@ CREATE TABLE IF NOT EXISTS p22_stage26.iam_rate_windows (
  PRIMARY KEY(action,bucket_hash)
 );
 CREATE INDEX IF NOT EXISTS iam_rate_windows_age ON p22_stage26.iam_rate_windows(window_start);
-COMMIT;

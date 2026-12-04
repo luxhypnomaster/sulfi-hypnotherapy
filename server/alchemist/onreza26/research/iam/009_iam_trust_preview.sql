@@ -1,6 +1,6 @@
+-- Caller owns the transaction; never run outside an isolated controlled migration/restore.
 -- Isolated IAM candidate. Not a runtime migration.
 -- Execute on a synthetic database after 001 and 003 only.
-BEGIN;
 CREATE TABLE IF NOT EXISTS p22_stage26.iam_installation_identity (
  iid text PRIMARY KEY REFERENCES p22_stage26.installations(iid),
  product text NOT NULL CHECK (product IN ('MASTER','CLIENT','PRO')),
@@ -140,4 +140,3 @@ CREATE OR REPLACE FUNCTION p22_stage26.iam_keep_product() RETURNS trigger
 DROP TRIGGER IF EXISTS iam_keep_product ON p22_stage26.iam_installation_identity;
 CREATE TRIGGER iam_keep_product BEFORE UPDATE ON p22_stage26.iam_installation_identity
  FOR EACH ROW EXECUTE FUNCTION p22_stage26.iam_keep_product();
-COMMIT;
