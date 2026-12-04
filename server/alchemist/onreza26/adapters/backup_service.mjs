@@ -387,10 +387,15 @@ export class BackupService {
      state.historyKnown?{status:'NOT_PERFORMED',at:null,unseen:false}:null};
  }
 
+ async #readLedger(action) {
+  // Local legacy adapter retains its existing read lock. A remote journal
+  // supports a nonmutating verified read; status must not create claims.
+  return typeof this.ledger.readOnly==='function'?this.ledger.readOnly(action):this.ledger.run(action);
+ }
+
  async adminSummary(claims) {
-  // Use only the independently protected ledger. Do not query or wake Drive here.
   await this.#authority(claims);
-  return this.ledger.run(async state=>this.#summary(state,await this.#authority(claims)));
+  return this.#readLedger(async state=>this.#summary(state,await this.#authority(claims)));
  }
 
  async handle(claims,action,body) {
@@ -402,9 +407,9 @@ export class BackupService {
    fail('BACKUP_COMMAND_INVALID',422);
   }
   const actor=await this.#authority(claims);
+  if(action==='list') return this.#readLedger(async state=>this.#view(state,await this.#authority(claims)));
   return this.ledger.run(async(state,save,staging)=>{
    await this.#authority(claims);
-   if(action==='list') return this.#view(state,actor);
    if(!id(body.requestId)) fail('BACKUP_REQUEST_ID',422);
    const key=digest([actor.uid,body.requestId]), fingerprint=digest([action,body]);
    const old=state.commands[key];

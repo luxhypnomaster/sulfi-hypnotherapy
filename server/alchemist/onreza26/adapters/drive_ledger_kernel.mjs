@@ -1,5 +1,5 @@
 /** D1-P candidate. Trusted ports require LIVE proof; no runtime wiring. */
-export function createLedgerKernel({scope,genesis,objects,checkpoint,codec,maxSnapshotBytes=4*1024*1024,maxStageBytes=64*1024*1024}) {
+export function createLedgerKernel({scope,genesis,objects,checkpoint,codec,verifyRecovery,maxSnapshotBytes=4*1024*1024,maxStageBytes=64*1024*1024}) {
   const err=(code)=>{throw Object.assign(new Error(code),{code});};
   const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,180}$/.test(x);
   const hash=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
@@ -21,10 +21,15 @@ export function createLedgerKernel({scope,genesis,objects,checkpoint,codec,maxSn
     if(state.pendingUploads!==undefined&&!object(state.pendingUploads))err("LEDGER_STATE_INVALID");
     if(state.objects!==undefined&&!object(state.objects))err("LEDGER_STATE_INVALID");
   }
+  function verifiedReceipt(r,stage,slot) {
+    return object(r)&&validId(r.id)&&r.id!==stage.id&&r.sha256===stage.sha256&&r.bytes===stage.bytes&&r.manifestHash===slot&&r.integrityVerified===true;
+  }
   function stageCheck(stages,state) {
     if(!object(stages))err("LEDGER_STAGE_INVALID");
     for(const [slot,r] of Object.entries(stages)){
       if(!hash(slot)||!object(r)||!validId(r.id)||!hash(r.sha256)||!integer(r.bytes)||r.bytes<1||r.bytes>maxStageBytes)err("LEDGER_STAGE_INVALID");
+      if(state.objects?.[slot]&&!verifiedReceipt(state.objects[slot],r,slot))err("LEDGER_STAGE_RECEIPT_MISMATCH");
+      if(state.objects?.[slot]&&state.pendingUploads?.[slot])err("LEDGER_STAGE_DOUBLE_STATE");
     }
     for(const [slot,p] of Object.entries(state.pendingUploads??{})){
       const r=stages[slot];
@@ -51,7 +56,7 @@ export function createLedgerKernel({scope,genesis,objects,checkpoint,codec,maxSn
     if(!object(r)||r.id!==id||r.privateVerified!==true||!byteView(r.bytes)||r.bytes.length<1||r.bytes.length>limit||!hash(r.sha256)||codec.hash(r.bytes)!==r.sha256)err("LEDGER_READBACK_INVALID");
     return {id,bytes:r.bytes,sha256:r.sha256};
   }
-  async function loadHead() {
+  async function loadHead({allowSuccessor=false}={}) {
     // Checkpoint adapter MUST be independently protected and monotonic.
     // No implicit genesis creation or trust of listings/timestamps.
     const anchor=await checkpoint.read(scope);
@@ -63,8 +68,9 @@ export function createLedgerKernel({scope,genesis,objects,checkpoint,codec,maxSn
     if(n.sequence!==anchor.sequence)err("LEDGER_ANCHOR_MISMATCH");
     // A successor after an anchor is a reconciliation case, not an
     // instruction to adopt a different writer's state or repeat a mutation.
-    if(await inspect(n.nextId,maxSnapshotBytes))err("LEDGER_UNANCHORED_SUCCESSOR");
-    return {anchor:clone(anchor),node:clone(n)};
+    const successor=await inspect(n.nextId,maxSnapshotBytes);
+    if(successor&&!allowSuccessor)err("LEDGER_UNANCHORED_SUCCESSOR");
+    return {anchor:clone(anchor),node:clone(n),successor};
   }
   async function reserve(excluded) {
     const id=await objects.reserve();
@@ -85,6 +91,7 @@ export function createLedgerKernel({scope,genesis,objects,checkpoint,codec,maxSn
   }
   async function commit(head,{phase,claim,operationId,writerFence,state,stages}) {
     const old=head.node;
+    if(!sameRef(await checkpoint.read(scope),head.anchor))err("LEDGER_STALE_WRITER");
     if(!integer(old.sequence+1))err("LEDGER_SEQUENCE_EXHAUSTED");
     if(!isRef(head.anchor)||head.anchor.id!==old.ownId||head.anchor.sequence!==old.sequence)err("LEDGER_HEAD_INVALID");
     const nextId=await reserve([old.ownId,old.nextId,old.previousId,...Object.values(stages).map(v=>v.id)]);
@@ -117,7 +124,10 @@ export function createLedgerKernel({scope,genesis,objects,checkpoint,codec,maxSn
     const guarded=async(fn)=>{
       if(!active||busy||failed)err("LEDGER_TRANSACTION_CLOSED_OR_BUSY");
       busy=true;
-      try{return await fn();}catch(e){failed=true;throw e;}finally{busy=false;}
+      try{
+        if(!sameRef(await checkpoint.read(scope),h.anchor))err("LEDGER_STALE_WRITER");
+        return await fn();
+      }catch(e){failed=true;throw e;}finally{busy=false;}
     };
     const save=()=>guarded(async()=>{
       h=await commit(h,{phase:"SAVE",claim,operationId,writerFence:fence,state,stages});
@@ -142,7 +152,7 @@ export function createLedgerKernel({scope,genesis,objects,checkpoint,codec,maxSn
       discard:slot=>guarded(async()=>{
         // Only drop reference after a saved final receipt. Physical deletion
         // is not implemented. A pending upload must keep its exact ciphertext.
-        if(!hash(slot)||state.pendingUploads?.[slot]||h.node.state.pendingUploads?.[slot]||!h.node.state.objects?.[slot])err("LEDGER_STAGE_STILL_REQUIRED");
+        if(!hash(slot)||!stages[slot]||state.pendingUploads?.[slot]||h.node.state.pendingUploads?.[slot]||!verifiedReceipt(h.node.state.objects?.[slot],stages[slot],slot))err("LEDGER_STAGE_STILL_REQUIRED");
         delete stages[slot];
       })
     };
@@ -161,5 +171,63 @@ export function createLedgerKernel({scope,genesis,objects,checkpoint,codec,maxSn
       // takeover on timeout; independent recovery/reconciliation is required.
     }
   }
-  return {readOnly,run};
+  
+  function successorNode(h) {
+    if(!h.successor)return null;
+    const n=nodeCheck(codec.open(h.successor.bytes),h.node.nextId),old=h.node;
+    if(n.sequence!==old.sequence+1||n.previousId!==old.ownId||n.previousCipherHash!==h.anchor.sha256)err("LEDGER_RECOVERY_CHAIN_MISMATCH");
+    if(old.claim===null){
+      if(n.phase!=="CLAIM"||n.writerFence!==old.writerFence+1||!equal(n.state,old.state)||!equal(n.stages,old.stages))err("LEDGER_RECOVERY_TRANSITION_INVALID");
+    }else{
+      if(!["SAVE","RELEASE"].includes(n.phase)||n.operationId!==old.claim.operationId||n.writerFence!==old.writerFence)err("LEDGER_RECOVERY_TRANSITION_INVALID");
+      if(n.phase==="RELEASE"&&!equal(n.state,old.state))err("LEDGER_RECOVERY_TRANSITION_INVALID");
+    }
+    return {node:n,ref:refOf(n,h.successor.sha256)};
+  }
+  async function inspectRecovery() {
+    const h=await loadHead({allowSuccessor:true}),s=successorNode(h);
+    // No contents, keys or provider capabilities in the recovery DTO.
+    return {anchor:clone(h.anchor),claim:clone(h.node.claim),successor:s?{ref:s.ref,phase:s.node.phase,operationId:s.node.operationId,fence:s.node.writerFence}:null};
+  }
+  async function verifyStages(n) {
+    for(const [slot,r] of Object.entries(n.stages)){
+      const v=await inspect(r.id,maxStageBytes);
+      if(!v||v.sha256!==r.sha256||v.bytes.length!==r.bytes)err("LEDGER_STAGE_CHANGED");
+      if(n.state.objects?.[slot]&&!verifiedReceipt(n.state.objects[slot],r,slot))err("LEDGER_STAGE_RECEIPT_MISMATCH");
+    }
+  }
+  async function reconcile({expected,successor,proof}={}) {
+    // The port MUST authenticate an independent operator decision, bind the
+    // exact refs/action/scope, and prove conflicting executor fenced/quiescent.
+    // No caller boolean, elapsed lease, or missing response grants authority.
+    if(typeof verifyRecovery!=="function")err("LEDGER_RECOVERY_AUTH_REQUIRED");
+    const h=await loadHead({allowSuccessor:true});
+    if(!sameRef(expected,h.anchor))err("LEDGER_RECOVERY_ANCHOR_CHANGED");
+    const s=successorNode(h);
+    if(!s||!sameRef(successor,s.ref))err("LEDGER_RECOVERY_SUCCESSOR_CHANGED");
+    if(await inspect(s.node.nextId,maxSnapshotBytes))err("LEDGER_RECOVERY_MULTIPLE_UNANCHORED");
+    const context={...scope,action:"ANCHOR_EXACT_SUCCESSOR",expected:h.anchor,successor:s.ref,operationId:s.node.operationId,fence:s.node.writerFence};
+    if(await verifyRecovery(proof,clone(context))!==true)err("LEDGER_RECOVERY_AUTH_REQUIRED");
+    await verifyStages(s.node);
+    if(!sameRef(await checkpoint.read(scope),h.anchor))err("LEDGER_RECOVERY_ANCHOR_CHANGED");
+    const observed=await inspect(s.ref.id,maxSnapshotBytes);
+    if(!observed||observed.sha256!==s.ref.sha256)err("LEDGER_RECOVERY_SUCCESSOR_CHANGED");
+    try{await checkpoint.advance(scope,h.anchor,s.ref);}catch(_){}
+    if(!sameRef(await checkpoint.read(scope),s.ref))err("LEDGER_CHECKPOINT_UNKNOWN_OR_CONFLICT");
+    // This never releases a claim or re-executes backup operations.
+    return {status:"ANCHORED",ref:s.ref,claimed:s.node.claim!==null};
+  }
+  async function releaseInterrupted({expected,operationId,proof}={}) {
+    if(typeof verifyRecovery!=="function")err("LEDGER_RECOVERY_AUTH_REQUIRED");
+    const h=await loadHead();
+    if(!sameRef(expected,h.anchor)||h.node.claim===null||h.node.claim.operationId!==operationId)err("LEDGER_RECOVERY_ANCHOR_CHANGED");
+    const context={...scope,action:"RELEASE_INTERRUPTED",expected:h.anchor,operationId,fence:h.node.writerFence};
+    if(await verifyRecovery(proof,clone(context))!==true)err("LEDGER_RECOVERY_AUTH_REQUIRED");
+    await verifyStages(h.node);
+    // Release preserves every committed pending upload and exact stage ref;
+    // a later command may resume it via the existing idempotency record.
+    const next=await commit(h,{phase:"RELEASE",claim:null,operationId,writerFence:h.node.writerFence,state:h.node.state,stages:h.node.stages});
+    return {status:"RELEASED",ref:next.anchor};
+  }
+  return {readOnly,run,inspectRecovery,reconcile,releaseInterrupted};
 }
