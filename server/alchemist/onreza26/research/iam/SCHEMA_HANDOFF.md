@@ -86,3 +86,6 @@ Run https://github.com/luxhypnomaster/sulfi-hypnotherapy/actions/runs/4736269193
 
 ## Compact runtime packaging test candidate
 Add isolated jlink packaging and resource benchmark (no provider deploy). Build from pinned upstream, Java21 x86_64, explicit crypto/runtime modules, runtime jars, license and per-file SHA256 manifest. Test immutable runtime bundle in network-off/read-only Linux container with 0.25 CPU, 256 MiB cgroup memory, 512 PIDs; 256 MiB conservative laboratory ceiling, not verified actual ONREZA plan cap. Production subprocess tests denied historical official chain/wrong nonce; separately compiled test-only positive historical fixture exercises same verifier and negative nonce/revocation. Measure combined RSS, child RSS, cgroup peak, latency, artifact size and GLIBC requirements. No test fixture or historical-clock entry in runtime package. Prior 36/36 PASS. Packaging test pending.
+
+## Packaging iteration 1
+GitHub run 47365586237: Node 34/34 PASS, JVM fixture 2/2 PASS, jlink completed but packaging intentionally stopped on generated symlink; constrained container benchmark NOT_RUN. Next iteration materializes only regular-file symlinks resolving inside the bundle; external references still rejected. No security policy changes.

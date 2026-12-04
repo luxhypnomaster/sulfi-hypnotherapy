@@ -15,11 +15,19 @@ cp "$upstream/LICENSE" "$out/licenses/android-keyattestation-LICENSE"
 # Runtime validation uses actual hardware fixture, not just java -version.
 modules=java.base,java.logging,java.naming,java.management,java.security.jgss,java.security.sasl,java.xml,java.sql,java.compiler,java.net.http,jdk.crypto.ec,jdk.unsupported,jdk.zipfs
 "$JAVA_HOME/bin/jlink" --add-modules "$modules" --strip-debug --no-header-files --no-man-pages --compress=2 --output "$out/jre"
-# Ensure no external symlinks are shipped. No files need extracting on startup.
-if find "$out" -type l -print -quit | grep -q .; then
-  echo 'Unexpected symlink in runtime image; review before packaging' >&2
-  exit 1
-fi
+# jlink deduplicates legal notices using symlinks. Materialize only
+# regular files whose fully resolved targets remain inside the bundle.
+# Never copy arbitrary host files or ship a link outside the bundle.
+out=$(realpath "$out")
+while IFS= read -r -d '' link; do
+  target=$(realpath -e "$link")
+  case "$target" in
+    "$out"/*) test -f "$target" ;;
+    *) echo "External runtime symlink rejected: ${link#"$out"/}" >&2; exit 1 ;;
+  esac
+  cp --remove-destination --preserve=mode,timestamps "$target" "$link"
+done < <(find "$out" -type l -print0)
+test -z "$(find "$out" -type l -print -quit)"
 "$out/jre/bin/java" -version
 test -x "$out/jre/bin/java"
 (
