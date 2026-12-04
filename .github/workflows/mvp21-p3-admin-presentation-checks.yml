@@ -39,7 +39,10 @@ jobs:
       - uses: actions/setup-node@v4
         if: github.base_ref == 'feat/task27-p22-integration'
         with:
-          node-version: '24.19.0'
+          node-version-file: server/alchemist/onreza26/.node-version
+      - name: Verify Protocol22 runtime contract
+        run: node runtime-check.mjs --runner
+        working-directory: server/alchemist/onreza26
       - if: github.base_ref == 'feat/task27-p22-integration'
         run: npm ci --no-audit --no-fund
         working-directory: server/alchemist/onreza26
