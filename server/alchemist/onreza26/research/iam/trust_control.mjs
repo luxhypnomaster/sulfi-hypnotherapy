@@ -12,10 +12,11 @@ const accountSql=`SELECT a.uid,a.role,a.role_version,a.can_manage_subordinate_ro
 // claims. No runtime routes. Role derives from protected server owner config
 // and current SQL, never from a role or product in a request body.
 export class TrustControl {
- constructor(repository,{ownerSubjects,assertStepUp,clock=()=>Math.floor(Date.now()/1000)}) {
+ constructor(repository,{ownerSubjects,assertStepUp,assertCurrentBuildPolicy=null,clock=()=>Math.floor(Date.now()/1000)}) {
   if(!Array.isArray(ownerSubjects)||ownerSubjects.length===0||ownerSubjects.some(v=>!id(v))||
      typeof assertStepUp!=='function')throw Error('IAM_ADMIN_POLICY_REQUIRED');
-  Object.assign(this,{repository,ownerSubjects:new Set(ownerSubjects),assertStepUp,clock});
+  if(assertCurrentBuildPolicy!==null&&typeof assertCurrentBuildPolicy!=='function')throw Error('IAM_BUILD_POLICY_INVALID');
+  Object.assign(this,{repository,ownerSubjects:new Set(ownerSubjects),assertStepUp,clock,assertCurrentBuildPolicy});
  }
  role(row) {
   if(!row||row.issuer!=='https://accounts.google.com')deny();
@@ -51,7 +52,7 @@ export class TrustControl {
      (own&&(q.scope!=='LINK'||q.uid!==claims.sub||q.iid!==claims.iid)))deny('IAM_SECURITY_INVALID',422);
   return this.repository.transaction(async c=>{
    await lockSecurityRevision(c);
-   const {product}=await assertBoundSession(c,claims,this.clock());
+   const {product}=await assertBoundSession(c,claims,this.clock(),{assertCurrentBuildPolicy:this.assertCurrentBuildPolicy});
    const actor=await this.account(c,claims.sub);
    if(!own){
     if(product!=='MASTER'||!['OWNER','ADMIN'].includes(actor.effectiveRole))deny();

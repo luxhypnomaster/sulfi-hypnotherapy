@@ -12,7 +12,7 @@ const toNumber=v=>{const n=Number(v);if(v==null||!Number.isSafeInteger(n)||n<0)d
 const stateSql=`SELECT f.family_id,f.uid,f.iid,f.resume_digest,f.revoked_at,
  f.trust_revision,f.installation_generation,f.user_generation,f.key_version AS family_key_version,
  l.status,l.revision AS current_trust_revision,i.product,i.device_mode,i.key_version,
- i.public_key_spki,i.key_fingerprint,
+ i.public_key_spki,i.key_fingerprint,i.package_name,i.signer_sha256,i.verification_method,i.verification_policy_revision,
  u.blocked AS user_blocked,u.generation AS current_user_generation,
  s.blocked AS installation_blocked,s.generation AS current_installation_generation,
  a.role_version
@@ -49,14 +49,20 @@ function storedChallenge(row,record,environment,audience) {
   createdAt:toNumber(record.created_at),expiresAt:toNumber(record.expires_at)};
 }
 export class ResumeRepository {
- constructor(repository,{environment,audience,clock=()=>Math.floor(Date.now()/1000)}) {
+ constructor(repository,{environment,audience,assertCurrentBuildPolicy=null,clock=()=>Math.floor(Date.now()/1000)}) {
   if(!validId(environment)||!validId(audience))throw Error('IAM_ENVIRONMENT_REQUIRED');
-  Object.assign(this,{repository,environment,audience,clock});
+  if(assertCurrentBuildPolicy!==null&&typeof assertCurrentBuildPolicy!=='function')throw Error('IAM_BUILD_POLICY_INVALID');
+  Object.assign(this,{repository,environment,audience,clock,assertCurrentBuildPolicy});
+ }
+ async assertBuild(c,row){
+  if(this.assertCurrentBuildPolicy!==null&&await this.assertCurrentBuildPolicy(c,{product:row.product,
+   keyFingerprint:row.key_fingerprint,packageName:row.package_name,signerSha256:row.signer_sha256,
+   method:row.verification_method,policyRevision:Number(row.verification_policy_revision)})!==true)denied();
  }
  async issue({familyId,secret}) {
   if(!validId(familyId))denied();
   return this.repository.transaction(async c=>{
-   const row=(await c.query(stateSql,[familyId])).rows[0];active(row,secret);
+   const row=(await c.query(stateSql,[familyId])).rows[0];active(row,secret);await this.assertBuild(c,row);
    const now=this.clock();
    const old=(await c.query('SELECT * FROM p22_stage26.iam_resume_challenges WHERE family_id=$1 FOR UPDATE',[familyId])).rows[0];
    if(old && old.consumed_at==null && old.environment===this.environment && old.audience===this.audience &&
@@ -77,7 +83,7 @@ export class ResumeRepository {
  async consume({familyId,challengeId,secret,signature}) {
   if(!validId(familyId)||!validId(challengeId))denied();
   return this.repository.transaction(async c=>{
-   const row=(await c.query(stateSql,[familyId])).rows[0];active(row,secret);
+   const row=(await c.query(stateSql,[familyId])).rows[0];active(row,secret);await this.assertBuild(c,row);
    const record=(await c.query('SELECT * FROM p22_stage26.iam_resume_challenges WHERE family_id=$1 AND challenge_id=$2 FOR UPDATE',[familyId,challengeId])).rows[0];
    if(!record||record.consumed_at!=null)denied();
    const challenge=storedChallenge(row,record,this.environment,this.audience);

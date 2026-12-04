@@ -56,17 +56,18 @@ function checkSignature(row,ch,idToken,signature){
 // Isolated implementation. Actual critical-operation policy must select which
 // actions require this proof and any additional MFA/user-presence requirements.
 export class StepUpRepository {
- constructor(repository,{environment,audience,googleAudience,verifyGoogle,admitAttempt,clock=()=>Math.floor(Date.now()/1000)}){
+ constructor(repository,{environment,audience,googleAudience,verifyGoogle,admitAttempt,assertCurrentBuildPolicy=null,clock=()=>Math.floor(Date.now()/1000)}){
   if(!id(environment)||!id(audience)||typeof googleAudience!=='string'||!googleAudience||
      typeof verifyGoogle!=='function'||typeof admitAttempt!=='function')throw Error('IAM_STEPUP_ADAPTERS_REQUIRED');
-  Object.assign(this,{repository,environment,audience,googleAudience,verifyGoogle,admitAttempt,clock});
+  if(assertCurrentBuildPolicy!==null&&typeof assertCurrentBuildPolicy!=='function')throw Error('IAM_BUILD_POLICY_INVALID');
+  Object.assign(this,{repository,environment,audience,googleAudience,verifyGoogle,admitAttempt,clock,assertCurrentBuildPolicy});
  }
  async issue(claims,action){
   const actionHash=actionDigest(action);
   if(await this.admitAttempt({phase:'issue',sid:claims?.sid})!==true)deny();
   return this.repository.transaction(async c=>{
    const now=this.clock();
-   if((await assertBoundSession(c,claims,now)).product!=='MASTER')deny();
+   if((await assertBoundSession(c,claims,now,{assertCurrentBuildPolicy:this.assertCurrentBuildPolicy})).product!=='MASTER')deny();
    const s=await one(c,'SELECT expires_at FROM '+S+'sessions WHERE sid=$1',[claims.sid]);
    const expiresAt=Math.min(now+180,Number(s.expires_at));
    if(expiresAt<=now)deny();
@@ -94,7 +95,7 @@ export class StepUpRepository {
   const actionHash=actionDigest(action);
   const loaded=await this.repository.transaction(async c=>{
    const now=this.clock();
-   if((await assertBoundSession(c,claims,now)).product!=='MASTER')deny();
+   if((await assertBoundSession(c,claims,now,{assertCurrentBuildPolicy:this.assertCurrentBuildPolicy})).product!=='MASTER')deny();
    const row=await one(c,'SELECT * FROM '+S+'iam_stepup_challenges WHERE challenge_id=$1',[challengeId]);
    const ch=challenge(row,claims,this.environment,this.audience,actionHash,now);
    const key=await ownerKey(c,claims);checkSignature(key,ch,idToken,signature);return {ch,subject:key.subject};
@@ -106,7 +107,7 @@ export class StepUpRepository {
    const now=this.clock();
    if(currentClaims.sid!==claims.sid||currentClaims.sub!==claims.sub||currentClaims.iid!==claims.iid||
       currentClaims.rv!==claims.rv||actionDigest(currentAction)!==actionHash||
-      (await assertBoundSession(c,currentClaims,now)).product!=='MASTER')deny();
+      (await assertBoundSession(c,currentClaims,now,{assertCurrentBuildPolicy:this.assertCurrentBuildPolicy})).product!=='MASTER')deny();
    const row=await one(c,'SELECT * FROM '+S+'iam_stepup_challenges WHERE challenge_id=$1 FOR UPDATE',[challengeId]);
    const ch=challenge(row,currentClaims,this.environment,this.audience,actionHash,now);
    if(JSON.stringify(transcript(ch))!==JSON.stringify(transcript(loaded.ch)))deny();

@@ -7,6 +7,7 @@ import {EnrollmentRepository} from './enrollment_repository.mjs';
 import {TrustControl} from './trust_control.mjs';
 import {RenewableTokenCodec,RenewableCatalogRepository} from './renewable_token.mjs';
 import {RenewableGateway} from './renewable_gateway.mjs';
+import {AndroidBuildPolicy,androidAttestationMethod} from './android_build_policy.mjs';
 import {createRenewableHttpHandler} from './renewable_http.mjs';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
@@ -321,4 +322,29 @@ test('isolated HTTP server authenticates and rate limits real JSON requests with
  const blocked=await call('/_iam/r1/enroll/challenge',{purpose:'REGISTER',iid:'third',product:'CLIENT'},{headers:{'X-Forwarded-For':'4.3.2.1'}});
  assert.equal(blocked.status,429);
  assert.equal(blocked.body.error,'IAM_RATE_LIMITED');
+});
+
+test('current protected signer withdrawal denies enrolled sessions, renewal and new account links without altering R1',async t=>{
+ const f=await fixture(t);f.setSubject('owner');
+ const rule={product:'MASTER',packageName:'synthetic.master',signerSha256:'a'.repeat(64),minVersionCode:'1'};
+ let policy=new AndroidBuildPolicy({revision:1,builds:[rule]});
+ const current=(c,e)=>policy.assertCurrent(c,e);
+ f.service.assertCurrentBuildPolicy=current;
+ const originalVerifier=f.service.verifyAttestation;
+ f.service.verifyAttestation=async q=>({...await originalVerifier(q),method:androidAttestationMethod});
+ const ch=await f.service.issue({purpose:'REGISTER',iid:'i',product:'MASTER'}),input=f.proof(ch);
+ const registered=await f.service.complete(input);
+ const claims=f.claims(registered.session);
+ const now=101,clock=()=>now;
+ const resume=new ResumeRepository(f.repository,{environment:'test',audience:'p22',clock,assertCurrentBuildPolicy:current});
+ const catalog=new RenewableCatalogRepository(f.repository,{ownerSubjects:['owner'],clock,assertCurrentBuildPolicy:current});
+ assert.equal((await f.repository.transaction(c=>catalog.actor(c,{...claims,product:'MASTER'}))).role,'OWNER');
+ const challenge=await resume.issue({familyId:registered.familyId,secret:input.secret});
+ const link=await f.service.issue({purpose:'LINK',iid:'i',product:'MASTER'});
+ policy=new AndroidBuildPolicy({revision:2,builds:[{...rule,signerSha256:'b'.repeat(64)}]});
+ await assert.rejects(f.repository.transaction(c=>catalog.actor(c,{...claims,product:'MASTER'})),{code:'SESSION_REVOKED'});
+ await assert.rejects(resume.issue({familyId:registered.familyId,secret:input.secret}),{code:'IAM_RESUME_DENIED'});
+ await assert.rejects(resume.consume({familyId:registered.familyId,secret:input.secret,challengeId:challenge.challengeId,
+  signature:sign('sha256',resumeTranscript(challenge),f.privateKey).toString('base64url')}),{code:'IAM_RESUME_DENIED'});
+ await assert.rejects(f.service.complete(f.proof(link)));
 });
