@@ -5,13 +5,15 @@ import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {EnrollmentRepository} from './enrollment_repository.mjs';
 import {TrustControl} from './trust_control.mjs';
+import {StepUpRepository,stepUpProofBytes} from './stepup_repository.mjs';
+import {AuthRateGate} from './auth_rate_gate.mjs';
 import {ResumeRepository} from './resume_repository.mjs';
 import {assertBoundSession} from './bound_session.mjs';
 import {enrollmentProofBytes} from './enrollment_crypto.mjs';
 import {opaqueProof,parseInstallationKey,resumeTranscript} from './resume_crypto.mjs';
 async function fixture(t){
  const db=new PGlite(); t.after(()=>db.close());
- for(const file of ['../../sql/001_staging.sql','../../sql/003_installation_authority.sql','./009_iam_trust_preview.sql','./010_iam_cutover_preview.sql'])
+ for(const file of ['../../sql/001_staging.sql','../../sql/003_installation_authority.sql','./009_iam_trust_preview.sql','./010_iam_cutover_preview.sql','./012_iam_auth_ephemeral_preview.sql'])
   await db.exec(await readFile(new URL(file,import.meta.url),'utf8'));
  const repository={async transaction(fn){await db.exec('BEGIN ISOLATION LEVEL SERIALIZABLE');try{const r=await fn(db);await db.exec('COMMIT');return r;}catch(e){await db.exec('ROLLBACK');throw e;}}};
  const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
@@ -118,4 +120,38 @@ test('OWNER can block user and link; no stale grants after unblock; CLIENT and m
  await assert.rejects(f.service.issue({purpose:'LINK',iid:'target_i',product:'CLIENT'}));
  await ctl.mutate(ownerClaims,{scope:'INSTALLATION',action:'UNBLOCK',iid:'target_i',expectedVersion:'2'});
  await assert.rejects(assertBoundSession(f.db,f.claims(fresh.session),101));
+});
+
+test('step-up proof is bound to the exact action and consumed in the successful mutation only',async t=>{
+ const f=await fixture(t);f.setSubject('owner');
+ const owner=await f.service.complete(f.proof(await f.service.issue({purpose:'REGISTER',iid:'i',product:'MASTER'})));
+ await f.db.exec("INSERT INTO p22_stage26.identities VALUES ('target','https://accounts.google.com','target'); INSERT INTO p22_stage26.authority(uid) VALUES ('target')");
+ const claims=f.claims(owner.session);
+ const q={scope:'USER',action:'BLOCK',uid:'target',expectedVersion:'1'};
+ const audience='synthetic.apps.googleusercontent.com';
+ const step=new StepUpRepository(f.repository,{environment:'test',audience:'p22',googleAudience:audience,clock:()=>101,
+  admitAttempt:async()=>true,verifyGoogle:async({expectedNonce})=>({iss:'https://accounts.google.com',aud:audience,sub:'owner',
+   nonce:expectedNonce,emailVerified:true,iat:100,exp:700})});
+ const ch=await step.issue(claims,q),idToken='test.jwt.token';
+ const signature=sign('sha256',stepUpProofBytes(ch,idToken),f.privateKey).toString('base64url');
+ const proof={challengeId:ch.challengeId,idToken,signature};
+ await assert.rejects(step.prepare(claims,{...q,action:'UNBLOCK'},proof),{code:'IAM_STEP_UP_REQUIRED'});
+ const consume=await step.prepare(claims,q,proof);
+ await assert.rejects(f.repository.transaction(async c=>{await consume(c,claims,q);throw Error('rollback');}),/rollback/);
+ const ctl=new TrustControl(f.repository,{ownerSubjects:['owner'],assertStepUp:consume,clock:()=>101});
+ assert.equal((await ctl.mutate(claims,q)).changed,true);
+ await assert.rejects(f.repository.transaction(c=>consume(c,claims,q)),{code:'IAM_STEP_UP_REQUIRED'});
+});
+test('auth rate windows persist rejected attempts, bound peer allocation and reset on next window',async t=>{
+ const f=await fixture(t);let now=100;
+ const gate=new AuthRateGate(f.repository,{key:Buffer.alloc(32,7),clock:()=>now,
+  policies:{ENROLL_ISSUE:{windowSec:60,perPeer:2,global:4}}});
+ assert.equal(await gate.admit('ENROLL_ISSUE','peer-a'),true);
+ assert.equal(await gate.admit('ENROLL_ISSUE','peer-a'),true);
+ assert.equal(await gate.admit('ENROLL_ISSUE','peer-a'),false);
+ assert.equal(await gate.admit('ENROLL_ISSUE','peer-b'),true);
+ assert.equal(await gate.admit('ENROLL_ISSUE','peer-c'),false);
+ const rows=(await f.db.query('SELECT bucket_hash,attempts FROM p22_stage26.iam_rate_windows')).rows;
+ assert.equal(rows.length,3);assert.ok(rows.every(r=>/^[a-f0-9]{64}$/.test(r.bucket_hash)));
+ now=120;assert.equal(await gate.admit('ENROLL_ISSUE','peer-a'),true);
 });
