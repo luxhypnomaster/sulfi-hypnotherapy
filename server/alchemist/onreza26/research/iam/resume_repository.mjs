@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {insertBoundAccess} from './issue_access.mjs';
 import {checkResumeSecret,newResumeChallenge,verifyResumeProof} from './resume_crypto.mjs';
 
 // Isolated repository slice. No runtime routes or token issuance are enabled.
@@ -88,17 +88,8 @@ export class ResumeRepository {
     AND created_at<=$3 AND expires_at>$3 RETURNING challenge_id`,[familyId,challengeId,now]);
    if(result.rows.length!==1)denied();
    // Both the challenge consume and the new session commit atomically.
-   const sid=randomUUID(), expiresAt=now+300, roleVersion=toNumber(row.role_version);
-   if(roleVersion<1)denied();
-   await c.query(`INSERT INTO p22_stage26.sessions
-    (sid,uid,iid,request_id,expires_at,role_version,scopes,installation_generation)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-    [sid,row.uid,row.iid,challengeId,expiresAt,roleVersion,JSON.stringify(['client:public']),row.installation_generation]);
-   await c.query('INSERT INTO p22_stage26.iam_access_bindings(sid,family_id,uid,iid) VALUES($1,$2,$3,$4)',
-    [sid,row.family_id,row.uid,row.iid]);
-   // Internal descriptor only. Existing runtime token signer and every endpoint
-   // must use the bound-session security check before enabling this route.
-   return {sid,uid:row.uid,iid:row.iid,product:row.product,roleVersion,expiresAt,scopes:['client:public']};
+   return insertBoundAccess(c,{uid:row.uid,iid:row.iid,product:row.product,familyId:row.family_id,
+    roleVersion:row.role_version,installationGeneration:row.installation_generation,requestId:challengeId,now});
   });
  }
 }
