@@ -13,9 +13,9 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
   const incident=(s,ref)=>{const i=s.incidents.find(i=>i.ref===ref);check(i,"INCIDENT_UNKNOWN");return i};
   const incidentScopeEqual=(a,b)=>a&&b&&c.digest(a)===c.digest(b);
   const scopes=(s,m)=>s.intents.filter(n=>n!==m&&active.has(findJob(s,n).status)&&n.intent.conflictDomainRefs.some(d=>m.intent.conflictDomainRefs.includes(d)));
-  function empty(){return {version:2,revision:0,lastAt:0,coordinatorEpoch,queue:core.emptyState(),intents:[],incidents:[],events:[],journal:journal.empty()}}
+  function empty(){return {version:2,revision:0,lastAt:0,coordinatorEpoch,queue:core.emptyState(),intents:[],incidents:[],observations:[],events:[],journal:journal.empty()}}
   function validate(s){
-    check(s&&s.version===2&&nat(s.revision)&&nat(s.lastAt)&&s.coordinatorEpoch===coordinatorEpoch&&Array.isArray(s.intents)&&s.intents.length<=64&&Array.isArray(s.incidents)&&s.incidents.length<=32&&Array.isArray(s.events)&&s.events.length<=256&&Array.isArray(s.queue?.jobs)&&s.queue.jobs.length===s.intents.length,"CF1_STATE");
+    check(s&&s.version===2&&nat(s.revision)&&nat(s.lastAt)&&s.coordinatorEpoch===coordinatorEpoch&&Array.isArray(s.intents)&&s.intents.length<=64&&Array.isArray(s.incidents)&&s.incidents.length<=32&&Array.isArray(s.observations)&&s.observations.length<=64&&Array.isArray(s.events)&&s.events.length<=256&&Array.isArray(s.queue?.jobs)&&s.queue.jobs.length===s.intents.length,"CF1_STATE");
     journal.verify(s.journal);core.validateState(s.queue);
     check(new Set(s.intents.map(m=>m.intent.operationId)).size===s.intents.length&&new Set(s.intents.map(m=>m.jobId)).size===s.intents.length&&new Set(s.incidents.map(i=>i.ref)).size===s.incidents.length&&new Set(s.events.map(e=>e.eventId)).size===s.events.length,"STATE_ID_CONFLICT");
     const requestIds=new Set(),fences=new Set();
@@ -31,6 +31,10 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
       if(["QUEUED","CANCELLED"].includes(j.status))check(j.fence===null&&m.sendAt===null&&m.requestId===null,"STATE_UNSENT");
       if(["PASS","FAIL"].includes(j.status)){const r=c.receipt(m.finalReceipt);check(r.operationId===i.operationId&&r.intentFingerprint===intentFingerprint&&r.fence===j.fence&&r.outcome===j.status&&r.safeReleaseProofRef!==null&&j.receipt?.receiptId===r.receiptId,"STATE_FINAL")}
       if(m.incidentRef){const ir=incident(s,m.incidentRef);check(i.operationId===c.recoveryId(ir.state.scope,m.attempt)&&m.localAttemptId===ir.state.scope.incidentId+"-attempt-"+m.attempt,"STATE_INCIDENT_REF");}
+      if(i.operationType==="backup.tick"&&i.mode==="AUTO"){
+        check(m.scheduleBinding&&m.scheduleBinding.scope&&c.sameScope(m.scheduleBinding.scope,i)&&m.scheduleBinding.policyRevision===i.policyRevision&&m.scheduleBinding.dueAt===i.requestedAt&&i.operationId==="op-"+c.digest({kind:"backup",scope:m.scheduleBinding.scope,scheduleId:m.scheduleBinding.scheduleId,occurrenceKey:m.scheduleBinding.occurrenceKey}),"STATE_BACKUP_BINDING");
+        c.occurrence(m.scheduleBinding);
+      }else check(m.scheduleBinding===null,"STATE_BACKUP_BINDING");
     }
     for(const ir of s.incidents){
       check(ir.ref==="inc-"+c.digest({incidentId:ir.state.scope.incidentId,serverId:ir.state.scope.serverId,environment:ir.state.scope.environment})&&Array.isArray(ir.state.attempts)&&ir.state.attempts.length<=3&&ir.state.lastAt<=s.lastAt,"STATE_INCIDENT");
@@ -60,14 +64,14 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
     return {...scope,...result,observedAt:relevant.length?Math.min(...relevant.map(x=>x.observedAt)):now,validUntil:relevant.length?Math.min(...relevant.map(x=>x.validUntil)):now};
   }
   function policyCandidate(i,now){const d=verifiedDiagnosis(i.state.scope,now,i.state.nextAt??now);return {diagnosis:d,candidate:policy.evaluate(i.state,now,d)}}
-  function enqueue(s,i,now,incidentRef=null,attempt=null,localAttemptId=null){
+  function enqueue(s,i,now,incidentRef=null,attempt=null,localAttemptId=null,scheduleBinding=null){
     currentProfile(i);const a=auth(i,"ENQUEUE",now),old=s.intents.find(m=>m.intent.operationId===i.operationId);
-    if(old){check(old.intent.intentFingerprint===i.intentFingerprint&&old.incidentRef===incidentRef&&old.attempt===attempt,"INTENT_CONFLICT");return {kind:"EXISTS",operationId:i.operationId}}
+    if(old){check(old.intent.intentFingerprint===i.intentFingerprint&&old.incidentRef===incidentRef&&old.attempt===attempt&&c.digest(old.scheduleBinding)===c.digest(scheduleBinding),"INTENT_CONFLICT");return {kind:"EXISTS",operationId:i.operationId}}
     check(s.intents.length<64&&s.journal.records.length<180,"ADMISSION_CAPACITY");
     check(i.requestedAt<=now,"FUTURE_INTENT");
     const r=request(i);
     const j=queueApply(s,{type:"ENQUEUE",request:r},{authority:{...r,verified:true,principalRef:i.initiatorRef,mode:i.mode,role:a.role,policyAdmitted:i.mode==="AUTO",recoveryAdmitted:i.operationType==="recovery.redeploy",policyRevision:i.policyRevision,expiresAt:a.expiresAt}},now);
-    s.intents.push({intent:i,jobId:j.id,incidentRef,attempt,localAttemptId,executorId:null,requestId:null,authorityRevisionRef:null,sendAt:null,runRef:null,provider:null,pendingReceipt:null,finalReceipt:null});
+    s.intents.push({intent:i,jobId:j.id,incidentRef,attempt,localAttemptId,scheduleBinding,executorId:null,requestId:null,authorityRevisionRef:null,sendAt:null,runRef:null,provider:null,pendingReceipt:null,finalReceipt:null});
     return {kind:"QUEUED",operationId:i.operationId};
   }
   function verifiedOperator(i,action,now,until){
@@ -82,7 +86,16 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
   function transition(state,cmd,now,expectedRevision){
     validate(state);check(nat(now)&&now>=state.lastAt&&expectedRevision===state.revision&&cmd&&typeof cmd.kind==="string","CF1_REVISION");
     const s=copy(state);s.lastAt=now;let out,summary={kind:cmd.kind,at:now},changed=true;
-    if(cmd.kind==="OPEN_INCIDENT"){
+    if(cmd.kind==="OBSERVE_HEALTH"){
+      const v=cmd.scope,p=profile(v);
+      check(v&&Object.keys(v).length===3&&p.allowedTargetRefs.includes(v.targetRef),"OBSERVATION_SCOPE");
+      c.scope({serverId:v.serverId,environment:v.environment});
+      const d=verifiedDiagnosis(v,now,0),ref="health-"+c.digest(v);
+      const old=s.observations.findIndex(x=>x.ref===ref);
+      const row={ref,scope:copy(v),classification:d.classification,scenarioCode:d.scenarioCode,evidenceRefs:d.evidenceRefs,coverage:d.coverage,required:d.required,observedAt:d.observedAt,validUntil:d.validUntil};
+      if(old<0){check(s.observations.length<64,"OBSERVATION_CAPACITY");s.observations.push(row)}else s.observations[old]=row;
+      out={kind:"HEALTH_OBSERVED",observation:row};summary={...summary,observation:row};
+    }else if(cmd.kind==="OPEN_INCIDENT"){
       const v=cmd.scope,ref="inc-"+c.digest({incidentId:v.incidentId,serverId:v.serverId,environment:v.environment}),p=profile(v);
       check(p.allowedTargetRefs.includes(v.targetRef)&&p.capabilities["recovery.redeploy"]==="SUPPORTED","INCIDENT_PROFILE");
       const old=s.incidents.find(i=>i.ref===ref);
@@ -123,14 +136,21 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
       const due=schedule.dueProjection(projection,now);
       check(due.kind==="DUE"&&c.sameScope(due.occurrence.scope,p)&&due.occurrence.scheduleId===cmd.scheduleId,"BACKUP_NOT_DUE");
       const i=c.intent({contractVersion:1,operationId:due.operationId,operationType:"backup.tick",...due.occurrence.scope,profileRevision:p.profileRevision,conflictDomainRefs:p.conflictDomainRefs,targetRef:due.targetRef,reasonCode:"DUE",requestedAt:due.occurrence.dueAt,initiatorRef:cmd.initiatorRef,mode:"AUTO",policyRevision:due.occurrence.policyRevision},p);
-      out=enqueue(s,i,now);summary={...summary,operationId:i.operationId,intent:i,occurrence:due.occurrence,proofRef:due.proofRef};if(out.kind==="EXISTS")changed=false;
+      out=enqueue(s,i,now,null,null,null,due.occurrence);summary={...summary,operationId:i.operationId,intent:i,occurrence:due.occurrence,proofRef:due.proofRef};if(out.kind==="EXISTS")changed=false;
     }else if(cmd.kind==="ENQUEUE"){
-      const i=c.intent(cmd.intent,profile(cmd.intent));check(i.operationType!=="recovery.redeploy"&&i.operationType!=="diagnostic.check","USE_DEDICATED_PATH");
+      const i=c.intent(cmd.intent,profile(cmd.intent));check(i.operationType!=="recovery.redeploy"&&i.operationType!=="diagnostic.check"&&!(i.operationType==="backup.tick"&&i.mode==="AUTO"),"USE_DEDICATED_PATH");
       out=enqueue(s,i,now);summary={...summary,operationId:i.operationId,intent:i};if(out.kind==="EXISTS")changed=false;
     }else if(cmd.kind==="CLAIM"||cmd.kind==="BEGIN_SEND"||cmd.kind==="REQUEUE_PREPARED"||cmd.kind==="POLL_RESERVE"||cmd.kind==="MARK_UNKNOWN"){
       const m=findMeta(s,cmd.operationId),j=findJob(s,m),i=m.intent;summary={...summary,operationId:i.operationId};
       if(cmd.kind==="CLAIM"||cmd.kind==="BEGIN_SEND"){
         currentProfile(i);const a=auth(i,cmd.kind,now),e=executor(cmd.kind==="CLAIM"?cmd.executorId:m.executorId);
+        if(m.scheduleBinding){
+          const projection=ports?.backup?.readDue?.(copy(m.scheduleBinding.scope),m.scheduleBinding.scheduleId,now);
+          check(projection,"BACKUP_DUE_RECHECK_DENIED");
+          const d=schedule.dueProjection(projection,now);
+          check(d.kind==="DUE"&&d.operationId===i.operationId&&d.targetRef===i.targetRef&&c.digest(d.occurrence)===c.digest(m.scheduleBinding),"BACKUP_DUE_RECHECK_DENIED");
+          summary={...summary,backupProofRef:d.proofRef};
+        }
         check(e.capabilityStatus==="SUPPORTED"&&e.observedAt<=now&&e.validUntil>now&&e.allowedOperations.includes(i.operationType),"EXECUTOR_UNAVAILABLE");
         check(scopes(s,m).length===0,"CONFLICT_DOMAIN_BUSY");
         let incidentRow,diag;
@@ -235,5 +255,14 @@ export function createCf1Coordinator({contract:c,core,policy,diagnostics,journal
     validate(s);const i=incident(s,ref);
     return {incidentRef:ref,scope:copy(i.state.scope),phase:i.state.phase,hold:i.state.hold,nextRecoveryAt:i.state.nextAt,attempts:copy(i.state.attempts),diagnosticRefs:copy(i.diagnosticRefs),notifications:notices?notices.project(i,now):[],history:copy(i.state.history)};
   }
-  return {empty,validate,transition,apply,wakes,report};
+  function status(s,now){
+    validate(s);check(nat(now),"STATUS_CLOCK");
+    return {observedAt:now,servers:profileList.flatMap(p=>p.allowedTargetRefs.map(targetRef=>{
+      const o=s.observations.find(x=>c.sameScope(x.scope,p)&&x.scope.targetRef===targetRef);
+      const fresh=o&&o.observedAt<=now&&o.validUntil>now;
+      const jobs=s.intents.filter(m=>c.sameScope(m.intent,p)).map(m=>({operationId:m.intent.operationId,mode:c.operationMode(m.intent.operationType),phase:findJob(s,m).status}));
+      return {serverId:p.serverId,environment:p.environment,targetRef,classification:fresh?o.classification:"UNKNOWN",scenarioCode:fresh?o.scenarioCode:"UNASSESSED_OR_STALE",lastObservation:o?copy(o):null,healthScore:null,recoveryComplexity:null,jobs};
+    })),executors:executorList.map(e=>({executorId:e.executorId,platform:e.platform,capabilityStatus:e.observedAt<=now&&e.validUntil>now?e.capabilityStatus:"STALE",observedAt:e.observedAt,actualAvailability:"UNKNOWN"}))};
+  }
+  return {empty,validate,transition,apply,wakes,report,status};
 }

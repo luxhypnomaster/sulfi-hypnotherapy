@@ -30,7 +30,7 @@ function fixture(){
  const apply=(cmd,now=T)=>a.apply(store,cmd,now,s.revision);
  return {a,apply,get s(){return store.read()},setDiagnosis:x=>diagnosis=x,setAllow:x=>allow=x,setSafe:x=>safe=x,setArchived:x=>archived=x,setCas:x=>cas=x,setLost:x=>loseReadback=x,setBackup:x=>backupProjection=x,store};
 }
-function intent(serverId,operationId,operationType='backup.tick'){return {contractVersion:1,operationId,operationType,...(operationType==='planned.update'?{releaseSha:'b'.repeat(40)}:{}),serverId,environment:'test',profileRevision:1,conflictDomainRefs:[serverId==='s3'?'other-db':'shared-db'],targetRef:'target',reasonCode:'DUE',requestedAt:T,initiatorRef:'scheduler',mode:'AUTO',policyRevision:1}}
+function intent(serverId,operationId,operationType='backup.tick'){return {contractVersion:1,operationId,operationType,...(operationType==='planned.update'?{releaseSha:'b'.repeat(40)}:{}),serverId,environment:'test',profileRevision:1,conflictDomainRefs:[serverId==='s3'?'other-db':'shared-db'],targetRef:'target',reasonCode:'DUE',requestedAt:T,initiatorRef:'scheduler',mode:'MANUAL',policyRevision:1}}
 function send(f,op,at=T){const claim=f.apply({kind:'CLAIM',operationId:op,executorId:'exec'},at);return f.apply({kind:'BEGIN_SEND',operationId:op,fence:claim.fence,requestId:'req-'+op},at)}
 const run={platform:'GITHUB',projectRef:'repo',workflowRunId:'run',runAttempt:1,jobId:'job'};
 function event(f,op,seq,type,payload,at=T+M,eventId='ev-'+op+'-'+seq){const m=f.s.intents.find(x=>x.intent.operationId===op),job=f.s.queue.jobs.find(x=>x.id===m.jobId);return {contractVersion:1,eventId,operationId:op,requestId:m.requestId,...(m.intent.incidentId?{incidentId:m.intent.incidentId}:{}),serverId:m.intent.serverId,environment:m.intent.environment,coordinatorEpoch:1,fence:job.fence,sourceRef:'exec',sourceEpoch:1,sourceSequence:seq,eventType:type,observedAt:at,emittedAt:at,payload,payloadFingerprint:c.digest(payload)}}
@@ -201,4 +201,25 @@ test('independent checkpoint and archived journal chain: stale or altered snapsh
 test('planned update must pin an exact release; bare planned intent denied',()=>{
  const f=fixture();const i=intent('s1','update','planned.update');delete i.releaseSha;
  assert.throws(()=>f.apply({kind:'ENQUEUE',intent:i}),/CF1_RECOVERY_FIELDS/);
+});
+
+test('automatic backup is admitted from P22 due proof only and rechecked immediately before send',()=>{
+ const f=fixture(),scope={serverId:'s1',environment:'test'},occurrence=schedule.dailyOccurrence({scheduleId:'night',scope,localDate:'2026-12-04',localMinute:300,deadlineMinutes:60,policyRevision:1});
+ assert.throws(()=>f.apply({kind:'ENQUEUE',intent:{...intent('s1','auto'),mode:'AUTO'}}),/USE_DEDICATED_PATH/);
+ const proj={occurrence,validUntil:T+H,operationType:'backup.tick',targetRef:'target',proofRef:'due-proof'};
+ f.setBackup(proj);const op=f.apply({kind:'PLAN_BACKUP',scope,scheduleId:'night',initiatorRef:'scheduler'}).operationId;
+ const p=f.apply({kind:'CLAIM',operationId:op,executorId:'exec'});
+ f.setBackup(null);assert.throws(()=>f.apply({kind:'BEGIN_SEND',operationId:op,fence:p.fence,requestId:'req-'+op}),/BACKUP_DUE_RECHECK_DENIED/);
+ assert.equal(f.s.queue.jobs[0].status,'PREPARED');
+ f.setBackup(proj);assert.equal(f.apply({kind:'BEGIN_SEND',operationId:op,fence:p.fence,requestId:'req-'+op}).kind,'SEND_RESERVED_CONTROLLED');
+});
+test('MASTER status distinguishes fresh diagnostic evidence, staleness and executor capability',()=>{
+ const f=fixture(),scope={serverId:'s1',environment:'test',targetRef:'target'};
+ assert.equal(f.a.status(f.s,T).servers[0].classification,'UNKNOWN');
+ f.apply({kind:'OBSERVE_HEALTH',scope});assert.equal(f.a.status(f.s,T).servers[0].classification,'CONFIRMED_REDEPLOY_SAFE');
+ assert.equal(f.a.status(f.s,T+M).servers[0].classification,'UNKNOWN');
+ f.setDiagnosis('PASS');f.apply({kind:'OBSERVE_HEALTH',scope},T+M);
+ assert.equal(f.a.status(f.s,T+M).servers[0].classification,'HEALTHY');
+ assert.equal(f.a.status(f.s,T+M).executors[0].actualAvailability,'UNKNOWN');
+ assert.equal(f.a.status(f.s,T+M).servers[0].healthScore,null);
 });
