@@ -11,14 +11,14 @@ const pos=x=>nat(x)&&x>0;
 const exact=(x,ks)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
 const digest=x=>wire.digest(x);
 export const signingInput=(kind,value)=>wire.canonical(['ALCHEMIC-S2-AUTHORITY-EVIDENCE',1,kind,value]);
-function authenticated(packet,kind,pem){
+export function authenticated(packet,kind,pem){
  check(exact(packet,['value','signature'])&&typeof packet.signature==='string'&&/^[A-Za-z0-9_-]{342,684}$/.test(packet.signature),'S2AE_PACKET');
  const key=createPublicKey(pem);fingerprint(pem);
  const sig=Buffer.from(packet.signature,'base64url');
  check(sig.toString('base64url')===packet.signature&&sig.length===key.asymmetricKeyDetails.modulusLength/8&&verify('RSA-SHA256',Buffer.from(signingInput(kind,packet.value)),key,sig),'S2AE_SIGNATURE');
  return packet.value;
 }
-function fresh(v,now){
+export function fresh(v,now){
  check(nat(now)&&nat(v.issuedAt)&&pos(v.expiresAt)&&v.issuedAt<=now&&now<v.expiresAt&&v.expiresAt-v.issuedAt<=30,'S2AE_FRESHNESS');
 }
 function head(h){
