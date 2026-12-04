@@ -13,7 +13,7 @@ async function fixture(t) {
 }
 const count=async(db,table)=>Number((await db.query('SELECT count(*) AS n FROM p22_stage26.'+table)).rows[0].n);
 async function register(db,iid,product,mode,hex) {
- await db.query("INSERT INTO p22_stage26.iam_installation_identity(iid,product,device_mode,key_id,public_key_spki,key_fingerprint,verified_at) VALUES($1,$2,$3,$4,$5,$6,CURRENT_TIMESTAMP)",[iid,product,mode,'key-'+iid,new Uint8Array([1,2,3]),hex.repeat(64)]);
+ await db.query("INSERT INTO p22_stage26.iam_installation_identity(iid,product,device_mode,key_id,public_key_spki,key_fingerprint,verification_method,verification_policy_revision,package_name,signer_sha256,verified_at) VALUES($1,$2,$3,$4,$5,$6,'synthetic',1,'synthetic.package',$6,CURRENT_TIMESTAMP)",[iid,product,mode,'key-'+iid,new Uint8Array([1,2,3]),hex.repeat(64)]);
 }
 async function link(db,uid,iid,product,mode) {
  await db.query("INSERT INTO p22_stage26.iam_trust_links(uid,iid,product,device_mode,status,confirmed_at) VALUES($1,$2,$3,$4,'ACTIVE',CURRENT_TIMESTAMP)",[uid,iid,product,mode]);
@@ -82,4 +82,15 @@ test('access session cannot be bound to another user or installation',async t=>{
  await assert.rejects(db.exec("INSERT INTO p22_stage26.iam_access_bindings VALUES ('sb','fa','a','pro')"));
  await db.exec("INSERT INTO p22_stage26.iam_access_bindings VALUES ('sa','fa','a','pro')");
  assert.equal(await count(db,'iam_access_bindings'),1);
+});
+
+test('security revisions are unique when present; enrollment challenge and key provenance are constrained',async t=>{
+ const db=await fixture(t); await migrate(db);
+ await db.exec("INSERT INTO p22_stage26.iam_security_state VALUES ('global',1,CURRENT_TIMESTAMP)");
+ await db.exec("INSERT INTO p22_stage26.iam_security_events(event_id,event_type,security_revision,reason_code) VALUES ('e1','REVOKE',1,'synthetic'),('e2','AUDIT',NULL,'synthetic')");
+ await assert.rejects(db.exec("INSERT INTO p22_stage26.iam_security_events(event_id,event_type,security_revision,reason_code) VALUES ('e3','REVOKE',1,'synthetic')"));
+ const id='A'.repeat(43),nonce='B'.repeat(43);
+ await assert.rejects(db.query("INSERT INTO p22_stage26.iam_enrollment_challenges(challenge_id,nonce,purpose,proposed_iid,requested_product,environment,audience,created_at,expires_at) VALUES($1,$2,'LINK','future','CLIENT','test','p22',100,200)",[id,nonce]));
+ await db.query("INSERT INTO p22_stage26.iam_enrollment_challenges(challenge_id,nonce,purpose,proposed_iid,requested_product,environment,audience,created_at,expires_at) VALUES($1,$2,'REGISTER','future','CLIENT','test','p22',100,200)",[id,nonce]);
+ assert.equal(await count(db,'iam_enrollment_challenges'),1);
 });

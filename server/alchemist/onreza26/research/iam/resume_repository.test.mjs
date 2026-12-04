@@ -15,7 +15,7 @@ async function fixture(t) {
  const fp=parseInstallationKey(der.toString('base64url')).fingerprint;
  const secret=opaqueProof();
  await db.exec("INSERT INTO p22_stage26.identities VALUES ('u','synthetic','u'); INSERT INTO p22_stage26.authority(uid) VALUES ('u'); INSERT INTO p22_stage26.installations(iid) VALUES ('i'); INSERT INTO p22_stage26.installation_security VALUES ('i',false,1); INSERT INTO p22_stage26.iam_user_security(uid) VALUES ('u')");
- await db.query("INSERT INTO p22_stage26.iam_installation_identity(iid,product,device_mode,key_id,public_key_spki,key_fingerprint,verified_at) VALUES ('i','MASTER','PERSONAL','k',$1,$2,CURRENT_TIMESTAMP)",[new Uint8Array(der),fp]);
+ await db.query("INSERT INTO p22_stage26.iam_installation_identity(iid,product,device_mode,key_id,public_key_spki,key_fingerprint,verification_method,verification_policy_revision,package_name,signer_sha256,verified_at) VALUES ('i','MASTER','PERSONAL','k',$1,$2,'synthetic',1,'synthetic.package',$2,CURRENT_TIMESTAMP)",[new Uint8Array(der),fp]);
  await db.exec("INSERT INTO p22_stage26.iam_trust_links(uid,iid,product,device_mode,status,confirmed_at) VALUES ('u','i','MASTER','PERSONAL','ACTIVE',CURRENT_TIMESTAMP)");
  await db.query("INSERT INTO p22_stage26.iam_session_families(family_id,uid,iid,trust_revision,installation_generation,user_generation,key_version,resume_digest) VALUES ('f','u','i',1,1,1,1,$1)",[resumeDigest(secret)]);
  const repository={async transaction(fn){await db.exec('BEGIN ISOLATION LEVEL SERIALIZABLE');try{const r=await fn(db);await db.exec('COMMIT');return r;}catch(e){await db.exec('ROLLBACK');throw e;}}};
