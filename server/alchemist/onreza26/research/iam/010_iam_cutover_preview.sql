@@ -14,6 +14,8 @@ DO $$ BEGIN
    SELECT iid,uid FROM p22_stage26.installations
    ON CONFLICT(iid) DO NOTHING;
   -- Explicit non-CASCADE drop: a dependent object must block the migration.
+  -- Legacy credentials never become valid cryptographic sessions.
+  UPDATE p22_stage26.sessions SET revoked=true,version=version+1 WHERE NOT revoked;
   ALTER TABLE p22_stage26.installations DROP COLUMN uid;
  END IF;
 END $$;
