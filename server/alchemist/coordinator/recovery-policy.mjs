@@ -20,7 +20,7 @@ export function createRecoveryPolicy() {
     return fast?p.fastWaitMinutes:p.slowWaitMinutes;
   }
   function createIncident(scope,proposalAt,p=defaults()){
-    if(!scope||!["incidentId","serverId","environment","targetRef"].every(k=>id(scope[k]))||!sha(scope.releaseSha)||!nat(proposalAt))fail("INVALID_INCIDENT");
+    if(!scope||!["incidentId","serverId","environment","targetRef"].every(k=>id(scope[k]))||scope.incidentId.length>80||!sha(scope.releaseSha)||!nat(proposalAt))fail("INVALID_INCIDENT");
     p=policy(p);
     return {version:1,revision:0,scope:Object.fromEntries(["incidentId","serverId","environment","targetRef","releaseSha"].map(k=>[k,scope[k]])),policy:p,proposalAt,windowMinutes:waitMinutes(proposalAt,p),notificationDeadline:add(proposalAt,p.notificationMinutes*MIN),deliveredAt:null,phase:"NOTIFYING",nextAt:add(proposalAt,p.notificationMinutes*MIN),attempts:[],hold:false,cancel:false,lastAt:proposalAt,history:[{kind:"INCIDENT_CONFIRMED",at:proposalAt},{kind:"DIAGNOSIS_CONFIRMED",at:proposalAt},{kind:"PROPOSAL",at:proposalAt}]};
   }
@@ -39,8 +39,9 @@ export function createRecoveryPolicy() {
   function evaluate(s,now,diagnosis){
     ensure(s,now,s.revision);
     if(["RESOLVED","EXHAUSTED","CANCELLED"].includes(s.phase))return {kind:"STOP",reason:s.phase};
-    if(s.hold||s.cancel)return {kind:"HOLD",reason:"OPERATOR"};
+    // A hold/cancel stops new mutations, never read-only reconciliation of an existing send.
     if(["ATTEMPT_ACTIVE","UNKNOWN"].includes(s.phase))return {kind:"RECONCILE_ONLY"};
+    if(s.hold||s.cancel)return {kind:"HOLD",reason:"OPERATOR"};
     if(!nat(s.nextAt)||now<s.nextAt)return {kind:"WAIT",at:s.nextAt};
     if(!scopeMatches(s,diagnosis)||!nat(diagnosis.observedAt)||!nat(diagnosis.validUntil)||diagnosis.observedAt<s.nextAt||diagnosis.observedAt>now||diagnosis.validUntil<=now)return {kind:"DIAGNOSE",reason:"FRESH_EVIDENCE_REQUIRED"};
     if(diagnosis.classification==="HEALTHY")return {kind:"RESOLVE"};

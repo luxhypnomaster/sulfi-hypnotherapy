@@ -35,8 +35,10 @@ function runChecks(create,check,throws){
   apply({kind:"NOTIFICATION",status:"DELIVERED",noticeId:"proposal"},t+16*M,{noticeId:"proposal"});eq(s.nextAt,t+15*M);
   s=c.createIncident(scope,t);bad(()=>c.transition(s,{kind:"HOLD"},t,s.revision,{operatorDecision:"HOLD",scope:{...scope,serverId:"wrong"}}));
   apply({kind:"CANCEL"},t,{operatorDecision:"CANCEL",scope});eq(s.phase,"CANCELLED");
-  s=c.createIncident(scope,t);op=start(t+15*M);apply({kind:"CANCEL"},t+16*M,{operatorDecision:"CANCEL",scope});eq(s.phase,"ATTEMPT_ACTIVE");final(op,t+17*M);eq(s.phase,"CANCELLED");
+  s=c.createIncident(scope,t);op=start(t+15*M);apply({kind:"CANCEL"},t+16*M,{operatorDecision:"CANCEL",scope});eq(s.phase,"ATTEMPT_ACTIVE");eq(c.evaluate(s,t+16*M).kind,"RECONCILE_ONLY");final(op,t+17*M);eq(s.phase,"CANCELLED");
+  s=c.createIncident(scope,t);op=start(t+15*M);apply({kind:"HOLD"},t+16*M,{operatorDecision:"HOLD",scope});apply({kind:"OUTCOME_UNKNOWN",operationId:op},t+17*M);eq(c.evaluate(s,t+18*M).kind,"RECONCILE_ONLY");final(op,t+19*M);eq(c.evaluate(s,t+3*H,fresh(t+3*H)).kind,"HOLD");
+  bad(()=>c.createIncident({...scope,incidentId:"i".repeat(81)},t));
   s=c.createIncident(scope,t);op=start(t+15*M);final(op,t+16*M,"PASS");eq(s.phase,"RESOLVED");
   return count;
 }
-test('approved CF1-F policy and safety boundaries',()=>{assert.equal(runChecks(createRecoveryPolicy,assert.equal,assert.throws),40);});
+test('approved CF1-F policy and safety boundaries',()=>{assert.equal(runChecks(createRecoveryPolicy,assert.equal,assert.throws),45);});
