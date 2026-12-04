@@ -9,17 +9,21 @@ const routes=new Map([
  ['/_iam/r1/resume/challenge','RESUME_ISSUE'],
  ['/_iam/r1/resume/complete','RESUME_COMPLETE'],
  ['/_iam/r1/catalog/head',null],
- ['/_iam/r1/catalog/snapshot',null]
+ ['/_iam/r1/catalog/snapshot',null],
+ ['/_iam/r1/admin/lookup',null],
+ ['/_iam/r1/admin/stepup','STEPUP_ISSUE'],
+ ['/_iam/r1/admin/mutate','STEPUP_COMPLETE']
 ]);
 const exact=(q,required,optional=[])=>q&&typeof q==='object'&&!Array.isArray(q)&&
  required.every(k=>Object.hasOwn(q,k))&&Object.keys(q).every(k=>required.includes(k)||optional.includes(k));
 export class RenewableGateway {
- constructor({enrollment,resume,codec,catalog,rateGate}){
+ constructor({enrollment,resume,codec,catalog,rateGate,admin=null}){
   if(!enrollment||!resume||!codec||!catalog||typeof rateGate?.admit!=='function')throw Error('IAM_GATEWAY_ADAPTERS_REQUIRED');
-  Object.assign(this,{enrollment,resume,codec,catalog,rateGate});
+  Object.assign(this,{enrollment,resume,codec,catalog,rateGate,admin});
  }
  async handle({method,path,body,bearer,trustedPeer}){
   if(method!=='POST'||!routes.has(path))fail('NOT_FOUND',404);
+  if(path.startsWith('/_iam/r1/admin/')&&!this.admin)fail('NOT_FOUND',404);
   const rate=routes.get(path);
   if(rate&&await this.rateGate.admit(rate,trustedPeer)!==true)fail('IAM_RATE_LIMITED',429);
   const q=body;
@@ -37,6 +41,15 @@ export class RenewableGateway {
    case '/_iam/r1/resume/complete':
     if(!exact(q,['familyId','challengeId','secret','signature']))break;
     return this.response(await this.resume.consume(q));
+   case '/_iam/r1/admin/lookup':
+    if(!exact(q,['by','value']))break;
+    return this.admin.lookup(this.codec.verify(bearer),q);
+   case '/_iam/r1/admin/stepup':
+    if(!exact(q,['operation','request']))break;
+    return this.admin.issue(this.codec.verify(bearer),q);
+   case '/_iam/r1/admin/mutate':
+    if(!exact(q,['operation','request','proof']))break;
+    return this.admin.mutate(this.codec.verify(bearer),q);
    case '/_iam/r1/catalog/head':
     if(!exact(q,['scope']))break;
     return {source:'authoritative-sql',head:await this.catalog.read(this.codec.verify(bearer),q)};
