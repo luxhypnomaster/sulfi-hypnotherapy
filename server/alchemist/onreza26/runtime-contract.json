@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "profile": "protocol22-compute",
+  "engineSelector": "24",
+  "minimumNode": "24.19.0",
+  "runnerNode": "24.22.3",
+  "providerNodeMajor": "24",
+  "providerSelectorStatus": "CANDIDATE_REQUIRES_PREFLIGHT"
+}
