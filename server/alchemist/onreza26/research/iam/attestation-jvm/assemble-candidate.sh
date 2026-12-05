@@ -19,11 +19,8 @@ out=$(realpath "$out")
 dest="$out/onreza26/research/iam"
 test ! -e "$dest"
 mkdir -p "$dest" "$out/onreza26/vendor"
-# Explicit shipping allowlist; no test harness, historical clock, fixtures,
-# documentation or unapproved schema migrations in the candidate.
-for f in android_attestation android_build_policy auth_rate_gate bound_session durable_download enrollment_crypto enrollment_google enrollment_repository issue_access renewable_admin renewable_gateway renewable_http renewable_token restore_quarantine resume_crypto resume_repository security_revision stepup_repository strict_runtime trust_control; do
- cp "$src/$f.mjs" "$dest/"
-done
+# Shared explicit JS module closure for disabled candidate packaging.
+bash "$src/attestation-jvm/stage-iam-modules.sh" "$dest"
 cp -a "$bundle" "$out/onreza26/vendor/iam-attestation"
 test -x "$out/onreza26/vendor/iam-attestation/jre/bin/java"
 (cd "$out/onreza26/vendor/iam-attestation" && sha256sum -c SHA256SUMS --quiet)
@@ -39,8 +36,10 @@ test -z "$(find "$dest" -name '*.test.mjs' -o -name '*.sql' -o -name '*Fixture*'
 import assert from "node:assert/strict";
 import {resolve} from "node:path";
 import {createStrictIamHandler} from "./research/iam/strict_runtime.mjs";
+import {createP22IamCandidate} from "./research/iam/p22_iam_candidate.mjs";
 import {createLocalAttestationRunner} from "./research/iam/android_attestation.mjs";
 assert.equal(typeof createStrictIamHandler,"function");
+assert.equal(typeof createP22IamCandidate,"function");
 const root=resolve("vendor/iam-attestation");
 const run=createLocalAttestationRunner({javaPath:root+"/jre/bin/java",classpath:root+"/lib/*"});
 assert.deepEqual(await run({}),{status:"DENIED"});

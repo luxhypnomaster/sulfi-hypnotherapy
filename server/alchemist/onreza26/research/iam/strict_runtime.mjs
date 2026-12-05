@@ -18,13 +18,14 @@ import {createRenewableHttpHandler} from './renewable_http.mjs';
 // until deployment, independent security authority and backup gates are met.
 export function createStrictIamHandler({repository,environment,audience,googleAudience,
  ownerSubjects,buildPolicy,sessionKey,legacySessionKey,rateKey,ratePolicies,
- javaPath,classpath,peerFromRequest,enabled=false,allowNew=false,adminEnabled=false,
+ javaPath,classpath,peerFromRequest,enabled=false,allowNew=false,adminEnabled=false,rolePublication=null,
  clock=()=>Math.floor(Date.now()/1000)}){
  if(typeof repository?.transaction!=='function'||typeof peerFromRequest!=='function'||
     !Array.isArray(ownerSubjects)||!ownerSubjects.length||
     typeof enabled!=='boolean'||typeof allowNew!=='boolean'||typeof adminEnabled!=='boolean'||
     ![sessionKey,legacySessionKey,rateKey].every(k=>Buffer.isBuffer(k)&&k.length>=32)||
     rateKey.equals(sessionKey)||rateKey.equals(legacySessionKey))throw Error('IAM_RUNTIME_CONFIG_REQUIRED');
+ if(adminEnabled&&enabled&&(!rolePublication||typeof rolePublication.assertCurrent!=='function'||typeof rolePublication.mutate!=='function'))throw Error('REGISTER_PUBLICATION_REQUIRED');
  const necessary=['ENROLL_ISSUE','ENROLL_COMPLETE','RESUME_ISSUE','RESUME_COMPLETE',
   ...(adminEnabled?['STEPUP_ISSUE','STEPUP_COMPLETE']:[])];
  if(!ratePolicies||necessary.some(a=>!Object.hasOwn(ratePolicies,a)))throw Error('IAM_RATE_POLICY_REQUIRED');
@@ -60,7 +61,7 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
  if(adminEnabled){
   const stepUp=new StepUpRepository(repository,{environment,audience,googleAudience,verifyGoogle,
    assertCurrentBuildPolicy,admitAttempt:guard('STEPUP'),clock});
-  admin=new RenewableAdmin(repository,{catalog,stepUp,ownerSubjects,googleAudience,clock});
+  admin=new RenewableAdmin(repository,{catalog,stepUp,ownerSubjects,googleAudience,clock,rolePublication});
  }
  const gateway=new RenewableGateway({enrollment,resume,codec,catalog,admin,rateGate,
   trustLogout:claims=>logoutControl.logout(claims)});

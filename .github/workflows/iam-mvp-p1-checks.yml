@@ -4,6 +4,7 @@ on:
     branches: [feat/iam-renewable-trust]
     paths:
       - 'server/alchemist/onreza26/research/iam/**'
+      - 'server/alchemist/onreza26/compute.mjs'
       - '.github/workflows/iam-mvp-p1-checks.yml'
 permissions:
   contents: read
@@ -29,3 +30,10 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Controlled IAM and MVP-P1 tests
         run: node --test --test-concurrency=2 research/iam/*.test.mjs
+      - name: Curated disabled P22 candidate JS closure
+        run: |
+          node build.mjs
+          bash research/iam/attestation-jvm/stage-iam-modules.sh dist/onreza26/research/iam
+          cd dist/onreza26
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          node --input-type=module -e 'import assert from "node:assert/strict"; import {handler,start} from "./compute.mjs"; import {createP22IamCandidate} from "./research/iam/p22_iam_candidate.mjs"; assert.equal(typeof handler,"function"); assert.equal(typeof createP22IamCandidate,"function"); await assert.rejects(start({P22_IAM_R1:"enabled"}),{code:"IAM_R1_HOSTED_ADMISSION_REQUIRED"}); console.log("P22_IAM_DISABLED_JS_CLOSURE_PASS");'

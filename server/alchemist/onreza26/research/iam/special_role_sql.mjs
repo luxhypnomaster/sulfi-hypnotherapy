@@ -1,11 +1,13 @@
 import {lockSecurityRevision} from './security_revision.mjs';
-import {normalizeSpecialRoles} from './special_role_register.mjs';
+import {normalizeSpecialRoles,specialRolesDigest} from './special_role_register.mjs';
 
 // Existing R1 SQL projection; only the special-role subset, no OWNER grants
 // (independent configured owner root), credentials, session or device data.
-export async function readSpecialRoleSnapshot(c,{ownerSubjects,issuer='https://accounts.google.com'}){
+export async function readSpecialRoleSnapshot(c,policy){
+ return projectSpecialRoles(c,await lockSecurityRevision(c),policy);
+}
+async function projectSpecialRoles(c,revision,{ownerSubjects,issuer='https://accounts.google.com'}){
  if(!Array.isArray(ownerSubjects)||!ownerSubjects.length||ownerSubjects.some(s=>typeof s!=='string'||!s))throw Error('REGISTER_OWNER_ROOT');
- const revision=await lockSecurityRevision(c);
  const rows=(await c.query("SELECT a.uid,i.issuer,i.subject,a.role,a.role_version,a.can_manage_subordinate_roles,COALESCE(u.blocked,false) AS blocked FROM p22_stage26.authority a JOIN p22_stage26.identities i USING(uid) LEFT JOIN p22_stage26.iam_user_security u USING(uid) WHERE a.role IN ('OWNER','ADMIN','EDITOR') ORDER BY a.uid")).rows;
  const roles=[];
  for(const r of rows){
@@ -87,4 +89,17 @@ export async function reconcileQuarantinedSpecialRoles({repository,register,arch
   return {status:'SCOPED_ROLES_RECONCILED_QUARANTINED',archivedRevision:plan.archivedRevision,
    currentRevision:plan.currentRevision,registerDigest:plan.registerDigest,changed,denied};
  });
+}
+
+
+// Same consistent archive capture/readback transaction, BEFORE quarantine.
+// Archived evidence is never current authority.
+export async function captureR1RoleArchiveEvidence(c,{scope,epoch,...policy}){
+ if(!/^[A-Za-z0-9_-]{1,128}$/.test(scope??'')||!/^[A-Za-z0-9_-]{1,128}$/.test(epoch??''))throw Error('REGISTER_ARCHIVE_SCOPE');
+ const isolation=(await c.query('SHOW transaction_isolation')).rows[0]?.transaction_isolation;
+ if(!['repeatable read','serializable'].includes(isolation))throw Error('REGISTER_ARCHIVE_SNAPSHOT_REQUIRED');
+ const state=(await c.query("SELECT revision,recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows;
+ if(state.length!==1||state[0].recovery_status!=='READY')throw Error('REGISTER_ARCHIVE_NOT_READY');
+ const projection=await projectSpecialRoles(c,String(state[0].revision),policy);
+ return {scope,epoch,revision:projection.revision,snapshotDigest:specialRolesDigest(projection)};
 }
