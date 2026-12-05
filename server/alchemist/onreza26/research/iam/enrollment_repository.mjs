@@ -51,12 +51,13 @@ function validateRegistered(row,ch,fingerprint) {
 }
 export class EnrollmentRepository {
  constructor(repository,{environment,audience,googleAudience,verifyGoogle,verifyAttestation,
-  assertCurrentBuildPolicy,admitAttempt,allowNew=false,clock=()=>Math.floor(Date.now()/1000)}) {
+  assertCurrentBuildPolicy,admitAttempt,allowNew=false,recordEnrollment=null,clock=()=>Math.floor(Date.now()/1000)}) {
   if(!validId(environment)||!validId(audience)||typeof googleAudience!=='string'||!googleAudience||
      ![verifyGoogle,verifyAttestation,assertCurrentBuildPolicy,admitAttempt].every(x=>typeof x==='function'))
    throw Error('IAM_ENROLLMENT_ADAPTERS_REQUIRED');
+  if(recordEnrollment!==null&&typeof recordEnrollment!=='function')throw Error('IAM_ACCOUNT_TRACKING_CONFIG');
   Object.assign(this,{repository,environment,audience,googleAudience,verifyGoogle,verifyAttestation,
-   assertCurrentBuildPolicy,admitAttempt,allowNew,clock});
+   assertCurrentBuildPolicy,admitAttempt,allowNew,clock,recordEnrollment});
  }
  async issue({purpose,iid,product}) {
   if(!['REGISTER','LINK'].includes(purpose)||!validId(iid)||!allowedProduct(product))deny();
@@ -118,6 +119,7 @@ export class EnrollmentRepository {
    // client assertions or remote calls while holding SQL locks.
    if(await this.assertCurrentBuildPolicy(c,evidence)!==true)deny();
    let user=(await c.query('SELECT uid FROM '+S+'identities WHERE issuer=$1 AND subject=$2 FOR UPDATE',[identity.iss,identity.sub])).rows[0];
+   const isNew=!user;
    if(!user){
     if(!this.allowNew)deny();
     await c.query('INSERT INTO '+S+'identities(uid,issuer,subject) VALUES($1,$2,$3) ON CONFLICT(issuer,subject) DO NOTHING',[randomUUID(),identity.iss,identity.sub]);
@@ -126,6 +128,7 @@ export class EnrollmentRepository {
     await c.query('INSERT INTO '+S+'authority(uid) VALUES($1) ON CONFLICT DO NOTHING',[user.uid]);
    }
    const uid=user.uid;
+   if(this.recordEnrollment)await this.recordEnrollment(c,uid,{isNew,verified:identity});
    await c.query('INSERT INTO '+S+'iam_user_security(uid) VALUES($1) ON CONFLICT DO NOTHING',[uid]);
    const us=(await c.query('SELECT blocked,generation FROM '+S+'iam_user_security WHERE uid=$1 FOR UPDATE',[uid])).rows[0];
    const role=(await c.query('SELECT role_version FROM '+S+'authority WHERE uid=$1 FOR SHARE',[uid])).rows[0];

@@ -21,17 +21,21 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24.22.3'
+          node-version-file: server/alchemist/onreza26/.node-version
       - name: Verify source and runtime
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node --version
           echo "MVP_P1_TESTED_SHA=$GITHUB_SHA"
+      - run: node runtime-check.mjs --runner
       - run: npm ci --no-audit --no-fund
       - name: Controlled IAM and MVP-P1 tests
         run: node --test --test-concurrency=2 research/iam/*.test.mjs
+      - name: Existing P22 and Node24 regression
+        run: node --test --test-concurrency=4 test/*.test.mjs
       - name: Curated disabled P22 candidate JS closure
         run: |
+          rm -rf dist
           node build.mjs
           bash research/iam/attestation-jvm/stage-iam-modules.sh dist/onreza26/research/iam
           cd dist/onreza26

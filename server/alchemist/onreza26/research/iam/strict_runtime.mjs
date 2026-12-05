@@ -11,6 +11,8 @@ import {RenewableAdmin} from './renewable_admin.mjs';
 import {AuthRateGate} from './auth_rate_gate.mjs';
 import {RenewableGateway} from './renewable_gateway.mjs';
 import {createRenewableHttpHandler} from './renewable_http.mjs';
+import {createP22Application} from './p22_application.mjs';
+import {recordAccount} from '../../adapters/admin_facts.mjs';
 
 // Isolated composition candidate. Returns only a private HTTP handler,
 // not mutable repository/gateway components. No listen(), migration, startup,
@@ -18,7 +20,7 @@ import {createRenewableHttpHandler} from './renewable_http.mjs';
 // until deployment, independent security authority and backup gates are met.
 export function createStrictIamHandler({repository,environment,audience,googleAudience,
  ownerSubjects,buildPolicy,sessionKey,legacySessionKey,rateKey,ratePolicies,
- javaPath,classpath,peerFromRequest,enabled=false,allowNew=false,adminEnabled=false,rolePublication=null,
+ javaPath,classpath,peerFromRequest,enabled=false,allowNew=false,adminEnabled=false,rolePublication=null,applicationConfig=null,
  clock=()=>Math.floor(Date.now()/1000)}){
  if(typeof repository?.transaction!=='function'||typeof peerFromRequest!=='function'||
     !Array.isArray(ownerSubjects)||!ownerSubjects.length||
@@ -53,17 +55,21 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
   ctx.used=true;return true;
  };
  const enrollment=new EnrollmentRepository(repository,{environment,audience,googleAudience,
-  verifyGoogle,verifyAttestation,assertCurrentBuildPolicy,admitAttempt:guard('ENROLL'),allowNew,clock});
+  verifyGoogle,verifyAttestation,assertCurrentBuildPolicy,admitAttempt:guard('ENROLL'),allowNew,clock,
+  recordEnrollment:applicationConfig===null?null:(c,uid,info)=>recordAccount({adminV1:true,clock,iamLookupKey:null},c,uid,info)});
  const resume=new ResumeRepository(repository,{environment,audience,assertCurrentBuildPolicy,clock});
  const catalog=new RenewableCatalogRepository(repository,{ownerSubjects,assertCurrentBuildPolicy,clock});
  const logoutControl=new TrustControl(repository,{ownerSubjects,assertCurrentBuildPolicy,clock,assertStepUp:async()=>false});
- let admin=null;
+ let admin=null,stepUp=null;
  if(adminEnabled){
-  const stepUp=new StepUpRepository(repository,{environment,audience,googleAudience,verifyGoogle,
+  stepUp=new StepUpRepository(repository,{environment,audience,googleAudience,verifyGoogle,
    assertCurrentBuildPolicy,admitAttempt:guard('STEPUP'),clock});
   admin=new RenewableAdmin(repository,{catalog,stepUp,ownerSubjects,googleAudience,clock,rolePublication});
  }
- const gateway=new RenewableGateway({enrollment,resume,codec,catalog,admin,rateGate,
+ if(applicationConfig!==null&&!adminEnabled)throw Error('IAM_APPLICATION_REQUIRES_ADMIN_GUARD');
+ if(applicationConfig?.mediaKey?.equals(legacySessionKey)||applicationConfig?.mediaKey?.equals(rateKey))throw Error('IAM_APPLICATION_KEY_CONFLICT');
+ const application=applicationConfig===null?null:createP22Application({...applicationConfig,repository,catalog,rolePublication,stepUp,ownerSubjects,googleAudience,clock,sessionKey});
+ const gateway=new RenewableGateway({enrollment,resume,codec,catalog,admin,rateGate,application,
   trustLogout:claims=>logoutControl.logout(claims)});
  const http=createRenewableHttpHandler({gateway,enabled,peerFromRequest:async req=>{
   const peer=await peerFromRequest(req);

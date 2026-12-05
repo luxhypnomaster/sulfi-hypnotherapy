@@ -15,7 +15,8 @@ const fileDescriptor=file=>Object.fromEntries(descriptorFields.map(key=>[key,fil
 const alias=file=>blobFile(file).contentId;
 const blobKey=(scope,file)=>[scope,file.sha256,file.byteLength];
 const courseKey=(course,stepId,pin)=>({courseId:course.contentId,courseRevisionId:course.revisionId,stepId,pin});
-const installedKey=(actor,course)=>'v2-course-installed:'+digest([owner(actor),course]);
+const installOwner=actor=>actor.durableR1?[actor.uid,actor.iid,actor.installationGeneration]:owner(actor);
+const installedKey=(actor,course)=>'v2-course-installed:'+digest([installOwner(actor),course]);
 const ref=({contentId,revisionId,sha256})=>({contentId,revisionId,sha256});
 const serial=error=>['40001','23505','40P01'].includes(error?.code);
 
@@ -115,13 +116,20 @@ export class ContentV2 {
   const row=(await db.query(`SELECT * FROM p22_stage26.v2_plans
    WHERE (uid,iid,operation_id)=($1,$2,$3)`,keyOf(actor,operationId))).rows[0];
   if (!row) fail('V2_PLAN_NOT_FOUND',404);
-  if (Number(row.role_version)!==actor.roleVersion || Number(row.installation_generation)!==actor.installationGeneration) fail('V2_PLAN_REVOKED',403);
-  if (digest(row.payload)!==row.plan_hash || !same(row.payload.actor,owner(actor))) fail('V2_PLAN_INTEGRITY');
+  if(this.repository.r1&&row.payload?.direction==='download'){
+   await this.repository.r1.assertDownload(db,actor,operationId,{planHash:row.plan_hash});
+  }else{
+   if (Number(row.role_version)!==actor.roleVersion || Number(row.installation_generation)!==actor.installationGeneration) fail('V2_PLAN_REVOKED',403);
+   if (digest(row.payload)!==row.plan_hash || !same(row.payload.actor,owner(actor))) fail('V2_PLAN_INTEGRITY');
+   if(this.repository.r1)await this.repository.r1.assertUpload(db,actor,operationId);
+  }
   return row;
  }
  async #stillCurrent(db,row) {
   const p=row.payload;
-  if (row.cancelled || p.expiresAt<=this.repository.clock()) fail('V2_PLAN_EXPIRED',409);
+  if (row.cancelled) fail('V2_PLAN_EXPIRED',409);
+  if(this.repository.r1&&p.direction==='download')return;
+  if (p.expiresAt<=this.repository.clock()) fail('V2_PLAN_EXPIRED',409);
   await this.#head(db,p.scope,{expected:p.snapshotId});
   if (p.transfer) {
    const packet=(await db.query(`SELECT cancelled FROM p22_stage26.package_admissions
@@ -156,8 +164,8 @@ export class ContentV2 {
    (byCourse? !identifier(q.courseId) || !identifier(q.stepId) || !sha(q.courseRevisionId) : !exactPin(q.pin))) fail('V2_PLAN_INVALID',422);
   return this.repository.transaction(async db=>{
    const actor=await this.#actor(db,claims,write);
-   const head=await this.#head(db,q.scope,{lock:write,expected:q.snapshotId});
-   const operationId='p22-v2-'+digest([owner(actor),direction,byCourse,q.requestId]);
+   const legacyHead=this.repository.r1?null:await this.#head(db,q.scope,{lock:write,expected:q.snapshotId});
+   const operationId='p22-v2-'+digest([!write&&this.repository.r1?installOwner(actor):owner(actor),direction,byCourse,q.requestId]);
    const saved=(await db.query(`SELECT fingerprint FROM p22_stage26.v2_plans
     WHERE (uid,iid,operation_id)=($1,$2,$3)`,keyOf(actor,operationId))).rows[0];
    if (saved) {
@@ -166,6 +174,7 @@ export class ContentV2 {
     await this.#stillCurrent(db,row);
     return this.#view(row);
    }
+   const head=this.repository.r1?await this.#head(db,q.scope,{lock:write,expected:q.snapshotId}):legacyHead;
    const snapshot=await this.#snapshot(db,head);
    let pin,meta,course=null;
    if (write) {
@@ -201,13 +210,17 @@ export class ContentV2 {
    const planHash=digest(payload);
    await db.query(`INSERT INTO p22_stage26.v2_plans(uid,iid,operation_id,fingerprint,plan_hash,payload,role_version,installation_generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
     [...keyOf(actor,operationId),digest(q),planHash,payload,actor.roleVersion,actor.installationGeneration]);
+   if(this.repository.r1){
+    if(write)await this.repository.r1.bindUpload(db,actor,operationId);
+    else await this.repository.r1.bindDownload(db,actor,operationId);
+   }
    return this.#view({plan_hash:planHash,payload});
   });
  }
  #view(row) {
   const {actor,expiresAt,course,versions,locators,...view}=row.payload;
   const {previous,...courseView}=course??{};
-  return {...view,expiresAt:expiresAt*1000,course:course?courseView:null,planHash:row.plan_hash};
+  return {...view,expiresAt:expiresAt*1000,course:course?courseView:null,planHash:row.plan_hash,...(this.repository.r1&&row.payload.direction==='download'?{durable:true}:{})};
  }
  async validateTransfer(db,actor,admission) {
   const row=await this.#load(db,actor,admission.operation_id),p=row.payload;
@@ -240,13 +253,13 @@ export class ContentV2 {
   return this.repository.transaction(async db=>{
    const actor=await this.#actor(db,claims,!install),row=await this.#load(db,actor,q.operationId),p=row.payload;
    if (row.plan_hash!==q.planHash || (install?'download':'upload')!==p.direction || q.scope!==p.scope) fail('V2_PLAN_MISMATCH',409);
-   const key=publish?'v2-publish:'+digest([owner(actor),q.requestId]) : `v2-${action}:`+digest([owner(actor),p.operationId]);
+   const key=publish?'v2-publish:'+digest([owner(actor),q.requestId]) : `v2-${action}:`+digest([install?installOwner(actor):owner(actor),p.operationId]);
    const prior=await receipt(db,key);
    if (prior) {
     if (prior.fingerprint!==digest(q)) fail('IDEMPOTENCY_CONFLICT',409);
     return prior.payload;
    }
-   const head=await this.#head(db,q.scope,{lock:publish,expected:p.snapshotId});
+   const head=install&&this.repository.r1?null:await this.#head(db,q.scope,{lock:publish,expected:p.snapshotId});
    await this.#stillCurrent(db,row);
    if (p.transfer) {
     const transferId=packageMediaReceiptKey(actor,p.operationId),closed=await receipt(db,transferId);

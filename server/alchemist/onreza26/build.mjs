@@ -1,6 +1,9 @@
 import {cp,mkdir,readFile,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
+import {assertBuildRuntime} from './runtime-check.mjs';
+import {expectedPolicy} from './runtime-policy.mjs';
 const root=new URL('./',import.meta.url),out=new URL('./dist/',root);
+await assertBuildRuntime(root);
 await mkdir(new URL('.onreza/',out),{recursive:true});
 for(const n of ['core','adapters','sql','compute.mjs','backup-operator.mjs','light.nrz-fn.mjs','native-probe.nrz-fn.mjs','package.json','package-lock.json','onreza.rules.toml'])await cp(new URL(n,root),new URL('onreza26/'+n,out),{recursive:true});
 await mkdir(new URL('onreza26/research/',out),{recursive:true});
@@ -12,5 +15,5 @@ await writeFile(new URL('experimental/catalog_snapshot.cjs',out),data);
 for(const name of ['backup22.cjs','project_store22.cjs'])await cp(new URL('../experimental/'+name,root),new URL('experimental/'+name,out));
 const manifest={version:2,layers:[{name:'protocol22-api',target:'COMPUTE',directory:'.',entry:'onreza26/compute.mjs',runtime:{network:{schemaVersion:'COMPUTE_NETWORK_V1',exposure:'PUBLIC',ports:[{name:'http',protocol:'http',port:3000,binding:'primary'}],readiness:{protocol:'http',port:'http',path:'/healthz'},allowFrom:[]}}}],routes:[{pattern:'^/.*$',layer:'protocol22-api'}]};
 await writeFile(new URL('.onreza/manifest.json',out),JSON.stringify(manifest,null,2));
-await writeFile(new URL('build-receipt.json',out),JSON.stringify({schemaVersion:1,environment:'staging',existingVerifierSHA256:createHash('sha256').update(data).digest('hex'),functions:'self-contained entry, CLI preflight NOT_RUN',nativeArtifacts:false},null,2));
+await writeFile(new URL('build-receipt.json',out),JSON.stringify({schemaVersion:1,environment:'staging',existingVerifierSHA256:createHash('sha256').update(data).digest('hex'),functions:'self-contained entry, CLI preflight NOT_RUN',nativeArtifacts:false,runtimeContract:{profile:expectedPolicy.profile,engineSelector:expectedPolicy.engineSelector,minimumNode:expectedPolicy.minimumNode,runnerNode:expectedPolicy.runnerNode,providerProfile:expectedPolicy.providerProfile,providerBuildTarget:expectedPolicy.providerBuildTarget,buildNode:process.versions.node,providerAdmission:'NOT_ATTESTED'}},null,2));
 console.log('Curated context ready; provider CLI preflight still required.');

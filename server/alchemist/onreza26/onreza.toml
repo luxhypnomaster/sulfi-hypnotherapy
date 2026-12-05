@@ -5,6 +5,8 @@ command = "npm run build"
 output_directory = "dist"
 
 [deploy]
+# Compute language only. Provider Node major is separately read back and qualified.
+# Do not put an npm semver range into a provider version selector.
 runtime = "node"
 entry = "onreza26/compute.mjs"
 args = []

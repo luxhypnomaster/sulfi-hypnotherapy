@@ -18,7 +18,8 @@ export function createRenewableHttpHandler({gateway,peerFromRequest,enabled=fals
    if(req.method!=='POST')return reply(405,{error:'METHOD_NOT_ALLOWED'},{Allow:'POST'});
    if(!contentType.test(req.headers['content-type']??'')||
       req.headers['content-encoding']&&req.headers['content-encoding']!=='identity')fail('IAM_CONTENT_TYPE_INVALID',415);
-   const max=req.url==='/_iam/r1/enroll/complete'?128*1024:32*1024;
+   const max=typeof gateway.maxBytes==='function'?gateway.maxBytes(req.url):req.url==='/_iam/r1/enroll/complete'?128*1024:32*1024;
+   if(!Number.isSafeInteger(max)||max<1||max>2*1024*1024+32768)fail('IAM_BODY_POLICY_INVALID');
    if(req.headers['content-length']!==undefined){
     const len=req.headers['content-length'];
     if(typeof len!=='string'||!/^[0-9]+$/.test(len)||Number(len)>max)fail('BODY_TOO_LARGE',413);
