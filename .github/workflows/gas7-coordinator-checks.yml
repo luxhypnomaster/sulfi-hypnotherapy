@@ -1,0 +1,49 @@
+name: GAS7 coordinator controlled checks
+on:
+  pull_request:
+    paths:
+      - 'server/alchemist/coordinator/**'
+      - '.github/workflows/gas7-coordinator-checks.yml'
+  push:
+    branches:
+      - 'feat/gas7-coordinator-core'
+    paths:
+      - 'server/alchemist/coordinator/**'
+      - '.github/workflows/gas7-coordinator-checks.yml'
+permissions:
+  contents: read
+jobs:
+  controlled:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '24921002ceb8f7c4b531a35d9555c8aefe1d9b01'
+          path: iam-s2-pin
+          persist-credentials: false
+      - run: test "$(git -C iam-s2-pin rev-parse HEAD)" = "24921002ceb8f7c4b531a35d9555c8aefe1d9b01"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '9d7004dd5ed4db029c1d0d4cbc485712d40576e7'
+          path: iam-s2-joint-pin
+          persist-credentials: false
+      - run: test "$(git -C iam-s2-joint-pin rev-parse HEAD)" = "9d7004dd5ed4db029c1d0d4cbc485712d40576e7"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '879885c06a2b8cce534b6ccaebfff3240d24389a'
+          path: iam-s2-witness-pin
+          persist-credentials: false
+      - run: test "$(git -C iam-s2-witness-pin rev-parse HEAD)" = "879885c06a2b8cce534b6ccaebfff3240d24389a"
+      - run: node --test server/alchemist/coordinator/*.test.mjs
+        env:
+          GAS7_IAM_S2_WITNESS_PIN_DIR: ${{ github.workspace }}/iam-s2-witness-pin/server/alchemist/onreza26/research/iam-s2
+          GAS7_IAM_S2_JOINT_PIN_DIR: ${{ github.workspace }}/iam-s2-joint-pin/server/alchemist/onreza26/research/iam-s2
+          GAS7_IAM_S2_PIN_DIR: ${{ github.workspace }}/iam-s2-pin/server/alchemist/onreza26/research/iam-s2
+      - run: node server/alchemist/coordinator/build-dormant.mjs "$RUNNER_TEMP/gas7-dormant" "$GITHUB_SHA"
