@@ -256,6 +256,7 @@ class P22VerifiedPlan {
         raw['snapshotId'] != head ||
         raw['direction'] != direction ||
         raw['expiresAt'] is! int ||
+        (P22StagingClient.r1Enabled && direction == 'download' && raw['durable'] != true) ||
         !p22Sha(raw['planHash']) ||
         !p22Id(raw['operationId']) ||
         !(raw['operationId'] as String).startsWith('p22-v2-') ||

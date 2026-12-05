@@ -256,6 +256,7 @@ object TransferRuntime {
         headless.plugins.add(com.tekartik.sqflite.SqflitePlugin())
         engine = headless
         TransferPlatform.attach(c.applicationContext, headless.dartExecutor.binaryMessenger, true)
+        ru.sulfi.sulfi_hypnotherapy.R1NativeBridge.attachWorker(c.applicationContext, headless.dartExecutor.binaryMessenger)
         headless.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint(loader.findAppBundlePath(), "transferMain"))
         return true
     }

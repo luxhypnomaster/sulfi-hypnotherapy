@@ -20,6 +20,7 @@ import 'metadata_runtime.dart';
 import 'metadata_gateway.dart';
 import 'project22_runtime.dart';
 import 'p22_staging_client.dart';
+import 'p22_native_credentials.dart';
 import 'p22_admin_signals.dart';
 import 'p22_package_transfer.dart';
 import 'p22_capsule_meta.dart';
@@ -193,6 +194,8 @@ class SessionController extends ChangeNotifier {
       owner: () => transferOwner,
       epoch: () => api.identityGeneration,
       googleCredential: api.verifiedIdentityToken,
+      r1Credentials: P22StagingClient.r1Enabled && NativeTransferBridge.available
+          ? P22NativeCredentials(api.base.toString()) : null,
       requireNetworkLease: requireP22NetworkLease,
       request: p22Request,
       clock: p22Clock,

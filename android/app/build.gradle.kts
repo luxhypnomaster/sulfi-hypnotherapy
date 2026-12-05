@@ -15,6 +15,8 @@ val sulfiDefines = (project.findProperty("dart-defines") as String?).orEmpty()
 val sulfiClientTest = sulfiDefines.contains("SULFI_EDITION=client")
 val sulfiTransferProbe = sulfiDefines.contains("SULFI_TRANSFER_PROBE=true")
 val sulfiAuth19 = sulfiDefines.contains("SULFI_AUTH19_STAGING=true")
+val sulfiIamR1 = sulfiDefines.contains("SULFI_P22_IAM_R1=true")
+check(!sulfiIamR1 || (!sulfiAuth19 && !sulfiTransferProbe)) { "R1 is a separate opt-in candidate" }
 check(!(sulfiAuth19 && sulfiTransferProbe)) { "Separate isolated probes cannot be combined" }
 if (sulfiAuth19) {
     val target = (project.findProperty("target") as String?).orEmpty()
@@ -54,6 +56,9 @@ android {
         versionName = flutter.versionName
     }
 
+    if (sulfiIamR1) {
+        sourceSets.getByName("main").java.srcDir("src/iamR1/kotlin")
+    }
     if (sulfiClientTest) {
         sourceSets.getByName("main").res.srcDir("src/clientLauncher/res")
     }
@@ -101,6 +106,11 @@ flutter {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    if (sulfiIamR1) {
+        implementation("androidx.credentials:credentials:1.5.0")
+        implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+        implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    }
     if (sulfiAuth19) {
         testImplementation("org.json:json:20240303")
         androidTestImplementation("androidx.test:runner:1.6.2")

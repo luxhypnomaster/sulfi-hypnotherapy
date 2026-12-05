@@ -21,6 +21,7 @@ class MainActivity: AudioServiceActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         NotificationPermission.attach(this, flutterEngine.dartExecutor.binaryMessenger)
+        R1NativeBridge.attachForeground(this, flutterEngine.dartExecutor.binaryMessenger)
         ru.sulfi.sulfi_hypnotherapy.transfer.TransferPlatform.attach(this, flutterEngine.dartExecutor.binaryMessenger)
         if (packageName.endsWith(".auth19")) {
             Class.forName("ru.sulfi.sulfi_hypnotherapy.auth19.Auth19Platform").getMethod("attach", Activity::class.java, FlutterEngine::class.java).invoke(null, this, flutterEngine)

@@ -220,6 +220,10 @@ class P22StagingClient implements CatalogSnapshotTransport {
     await checkMaintenance();
     await requireNetworkLease?.call();
     _check(binding);
+    if (r1Enabled) {
+      await r1Credentials!.assertCurrent(owner: binding.$1,epoch: binding.$2,product: _r1Product,token: bearer);
+      _check(binding);
+    }
     final response = await _request(
       'POST',
       Uri.https(host, route.startsWith('/') ? route : '/_staging/$route'),
@@ -228,6 +232,10 @@ class P22StagingClient implements CatalogSnapshotTransport {
     ).timeout(_timeout(route));
     await requireNetworkLease?.call();
     _check(binding);
+    if (r1Enabled) {
+      await r1Credentials!.assertCurrent(owner: binding.$1,epoch: binding.$2,product: _r1Product,token: bearer);
+      _check(binding);
+    }
     final maintenance = P22MaintenanceFailure.fromResponse(
       response, _clock().millisecondsSinceEpoch,
     );

@@ -6,6 +6,7 @@ import 'alchemist_api.dart';
 import 'alchemist_diary_api.dart';
 import 'alchemist_errors.dart';
 import 'diary_api.dart';
+import 'p22_native_credentials.dart';
 
 /// Small platform authority bridge. No task payload/receipt is duplicated here.
 class NativeTransferBridge {
@@ -61,7 +62,10 @@ class NativeTransferBridge {
     channel.invokeMethod<void>('wakeExisting', {'ownerBinding':owner, 'urgent':urgent});
 
   static Future<void> revoke() async {
-    if (available) await channel.invokeMethod('revoke');
+    if (available) {
+      try { await P22NativeCredentials.revoke(); }
+      finally { await channel.invokeMethod('revoke'); }
+    }
   }
 
   static Future<void> control(String name, String action, String owner) async {
