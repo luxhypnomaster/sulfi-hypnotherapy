@@ -6,6 +6,10 @@ import {createSpecialRoleRegister} from './special_role_register.mjs';
 import {createSpecialRolePublication} from './special_role_publication.mjs';
 import {readSpecialRoleSnapshot,proveUnchangedSpecialScope,reconcileQuarantinedSpecialRoles} from './special_role_sql.mjs';
 import {createStrictIamHandler} from './strict_runtime.mjs';
+import {BackupService} from '../../adapters/backup_service.mjs';
+import {AndroidBuildPolicy} from './android_build_policy.mjs';
+import {RenewableCatalogRepository,RenewableTokenCodec} from './renewable_token.mjs';
+import {lockSecurityRevision} from './security_revision.mjs';
 const err=code=>{throw Error(code)};
 const expectedTables=contract.migrations.flatMap(m=>m.tables).sort();
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -18,7 +22,7 @@ export async function assertR1Inventory(c){
  if(JSON.stringify(tables)!==JSON.stringify(expectedTables)||legacy.length)err('IAM_R1_INVENTORY_MISMATCH');
 }
 export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,document,publicKey,signRecord,
- verifyCurrent,authorizePrepare,authorizeUse,verifyArchive,verifyFullRecovery,verifyStartup,runtime,applicationConfig=null,clock=()=>Date.now()}){
+ verifyCurrent,authorizePrepare,authorizeUse,verifyArchive,verifyFullRecovery,verifyStartup,runtime,applicationConfig=null,backupConfig=null,clock=()=>Date.now()}){
  if(mode!=='CONTROLLED'||!pool||typeof pool.connect!=='function'||!id(expectedDatabase)||!id(scope)||!id(epoch)||
   !runtime||!Array.isArray(runtime.ownerSubjects)||!runtime.ownerSubjects.length||
   [signRecord,verifyCurrent,authorizePrepare,authorizeUse,verifyArchive,verifyFullRecovery,verifyStartup,clock].some(f=>typeof f!=='function'))err('IAM_P22_CANDIDATE_CONFIG');
@@ -33,6 +37,29 @@ export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,do
   readCommitted:async()=>err('REGISTER_SQL_RECEIPT_PATH_REQUIRED'),readArchive:verifyArchive,clock});
  const publication=createSpecialRolePublication({repository,register,policy,authorizeUse});
  const strict=createStrictIamHandler({...runtime,ownerSubjects:policy.ownerSubjects,repository,rolePublication:publication,applicationConfig,enabled:true,adminEnabled:true});
+ // Private backup composition; never attach the legacy backup HTTP routes.
+ // Ports must be configured by the trusted isolated executor, not a request.
+ let backup=null,backupCodec=null;
+ if(backupConfig!==null){
+  const build=new AndroidBuildPolicy(runtime.buildPolicy);
+  const catalog=new RenewableCatalogRepository(repository,{ownerSubjects:policy.ownerSubjects,
+   assertCurrentBuildPolicy:build.assertCurrent.bind(build),clock:runtime.clock});
+  backupCodec=new RenewableTokenCodec({key:runtime.sessionKey,legacyKey:runtime.legacySessionKey,
+   environment:runtime.environment,clock:runtime.clock});
+  const authorizeIn=async(c,claims)=>{
+   await verifySchemaTarget(c,expectedDatabase);
+   await lockSecurityRevision(c);
+   const actor=await catalog.actor(c,claims);
+   if(actor.product!=='MASTER'||!['OWNER','ADMIN'].includes(actor.role))err('BACKUP_DENIED');
+   await publication.assertCurrent(c,claims);
+   return actor;
+  };
+  backup=new BackupService({...backupConfig,repository:actual,r1:{
+   mode:'CONTROLLED',scope,epoch,ownerSubjects:policy.ownerSubjects,
+   publishArchive:backupConfig.publishArchive,verifyArchive:backupConfig.verifyArchive,
+   authorize:(claims,c)=>c?authorizeIn(c,claims):repository.transaction(db=>authorizeIn(db,claims))
+  }});
+ }
  let admitted=false,busy=false;
  async function check(){
   return repository.transaction(async c=>{
@@ -71,5 +98,11 @@ export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,do
   try{return await reconcileQuarantinedSpecialRoles({repository,register,archiveRef,policy,verifyFullRecovery});}
   finally{busy=false;}
  };
- return Object.freeze({http,readiness,admit,refresh,reconcilePending,restore});
+ const backupOperation=async({bearer,action,body})=>{
+  if(!backup||!admitted||busy)err('IAM_R1_BACKUP_NOT_ADMITTED');
+  // No automatic tick, policy changes, deletion, or live recovery via this port.
+  if(!['create','verify','restore-test','list'].includes(action))err('IAM_R1_BACKUP_ACTION_NOT_ADMITTED');
+  return backup.handle(backupCodec.verify(bearer),action,body);
+ };
+ return Object.freeze({http,readiness,admit,refresh,reconcilePending,restore,backupOperation});
 }

@@ -13,6 +13,7 @@ import {transferDescriptor} from '../core/package_manifest.mjs';
 import {checkSession,fail} from '../core/security.mjs';
 
 const kind='p22-postgres-and-media-v1';
+const r1Kind='p22-postgres-and-media-r1';
 const chunkSize=16*driveChunkBytes;
 const day=86400000;
 const defaults={regular:7,verified:3,monthly:6,minimumPercent:10,windowHours:24};
@@ -108,13 +109,41 @@ export function retentionPlan(records,pins,now,policy={regular:7,verified:3,mont
 }
 
 export class BackupService {
- constructor({repository,storage,ledger,key,mediaStore,clock=Date.now,budget=async()=>null,criticalIntervalMs=15*60000}) {
+ constructor({repository,storage,ledger,key,mediaStore,clock=Date.now,budget=async()=>null,criticalIntervalMs=15*60000,r1=null}) {
   if(!Buffer.isBuffer(key)||key.length!==32||!storage?.privateVerified||key.equals(ledger.key)||
      !Number.isSafeInteger(criticalIntervalMs)||criticalIntervalMs<0) fail('BACKUP_CONFIG_REQUIRED');
-  Object.assign(this,{repository,storage,ledger,key,mediaStore,clock,budget,criticalIntervalMs});
+  if(r1!==null&&(r1.mode!=='CONTROLLED'||!id(r1.scope)||!id(r1.epoch)||
+    !Array.isArray(r1.ownerSubjects)||!r1.ownerSubjects.length||
+    [r1.authorize,r1.publishArchive,r1.verifyArchive].some(f=>typeof f!=='function')))fail('BACKUP_R1_CONTROL_REQUIRED',422);
+  Object.assign(this,{repository,storage,ledger,key,mediaStore,clock,budget,criticalIntervalMs,r1,
+   kind:r1?r1Kind:kind});
+ }
+
+ // Prevent accidental reuse of the legacy ledger as the R1 authority.
+ // No ledger conversion, cleanup or real resource provisioning is performed.
+ async #run(action) {
+  return this.ledger.run(async(state,save,staging)=>{
+   if(this.r1){
+    const profile={kind:r1Kind,scope:this.r1.scope,epoch:this.r1.epoch};
+    if(state.profile===undefined){
+     if(Object.keys(state.records).length||Object.keys(state.blobs).length||
+        state.events.length||Object.keys(state.commands).length||Object.keys(state.pins).length||
+        Object.keys(state.pendingUploads??{}).length||Object.keys(state.objects??{}).length||
+        state.last!==undefined||state.historyKnown)fail('BACKUP_R1_LEDGER_PROFILE',409);
+     state.profile=profile;
+    }else if(digest(state.profile)!==digest(profile))fail('BACKUP_R1_LEDGER_PROFILE',409);
+   }else if(state.profile!==undefined)fail('BACKUP_R1_LEDGER_PROFILE',409);
+   return action(state,save,staging);
+  });
  }
 
  async #authority(claims,db) {
+  if(this.r1){
+   const actor=await this.r1.authorize(claims,db);
+   if(actor?.product!=='MASTER'||!['OWNER','ADMIN'].includes(actor.role)||
+      actor.uid!==claims.sub||actor.iid!==claims.iid)fail('BACKUP_DENIED',403);
+   return actor;
+  }
   const actor=await this.repository.session(claims.sid,db);
   checkSession(actor,claims,this.repository.clock());
   if(!['OWNER','ADMIN'].includes(actor.role)) fail('BACKUP_DENIED',403);
@@ -122,7 +151,7 @@ export class BackupService {
  }
 
  #event(state,event) {
-  const entry={eventId:randomUUID(),at:this.clock(),scope:kind,...event};
+  const entry={eventId:randomUUID(),at:this.clock(),scope:this.kind,...event};
   state.events.push(entry);
   return entry;
  }
@@ -203,10 +232,10 @@ export class BackupService {
  }
 
  async #create(claims,state,save,staging,automatic=false) {
-  const snapshot=await capturePostgres(this.repository,db=>this.#authority(claims,db));
+  const snapshot=await capturePostgres(this.repository,db=>this.#authority(claims,db),{r1:this.r1});
   const sources=mediaIndex(snapshot);
   const snapshotHash=digest(snapshot);
-  const securityHash=digest(securityTables.map(name=>snapshot.tables[name]));
+  const securityHash=this.r1?snapshot.securityDigest:digest(securityTables.map(name=>snapshot.tables[name]));
   const mediaHash=digest(sources.map(({sha256,byteLength,mime})=>({sha256,byteLength,mime})));
   const now=this.clock(), last=state.last??{}, backupId='backup-'+snapshotHash;
   if(automatic) {
@@ -246,8 +275,17 @@ export class BackupService {
   }
   await this.#authority(claims);
   const reference=await this.#write(archive.pack({...emptyGroups(),
-   database:snapshot,assets,config:{kind,backupId,snapshotHash}},[]),state,save,staging);
+   database:snapshot,assets,config:{kind:this.kind,backupId,snapshotHash}},[]),state,save,staging);
   await this.#authority(claims);
+  if(this.r1){
+   // The existing encrypted object has already passed independent readback.
+   // Publication is create-or-readback idempotent on backupId + reference.
+   // A lost response must not be interpreted as acceptance.
+   const proof=this.#archiveProof(snapshot,backupId,reference);
+   if(await this.r1.publishArchive(proof)!==true||
+      await this.r1.verifyArchive(proof)!==true)fail('BACKUP_R1_ARCHIVE_UNVERIFIED',503);
+   await this.#authority(claims);
+  }
   state.records[backupId]={backupId,createdAt:now,reference,schemas:snapshot.migrations.map(m=>m.id),
    blobs:assets.map(a=>a.sha256),integrity:{status:'PASS',at:this.clock()}};
   state.last={id:backupId,securityHash,mediaHash,at:now};
@@ -255,9 +293,16 @@ export class BackupService {
   return {status:'PASS',backupId,manifestHash:reference.manifestHash,bytes:reference.bytes};
  }
 
+ #archiveProof(snapshot,backupId,reference) {
+  return {backupId,reference:{...reference},snapshotDigest:digest(snapshot),
+   roleArchive:snapshot.roleArchive,securityDigest:snapshot.securityDigest};
+ }
+
  async #verify(record) {
   const {groups,files}=await this.#open(record.reference);
-  if(files.length || groups.config?.kind!==kind || groups.config.backupId!==record.backupId ||
+  if(files.length || groups.config?.kind!==this.kind || groups.config.backupId!==record.backupId ||
+     (this.r1&&(groups.database?.format!=='p22-postgres-r1'||
+       groups.database.roleArchive?.scope!==this.r1.scope||groups.database.roleArchive?.epoch!==this.r1.epoch))||
      'backup-'+digest(groups.database)!==record.backupId) fail('BACKUP_SCOPE_MISMATCH',422);
   const expected=mediaIndex(groups.database);
   if(!Array.isArray(groups.assets) || expected.length!==groups.assets.length ||
@@ -267,14 +312,18 @@ export class BackupService {
    if(asset.sha256!==source.sha256||asset.byteLength!==source.byteLength||asset.mime!==source.mime) fail('BACKUP_MEDIA_CLOSURE',422);
    await this.#readMedia(asset);
   }
+  if(this.r1&&await this.r1.verifyArchive(this.#archiveProof(groups.database,record.backupId,record.reference))!==true)
+   fail('BACKUP_R1_ARCHIVE_UNVERIFIED',503);
   return groups;
  }
 
- async #restoreDirectory(groups,root) {
+ async #restoreDirectory(groups,root,record) {
   const {PGlite}=await import('@electric-sql/pglite');
   const db=new PGlite(join(root,'postgres'));
   try {
-   const sql=await restorePostgres(groups.database,db);
+   const r1=this.r1?{...this.r1,verifyArchive:proof=>this.r1.verifyArchive({
+    ...proof,backupId:record.backupId,reference:{...record.reference}})}:null;
+   const sql=await restorePostgres(groups.database,db,{r1});
    const target=join(root,'media');
    await mkdir(target,{mode:0o700});
    for(const asset of groups.assets) {
@@ -292,9 +341,9 @@ export class BackupService {
   } finally { await db.close(); }
  }
 
- async #testRestore(groups) {
+ async #testRestore(groups,record) {
   const root=await mkdtemp(join(tmpdir(),'p22-restore-'));
-  try { return await this.#restoreDirectory(groups,root); }
+  try { return await this.#restoreDirectory(groups,root,record); }
   finally { await rm(root,{recursive:true,force:true}); }
  }
 
@@ -303,7 +352,7 @@ export class BackupService {
  async prepareRecovery(backupId,target) {
   const targetRef=basename(target);
   if(!id(backupId)||!id(targetRef)) fail('BACKUP_NOT_FOUND',404);
-  return this.ledger.run(async(state,save)=>{
+  return this.#run(async(state,save)=>{
    const record=state.records[backupId];
    if(!record) fail('BACKUP_NOT_FOUND',404);
    const groups=await this.#verify(record);
@@ -311,7 +360,7 @@ export class BackupService {
    await save();
    try {
     await mkdir(target,{mode:0o700});
-    event.evidence=await this.#restoreDirectory(groups,target);
+    event.evidence=await this.#restoreDirectory(groups,target,record);
     event.status='PASS';
    } catch(error) {
     event.status='FAIL';
@@ -327,9 +376,10 @@ export class BackupService {
  // Requires an external cutover receipt. This is an operator attestation in the
  // independent ledger, kept distinct from automated isolated tests.
  async recordRecovery({requestId,backupId,outcome,externalReceipt,targetRef,preparationId}) {
+  if(this.r1&&outcome==='PASS')fail('BACKUP_R1_RECOVERY_RECONCILIATION_REQUIRED',409);
   if(![requestId,backupId,externalReceipt,targetRef].every(id) ||
      !['PASS','FAIL','UNKNOWN'].includes(outcome)) fail('RECOVERY_RECEIPT_INVALID',422);
-  return this.ledger.run(async(state,save)=>{
+  return this.#run(async(state,save)=>{
    if(!Object.hasOwn(state.records,backupId)) fail('BACKUP_NOT_FOUND',404);
    if(outcome==='PASS'&&!state.events.some(e=>e.action==='recovery-preparation'&&e.backupId===backupId&&e.eventId===preparationId&&e.targetRef===targetRef&&e.status==='PASS')) {
     fail('RECOVERY_PREPARATION_REQUIRED',409);
@@ -390,7 +440,7 @@ export class BackupService {
  async adminSummary(claims) {
   // Use only the independently protected ledger. Do not query or wake Drive here.
   await this.#authority(claims);
-  return this.ledger.run(async state=>this.#summary(state,await this.#authority(claims)));
+  return this.#run(async state=>this.#summary(state,await this.#authority(claims)));
  }
 
  async handle(claims,action,body) {
@@ -402,7 +452,7 @@ export class BackupService {
    fail('BACKUP_COMMAND_INVALID',422);
   }
   const actor=await this.#authority(claims);
-  return this.ledger.run(async(state,save,staging)=>{
+  return this.#run(async(state,save,staging)=>{
    await this.#authority(claims);
    if(action==='list') return this.#view(state,actor);
    if(!id(body.requestId)) fail('BACKUP_REQUEST_ID',422);
@@ -449,7 +499,7 @@ export class BackupService {
        result={status:'PASS',stage,backupId:record.backupId,manifestHash:record.reference.manifestHash};
        if(stage==='restore-test') {
         record.restore={status:'RUNNING',at:this.clock()};
-        const evidence=await this.#testRestore(groups);
+        const evidence=await this.#testRestore(groups,record);
         record.restore={status:'PASS',at:this.clock(),...evidence};
         result.restore=record.restore;
         if(action==='maintenance') result.retention=this.#policies(state,record,await this.budget(),key);
