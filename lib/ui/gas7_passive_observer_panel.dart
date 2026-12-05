@@ -59,6 +59,8 @@ class _Gas7PassiveObserverPanelState extends State<Gas7PassiveObserverPanel> {
       const Text('GAS7 · пассивный наблюдатель', style: TextStyle(fontWeight: FontWeight.bold)),
       Text(_failed ? 'Наблюдение недоступно' : label),
       if (fresh) Text('Источник: ${source == 'PROVIDER' ? 'Провайдер' : source == 'KV' ? 'KV' : 'Диагностика'} · ${DateTime.fromMillisecondsSinceEpoch(observed as int).toLocal()}'),
+      if (fresh && v?['serving'] == 'ACTIVE_REVISION_CONFIRMED') const Text('Развёртывание: активная редакция подтверждена'),
+      if (fresh && v?['serving'] == 'ACTIVATION_UNCONFIRMED') const Text('Развёртывание: активная редакция не подтверждена'),
       if (fresh && state == 'FAILED' && v?['notice'] is Map && (v!['notice'] as Map)['kind'] == 'CONFIRMED_FAILURE') const Text('Уведомление: обнаружен подтверждённый сбой'),
       OutlinedButton(onPressed: _busy ? null : _refresh, child: Text(_busy ? 'Чтение…' : 'Обновить показания')),
       const Text('Только наблюдение. Автоматическое восстановление отключено.'),

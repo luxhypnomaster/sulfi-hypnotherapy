@@ -7,11 +7,13 @@ export function createPassiveObserver({targetRef,clock,readEvidence,store,author
   if(typeof targetRef!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(targetRef)||
     ![clock,readEvidence,authorizeRead,classify,store?.read,store?.commit].every(f=>typeof f==="function")||
     !time(maxAgeMs)||maxAgeMs<60000||maxAgeMs>3600000||!time(minIntervalMs)||minIntervalMs<60000||minIntervalMs>maxAgeMs)throw Error("OBSERVER_CONFIG");
-  function unknown(checkedAt=null){return {version:1,mode:"PASSIVE",targetRef,state:"UNKNOWN",source:null,observedAt:null,validUntil:null,checkedAt,reason:"EVIDENCE_UNAVAILABLE",notice:null};}
+  function unknown(checkedAt=null){return {version:1,mode:"PASSIVE",targetRef,state:"UNKNOWN",source:null,observedAt:null,validUntil:null,checkedAt,reason:"EVIDENCE_UNAVAILABLE",serving:null,notice:null};}
   function fresh(e,now){return e&&e.targetRef===targetRef&&sources.has(e.source)&&time(e.observedAt)&&time(e.validUntil)&&e.observedAt<=now&&e.validUntil>now&&e.validUntil<=e.observedAt+maxAgeMs;}
   function project(e,now){
     if(!fresh(e,now)||e.verified!==true||!states.has(e.state))return unknown(now);
     let state=e.state,reason="VERIFIED_OBSERVATION",validUntil=e.validUntil;
+    const serving=e.source==="PROVIDER"&&["ACTIVE_REVISION_CONFIRMED","ACTIVATION_UNCONFIRMED"].includes(e.serving)?e.serving:null;
+    if(serving&&state==="UNKNOWN")reason="SERVING_STATE_ONLY";
     if(state==="FAILED"&&e.source!=="PROVIDER"){state="UNKNOWN";reason="FAILURE_UNCONFIRMED";}
     if(state==="RUNNING"){
       state="RUNNING_UNVERIFIED";reason="READINESS_UNVERIFIED";
@@ -29,15 +31,15 @@ export function createPassiveObserver({targetRef,clock,readEvidence,store,author
         }catch(_){/* invalid probes cannot establish readiness */}
       }
     }
-    return {...unknown(now),state,source:e.source,observedAt:e.observedAt,validUntil,reason};
+    return {...unknown(now),state,source:e.source,observedAt:e.observedAt,validUntil,reason,serving};
   }
   function view(r,now){
     if(!r||r.version!==1||r.targetRef!==targetRef||!time(r.checkedAt)||r.checkedAt>now)return unknown();
     const p=r.view;
     if(!fresh(p,now)||!["UNKNOWN","RUNNING_UNVERIFIED","HEALTHY","SLEEPING","RECOVERING","FAILED"].includes(p.state)||
-      !["VERIFIED_OBSERVATION","FAILURE_UNCONFIRMED","READINESS_UNVERIFIED","VERIFIED_READINESS","VERIFIED_DIAGNOSTIC_FAILURE","EXPECTED_SLEEP","PLANNED_WORK"].includes(p.reason))return unknown(r.checkedAt);
+      !["VERIFIED_OBSERVATION","FAILURE_UNCONFIRMED","READINESS_UNVERIFIED","VERIFIED_READINESS","VERIFIED_DIAGNOSTIC_FAILURE","EXPECTED_SLEEP","PLANNED_WORK","SERVING_STATE_ONLY"].includes(p.reason))return unknown(r.checkedAt);
     const n=r.notice,notice=p.state==="FAILED"&&n&&/^fault-[0-9]{1,16}$/.test(n.id)&&time(n.observedAt)&&n.observedAt<=now?{id:n.id,observedAt:n.observedAt,kind:"CONFIRMED_FAILURE"}:null;
-    return {...unknown(r.checkedAt),state:p.state,source:p.source,observedAt:p.observedAt,validUntil:p.validUntil,reason:p.reason,notice};
+    return {...unknown(r.checkedAt),state:p.state,source:p.source,observedAt:p.observedAt,validUntil:p.validUntil,reason:p.reason,serving:p.source==="PROVIDER"&&["ACTIVE_REVISION_CONFIRMED","ACTIVATION_UNCONFIRMED"].includes(p.serving)?p.serving:null,notice};
   }
   function tick(){
     const now=clock();if(!time(now))throw Error("OBSERVER_CLOCK");

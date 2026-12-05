@@ -28,6 +28,8 @@ export function buildDormant(sourceSha){
     +moduleSource('recovery-policy.mjs','Gas7RecoveryPolicy',[],['createRecoveryPolicy'])
     +moduleSource('cf1-contract.mjs','Gas7Cf1Contract',[],['createCf1Contract'])
     +moduleSource('cf1-diagnostics.mjs','Gas7Cf1Diagnostics',[],['createCf1Diagnostics'])
+    +moduleSource('passive-observer.mjs','Gas7PassiveObserver',[],['createPassiveObserver'])
+    +moduleSource('passive-gas-runtime.mjs','Gas7PassiveRuntime',[],['createOnrezaServingReader','createPassiveRecordStore','createPassiveGasRuntime'])
     +moduleSource('cf1-journal.mjs','Gas7Cf1Journal',[],['createCf1Journal'])
     +moduleSource('cf1-wake.mjs','Gas7Cf1Wake',[],['createCf1WakePlanner'])
     +moduleSource('cf1-schedule.mjs','Gas7Cf1Schedule',[],['createCf1Schedule'])
