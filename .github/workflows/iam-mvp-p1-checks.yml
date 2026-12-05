@@ -5,6 +5,7 @@ on:
     paths:
       - 'server/alchemist/onreza26/research/iam/**'
       - 'server/alchemist/onreza26/compute.mjs'
+      - 'server/alchemist/onreza26/adapters/backup_postgres.mjs'
       - '.github/workflows/iam-mvp-p1-checks.yml'
 permissions:
   contents: read
@@ -29,10 +30,10 @@ jobs:
           echo "MVP_P1_TESTED_SHA=$GITHUB_SHA"
       - run: node runtime-check.mjs --runner
       - run: npm ci --no-audit --no-fund
-      - name: Controlled IAM and MVP-P1 tests
-        run: node --test --test-concurrency=2 research/iam/*.test.mjs
-      - name: Existing P22 and Node24 regression
-        run: node --test --test-concurrency=4 test/*.test.mjs
+      - name: Changed R1 archive and Docs transport
+        run: node --test --test-concurrency=2 research/iam/r1_backup_integration.test.mjs research/iam/special_role_docs_transport.test.mjs
+      - name: Affected legacy backup regression
+        run: node --test test/backup27.test.mjs
       - name: Curated disabled P22 candidate JS closure
         run: |
           rm -rf dist

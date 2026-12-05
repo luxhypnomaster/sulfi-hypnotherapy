@@ -22,9 +22,30 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 const maxRows = 250000;
 const maxBytes = 32 * 1024 * 1024;
 
-async function profiles(ids) {
+// R1 is an explicit isolated archive profile, never inferred from unknown tables.
+// The normal v1 runtime has no dependency on preview migrations.
+async function archiveProfile(r1) {
+ if(r1===null)return {migrations,mandatory,empty:new Set(),r1:null};
+ if(r1?.mode!=='CONTROLLED'||typeof r1.verifyArchive!=='function'||
+    !Array.isArray(r1.ownerSubjects)||!r1.ownerSubjects.length||
+    ![r1.scope,r1.epoch].every(v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v)))fail('BACKUP_R1_CONTROL_REQUIRED',422);
+ const {default:contract}=await import('../research/iam/SCHEMA_CONTRACT.json',{with:{type:'json'}});
+ const {captureR1RoleArchiveEvidence}=await import('../research/iam/special_role_sql.mjs');
+ const {quarantineRestoredIam}=await import('../research/iam/restore_quarantine.mjs');
+ const entries=Object.fromEntries(contract.migrations.map(m=>[m.id,['../research/iam/'+m.file,m.tables]]));
+ return {migrations:{...migrations,...entries},mandatory:new Set([...mandatory,'005','006','007',...Object.keys(entries)]),
+  empty:new Set(contract.retention.schemaOnlyEmpty),sensitive:[...contract.retention.critical,...contract.retention.encryptedQuarantined],
+  r1, captureR1RoleArchiveEvidence, quarantineRestoredIam};
+}
+function r1Digest(snapshot,profile){
+ const names=[...securityTables,...profile.sensitive];
+ return digest({tables:Object.fromEntries(names.map(name=>[name,snapshot.tables[name]])),
+  receipts:snapshot.tables.receipts.filter(raw=>{const key=JSON.parse(raw).key;return key.startsWith('iam-role-register:')||key.startsWith('iam-r1-upload:');})});
+}
+
+async function profiles(ids,profile) {
  return Promise.all(ids.map(async id => {
-  const script=await readFile(new URL('../sql/'+migrations[id][0],import.meta.url),'utf8');
+  const script=await readFile(new URL('../sql/'+profile.migrations[id][0],import.meta.url),'utf8');
   return {id,sha256:sha(script),script};
  }));
 }
@@ -50,14 +71,15 @@ async function layout(db) {
  return result.rows.filter(row=>!excluded.has(row.name));
 }
 
-function orderOf(ids) {
- return ids.flatMap(id=>migrations[id][1]);
+function orderOf(ids,profile) {
+ return ids.flatMap(id=>profile.migrations[id][1]);
 }
 
-async function captureRows(db,names) {
+async function captureRows(db,names,profile) {
  let count=0,bytes=0;
  const tables={};
  for (const name of names) {
+  if(profile.empty.has(name)){tables[name]=[];continue;}
   // Keep the PostgreSQL representation, including exact bigint and numeric
   // literals. JavaScript never rounds a value while restoring these rows.
   const source=name==='package_media'
@@ -73,26 +95,31 @@ async function captureRows(db,names) {
  return tables;
 }
 
-export async function capturePostgres(repository,authorize) {
+export async function capturePostgres(repository,authorize,{r1=null}={}) {
+ const profile=await archiveProfile(r1);
  const db=await repository.pool.connect();
  try {
   await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   await authorize(db);
   await db.query("SET LOCAL TIME ZONE 'UTC'");
   const objects=await inventory(db);
-  const known=Object.values(migrations).flatMap(value=>value[1]);
+  const known=Object.values(profile.migrations).flatMap(value=>value[1]);
   if(objects.some(({name,kind})=>!(kind==='r' && (known.includes(name)||excluded.has(name))) &&
     !(kind==='S' && name==='outbox_id_seq'))) fail('BACKUP_SCHEMA_UNSUPPORTED',422);
   const present=new Set(objects.filter(({kind})=>kind==='r').map(({name})=>name));
-  const ids=Object.keys(migrations).filter(id=>migrations[id][1].some(name=>present.has(name)));
-  const names=orderOf(ids);
-  if([...mandatory].some(id=>!ids.includes(id)) || names.some(name=>!present.has(name)) ||
+  const ids=Object.keys(profile.migrations).filter(id=>profile.migrations[id][1].some(name=>present.has(name)));
+  const names=orderOf(ids,profile);
+  if([...profile.mandatory].some(id=>!ids.includes(id)) || names.some(name=>!present.has(name)) ||
       (ids.includes('006')&&!ids.includes('005')) || (ids.includes('007')&&!ids.includes('006'))) fail('BACKUP_SCHEMA_INCOMPLETE',422);
   const server=(await db.query('SHOW server_version_num')).rows[0].server_version_num;
   const sequence=(await db.query('SELECT last_value::text,is_called FROM p22_stage26.outbox_id_seq')).rows[0];
-  const snapshot={format:'p22-postgres-v1',schema,serverMajor:Math.floor(Number(server)/10000),
-   migrations:(await profiles(ids)).map(({id,sha256})=>({id,sha256})),layout:await layout(db),
-   sequence,tables:await captureRows(db,names)};
+  const snapshot={format:r1?'p22-postgres-r1':'p22-postgres-v1',schema,serverMajor:Math.floor(Number(server)/10000),
+   migrations:(await profiles(ids,profile)).map(({id,sha256})=>({id,sha256})),layout:await layout(db),
+   sequence,tables:await captureRows(db,names,profile)};
+  if(r1){
+   snapshot.roleArchive=await profile.captureR1RoleArchiveEvidence(db,r1);
+   snapshot.securityDigest=r1Digest(snapshot,profile);
+  }
   await db.query('COMMIT');
   return snapshot;
  } catch (error) {
@@ -103,24 +130,32 @@ export async function capturePostgres(repository,authorize) {
  }
 }
 
-export async function restorePostgres(snapshot,db) {
+export async function restorePostgres(snapshot,db,{r1=null}={}) {
+ const profile=await archiveProfile(r1);
  const ids=snapshot?.migrations?.map(m=>m.id);
- if(snapshot?.format!=='p22-postgres-v1' || snapshot.schema!==schema || !Array.isArray(ids) ||
-    [...mandatory].some(id=>!ids.includes(id)) ||
-    JSON.stringify(ids)!==JSON.stringify(Object.keys(migrations).filter(id=>ids.includes(id)))) {
+ if(snapshot?.format!==(r1?'p22-postgres-r1':'p22-postgres-v1') || snapshot.schema!==schema || !Array.isArray(ids) ||
+    [...profile.mandatory].some(id=>!ids.includes(id)) ||
+    JSON.stringify(ids)!==JSON.stringify(Object.keys(profile.migrations).filter(id=>ids.includes(id)))) {
   fail('RESTORE_SCHEMA_UNSUPPORTED',422);
  }
- const definitions=await profiles(ids);
- if(definitions.some((m,index)=>m.sha256!==snapshot.migrations[index].sha256) ||
-    JSON.stringify(Object.keys(snapshot.tables).sort())!==JSON.stringify(orderOf(ids).sort())) fail('RESTORE_SCHEMA_MISMATCH',422);
- await db.query('BEGIN');
+ const definitions=await profiles(ids,profile);
+ if(!snapshot.tables||definitions.some((m,index)=>m.sha256!==snapshot.migrations[index].sha256) ||
+    JSON.stringify(Object.keys(snapshot.tables).sort())!==JSON.stringify(orderOf(ids,profile).sort())) fail('RESTORE_SCHEMA_MISMATCH',422);
+ if(r1){
+  if([...profile.empty].some(n=>!Array.isArray(snapshot.tables[n])||snapshot.tables[n].length)||
+   snapshot.roleArchive?.scope!==r1.scope||snapshot.roleArchive.epoch!==r1.epoch||
+   snapshot.securityDigest!==r1Digest(snapshot,profile)||
+   await r1.verifyArchive({snapshotDigest:digest(snapshot),roleArchive:snapshot.roleArchive,securityDigest:snapshot.securityDigest})!==true)fail('RESTORE_R1_ARCHIVE_UNVERIFIED',422);
+ }
+ await db.query(r1?'BEGIN ISOLATION LEVEL REPEATABLE READ':'BEGIN');
  try {
   // This guard is in addition to the worker using a newly created local DB.
   if((await db.query('SELECT 1 FROM pg_namespace WHERE nspname=$1',[schema])).rows.length) fail('RESTORE_TARGET_EXISTS',409);
   await db.query("SET LOCAL TIME ZONE 'UTC'");
   for(const definition of definitions) await db.exec(definition.script);
   if(digest(await layout(db))!==digest(snapshot.layout)) fail('RESTORE_LAYOUT_MISMATCH',422);
-  for(const name of orderOf(ids)) {
+  if(r1)await db.query("DELETE FROM p22_stage26.iam_security_state WHERE scope='global' AND revision=0 AND recovery_status='QUARANTINED'");
+  for(const name of orderOf(ids,profile)) {
    const identity=name==='outbox'?' OVERRIDING SYSTEM VALUE':'';
    // Use only known migration identifiers. Archive rows are bound parameters.
    const rows=snapshot.tables[name];
@@ -130,11 +165,17 @@ export async function restorePostgres(snapshot,db) {
      ['['+rows.slice(index,index+200).join(',')+']']);
    }
   }
-  const readBack=await captureRows(db,orderOf(ids));
-  for (const name of orderOf(ids)) {
+  const readBack=await captureRows(db,orderOf(ids,profile),profile);
+  for (const name of orderOf(ids,profile)) {
    // PostgreSQL may normalize nested JSON types on INSERT. Compare exact
    // row JSON for the known schema while still preserving large integers.
    if(JSON.stringify(readBack[name])!==JSON.stringify(snapshot.tables[name])) fail('RESTORE_ROWS_MISMATCH',422);
+  }
+  let iamEvidence=null;
+  if(r1){
+   const roleArchive=await profile.captureR1RoleArchiveEvidence(db,r1);
+   if(digest(roleArchive)!==digest(snapshot.roleArchive)||r1Digest({...snapshot,tables:readBack},profile)!==snapshot.securityDigest)fail('RESTORE_R1_EVIDENCE_MISMATCH',422);
+   iamEvidence=await profile.quarantineRestoredIam(db,{operations:true});
   }
   // Security data is verified above. Restored grants never become effective.
   await db.exec(`UPDATE ${schema}.authority SET role='CLIENT', role_version=role_version+1, can_manage_subordinate_roles=false;
@@ -165,7 +206,7 @@ export async function restorePostgres(snapshot,db) {
   if(Object.values(counts).some(n=>n!==0)) fail('RESTORE_AUTHORITY_NOT_QUARANTINED');
   await db.query('COMMIT');
   return {schema:snapshot.schema,rows:Object.fromEntries(Object.entries(snapshot.tables).map(([k,v])=>[k,v.length])),
-   databaseVerified:true,...counts};
+   databaseVerified:true,...counts,...(iamEvidence?{iamEvidence,roleArchive:snapshot.roleArchive,archivedSecurityDigest:snapshot.securityDigest}: {})};
  } catch(error) {
   await db.query('ROLLBACK').catch(()=>{});
   throw error;
