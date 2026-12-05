@@ -62,7 +62,7 @@ export async function reconcileQuarantinedSpecialRoles({repository,register,arch
   if(!proof||proof.registerDigest!==plan.registerDigest||proof.currentRevision!==plan.currentRevision||
    !Array.isArray(proof.deniedUids)||proof.deniedUids.some(v=>typeof v!=='string'))throw Error('REGISTER_FULL_RECOVERY_REQUIRED');
   const deny=new Set(proof.deniedUids),desired=new Map(validated.roles.map(r=>[r.uid,r]));
-  const rows=(await c.query("SELECT a.uid,a.role,a.role_version,a.can_manage_subordinate_roles,i.issuer,i.subject,COALESCE(u.blocked,false) AS blocked FROM p22_stage26.authority a JOIN p22_stage26.identities i USING(uid) LEFT JOIN p22_stage26.iam_user_security u USING(uid) WHERE a.role IN ('OWNER','ADMIN','EDITOR') OR a.uid=ANY($1::text[]) ORDER BY a.uid FOR UPDATE OF a",[...desired.keys()])).rows;
+  const rows=(await c.query("SELECT a.uid,a.role,a.role_version,a.can_manage_subordinate_roles,i.issuer,i.subject,COALESCE(u.blocked,false) AS blocked FROM p22_stage26.authority a JOIN p22_stage26.identities i USING(uid) LEFT JOIN p22_stage26.iam_user_security u USING(uid) WHERE a.role IN ('OWNER','ADMIN','EDITOR') OR a.uid=ANY($1::text[]) ORDER BY a.uid FOR UPDATE OF a",[[...desired.keys()]])).rows;
   let changed=0,denied=0;
   for(const row of rows){
    if(row.issuer!==(policy.issuer??'https://accounts.google.com'))throw Error('REGISTER_RESTORE_IDENTITY');
