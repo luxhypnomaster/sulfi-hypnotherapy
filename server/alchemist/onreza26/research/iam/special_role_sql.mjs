@@ -35,3 +35,56 @@ export async function validateQuarantinedRolePlan(c,plan,{ownerSubjects,issuer='
  }
  return {status:'SCOPED_PLAN_VALIDATED_QUARANTINED',archivedRevision:plan.archivedRevision,currentRevision:plan.currentRevision,registerDigest:plan.registerDigest,roles:snapshot.roles};
 }
+
+
+// Non-role security revisions may advance during ordinary enrolment/logout.
+// Require exact contiguous audit coverage; no role/user-block or unknown event
+// can be smuggled through as an innocuous revision-only refresh.
+const nonRoleEvents=['INSTALLATION_REGISTERED','INSTALLATION_LINKED','LINK_LOGOUT','LINK_BLOCK','LINK_UNBLOCK','INSTALLATION_BLOCK','INSTALLATION_UNBLOCK'];
+export async function proveUnchangedSpecialScope(c,from,to){
+ if(!/^(0|[1-9][0-9]{0,18})$/.test(from)||!/^(0|[1-9][0-9]{0,18})$/.test(to))return false;
+ const a=BigInt(from),b=BigInt(to);
+ if(b<=a)return false;
+ const r=(await c.query("SELECT count(*)::text AS n, count(*) FILTER(WHERE event_type=ANY($3::text[]))::text AS allowed FROM p22_stage26.iam_security_events WHERE security_revision>$1::bigint AND security_revision<=$2::bigint",[from,to,nonRoleEvents])).rows[0];
+ return !!r&&BigInt(r.n)===b-a&&r.n===r.allowed;
+}
+
+// Controlled application of only the scoped roles. Called on an isolated
+// QUARANTINED target; full-security verifier is independently supplied by R1.
+// Does not alter global security revision, sessions, trust links or blocks.
+export async function reconcileQuarantinedSpecialRoles({repository,register,archiveRef,policy,verifyFullRecovery}){
+ if(typeof repository?.transaction!=='function'||typeof register?.planRestore!=='function'||
+  typeof verifyFullRecovery!=='function')throw Error('REGISTER_RESTORE_CONFIG');
+ return repository.transaction(async c=>{
+  const plan=await register.planRestore(archiveRef);
+  const validated=await validateQuarantinedRolePlan(c,plan,policy);
+  const proof=await verifyFullRecovery({client:c,plan});
+  if(!proof||proof.registerDigest!==plan.registerDigest||proof.currentRevision!==plan.currentRevision||
+   !Array.isArray(proof.deniedUids)||proof.deniedUids.some(v=>typeof v!=='string'))throw Error('REGISTER_FULL_RECOVERY_REQUIRED');
+  const deny=new Set(proof.deniedUids),desired=new Map(validated.roles.map(r=>[r.uid,r]));
+  const rows=(await c.query("SELECT a.uid,a.role,a.role_version,a.can_manage_subordinate_roles,i.issuer,i.subject,COALESCE(u.blocked,false) AS blocked FROM p22_stage26.authority a JOIN p22_stage26.identities i USING(uid) LEFT JOIN p22_stage26.iam_user_security u USING(uid) WHERE a.role IN ('OWNER','ADMIN','EDITOR') OR a.uid=ANY($1::text[]) ORDER BY a.uid FOR UPDATE OF a",[...desired.keys()])).rows;
+  let changed=0,denied=0;
+  for(const row of rows){
+   if(row.issuer!==(policy.issuer??'https://accounts.google.com'))throw Error('REGISTER_RESTORE_IDENTITY');
+   if(policy.ownerSubjects.includes(row.subject))continue;
+   if(row.role==='OWNER')throw Error('REGISTER_UNEXPECTED_OWNER');
+   const target=desired.get(row.uid);
+   const blocked=!!target&&(row.blocked||target.blocked||deny.has(row.uid));
+   if(blocked)denied++;
+   const role=target&&!blocked?target.role:'CLIENT',lead=target&&!blocked?target.lead:false;
+   // Base quarantine may already have incremented roleVersion. Never rewind.
+   const floor=BigInt(target?.roleVersion??'1'),local=BigInt(row.role_version);
+   const different=role!==row.role||lead!==row.can_manage_subordinate_roles;
+   const version=(local>floor?local:floor)+(different?1n:0n);
+   if(version>9223372036854775807n)throw Error('REGISTER_REVISION_LIMIT');
+   if(different||version!==local){
+    await c.query('UPDATE p22_stage26.authority SET role=$2,can_manage_subordinate_roles=$3,role_version=$4 WHERE uid=$1',[row.uid,role,lead,String(version)]);changed++;
+   }
+  }
+  // Current external state must still match. No opening, even on success.
+  const after=await register.planRestore(archiveRef);
+  if(after.registerDigest!==plan.registerDigest)throw Error('REGISTER_CURRENT_CHANGED');
+  return {status:'SCOPED_ROLES_RECONCILED_QUARANTINED',archivedRevision:plan.archivedRevision,
+   currentRevision:plan.currentRevision,registerDigest:plan.registerDigest,changed,denied};
+ });
+}

@@ -27,15 +27,18 @@ function actionOf(kind,q){
 // Only a narrow administration surface. Reuse existing role hierarchy and
 // idempotency receipts; never expose old installation-owner based SQL.
 export class RenewableAdmin {
- constructor(repository,{catalog,stepUp,ownerSubjects,googleAudience,clock=()=>Math.floor(Date.now()/1000)}){
+ constructor(repository,{catalog,stepUp,ownerSubjects,googleAudience,rolePublication=null,clock=()=>Math.floor(Date.now()/1000)}){
   if(!catalog||!stepUp||!Array.isArray(ownerSubjects)||!ownerSubjects.length||
      ownerSubjects.some(v=>!id(v))||typeof googleAudience!=='string'||!googleAudience)throw Error('IAM_ADMIN_POLICY_REQUIRED');
-  Object.assign(this,{repository,catalog,stepUp,ownerSubjects:[...ownerSubjects],clock});
+  if(rolePublication!==null&&(typeof rolePublication.assertCurrent!=='function'||typeof rolePublication.mutate!=='function'))throw Error('REGISTER_PUBLICATION_CONFIG');
+  Object.assign(this,{repository,catalog,stepUp,ownerSubjects:[...ownerSubjects],clock,rolePublication});
   this.legacyRoles=new AdminIam({googleAudience,ownerSubjects:new Set(ownerSubjects),clock});
  }
  async privileged(c,claims){
+  if(this.rolePublication)await lockSecurityRevision(c);
   const actor=await this.catalog.actor(c,claims);
   if(actor.product!=='MASTER'||!['OWNER','ADMIN'].includes(actor.role))deny();
+  if(this.rolePublication)await this.rolePublication.assertCurrent(c,claims);
   return actor;
  }
  async issue(claims,{operation,request}){
@@ -50,12 +53,13 @@ export class RenewableAdmin {
   const action=actionOf(operation,request);
   if(!exact(proof,['challengeId','idToken','signature']))fail('IAM_REQUEST_INVALID',422);
   const consume=await this.stepUp.prepare(claims,action,proof);
+  const transaction=fn=>this.rolePublication?this.rolePublication.mutate(claims,action,fn):this.repository.transaction(fn);
   if(operation==='TRUST_SET'){
-   const ctl=new TrustControl(this.repository,{ownerSubjects:this.ownerSubjects,clock:this.clock,
+   const ctl=new TrustControl({transaction},{ownerSubjects:this.ownerSubjects,clock:this.clock,
     assertCurrentBuildPolicy:this.catalog.assertCurrentBuildPolicy,assertStepUp:(c,verified,q)=>consume(c,verified,actionOf(operation,q))});
    return ctl.mutate(claims,request);
   }
-  return this.repository.transaction(async c=>{
+  return transaction(async c=>{
    await lockSecurityRevision(c);
    const actor=await this.privileged(c,claims);
    if(actor.role!=='OWNER'&&!actor.canManageSubordinateRoles)deny();

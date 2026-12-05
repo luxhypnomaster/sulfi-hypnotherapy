@@ -83,43 +83,76 @@ export function createSpecialRoleRegister({scope,epoch,publicKey,signRecord,stor
   if(after.digest!==next.digest)err('REGISTER_READBACK_UNKNOWN');
   return after;
  }
- async function prepare({operationId,actionDigest,next}){
-  if(!id(operationId)||!hash(actionDigest))err('REGISTER_INTENT');
-  next=normalizeSpecialRoles(next);
+ // Locked variants are internal server ports. The supplied snapshots and
+ // proof functions MUST come from the SAME authoritative SQL transaction.
+ // A higher global revision is not a newer role grant by itself.
+ async function matches(base,local,proveUnchanged){
+  local=normalizeSpecialRoles(local);
+  if(specialRolesDigest(base)===specialRolesDigest(local))return true;
+  return BigInt(local.revision)>BigInt(base.revision)&&canonical(base.roles)===canonical(local.roles)&&
+   typeof proveUnchanged==='function'&&await proveUnchanged(base.revision,local.revision)===true;
+ }
+ async function assertReadyLocked({local,proveUnchanged}){
   const old=await current();
   if(old.record.phase!=='READY')err('REGISTER_PENDING');
-  const local=normalizeSpecialRoles(await readSql());
-  if(specialRolesDigest(local)!==specialRolesDigest(old.record.snapshot))err('REGISTER_SQL_DIVERGENT');
+  if(!await matches(old.record.snapshot,local,proveUnchanged))err('REGISTER_SQL_DIVERGENT');
+  return {digest:old.digest,revision:old.record.snapshot.revision};
+ }
+ async function prepareLocked({operationId,actionDigest,next,local,proveUnchanged,expectedDigest}){
+  if(!id(operationId)||!hash(actionDigest))err('REGISTER_INTENT');
+  next=normalizeSpecialRoles(next);local=normalizeSpecialRoles(local);
+  const old=await current();
+  if(old.record.phase!=='READY')err('REGISTER_PENDING');
+  if(expectedDigest!==undefined&&old.digest!==expectedDigest)err('REGISTER_CURRENT_CHANGED');
+  if(!await matches(old.record.snapshot,local,proveUnchanged))err('REGISTER_SQL_DIVERGENT');
   if(next.revision!==plus(local.revision))err('REGISTER_NEXT_REVISION');
   const intent={operationId,actionDigest,next};
   if(await authorizePrepare({scope,epoch,previous:old.digest,local,intent})!==true)err('REGISTER_DENIED');
   const pending=await publish(old,'PENDING',local,intent);
-  // One winning prepare call can return a ticket; it is not an execution permit.
-  // Actual SQL writer must recheck the exact actor, step-up, intent, state and
-  // fence inside its transaction; no re-dispatch on ambiguous outcomes.
   return {status:'PREPARED_NOT_AUTHORIZED',operationId,pendingDigest:pending.digest,revision:next.revision};
+ }
+ async function prepare({operationId,actionDigest,next}){
+  return prepareLocked({operationId,actionDigest,next,local:await readSql()});
+ }
+ async function finishLocked({operationId,local,readReceipt,proveUnchanged}){
+  if(operationId!==undefined&&!id(operationId))err('REGISTER_INTENT');
+  local=normalizeSpecialRoles(local);
+  const old=await current(),r=old.record;
+  if(r.phase==='READY'){
+   if(operationId===undefined){
+    if(!await matches(r.snapshot,local,proveUnchanged))err('REGISTER_SQL_DIVERGENT');
+    return {status:'READY_OBSERVED',revision:r.snapshot.revision,digest:old.digest};
+   }
+   // Lost finish ACK: exact immediate successor only; never infer completion
+   // of an arbitrary operation merely from a newer READY.
+   const proof=await readReceipt({scope,epoch,operationId});
+   if(!proof||proof.operationId!==operationId||proof.pendingDigest!==r.previous||
+    !await matches(normalizeSpecialRoles(proof.snapshot),r.snapshot,proveUnchanged)||
+    !await matches(r.snapshot,local,proveUnchanged))err('REGISTER_PENDING_REQUIRED');
+   return {status:'PUBLISHED',revision:r.snapshot.revision,digest:old.digest};
+  }
+  if(operationId!==undefined&&r.intent.operationId!==operationId)err('REGISTER_PENDING_REQUIRED');
+  const op=r.intent.operationId;
+  const proof=await readReceipt({scope,epoch,operationId:op,actionDigest:r.intent.actionDigest,pendingDigest:old.digest});
+  if(!proof||proof.operationId!==op||proof.actionDigest!==r.intent.actionDigest||
+    proof.pendingDigest!==old.digest||specialRolesDigest(proof.snapshot)!==specialRolesDigest(r.intent.next))err('REGISTER_COMMIT_UNPROVEN');
+  if(!await matches(r.intent.next,local,proveUnchanged))err('REGISTER_SQL_DIVERGENT');
+  const ready=await publish(old,'READY',local,null);
+  return {status:'PUBLISHED',revision:local.revision,digest:ready.digest};
  }
  async function finish(operationId){
   if(!id(operationId))err('REGISTER_INTENT');
-  const old=await current(),r=old.record;
-  if(r.phase!=='PENDING'||r.intent.operationId!==operationId)err('REGISTER_PENDING_REQUIRED');
-  // Trusted SQL receipt lookup by exact intent, not caller-provided success.
-  const proof=await readCommitted({scope,epoch,operationId,actionDigest:r.intent.actionDigest,pendingDigest:old.digest});
-  if(!proof||proof.operationId!==operationId||proof.actionDigest!==r.intent.actionDigest||
-    proof.pendingDigest!==old.digest||specialRolesDigest(proof.snapshot)!==specialRolesDigest(r.intent.next))err('REGISTER_COMMIT_UNPROVEN');
-  const local=normalizeSpecialRoles(await readSql());
-  if(specialRolesDigest(local)!==specialRolesDigest(r.intent.next))err('REGISTER_SQL_DIVERGENT');
-  const ready=await publish(old,'READY',local,null);
-  return {status:'PUBLISHED',revision:local.revision,digest:ready.digest};
+  return finishLocked({operationId,local:await readSql(),readReceipt:readCommitted});
  }
- async function refresh(){
+ async function refreshLocked({local,proveUnchanged}){
   const old=await current();
   if(old.record.phase!=='READY')err('REGISTER_PENDING');
-  const local=normalizeSpecialRoles(await readSql());
-  if(specialRolesDigest(local)!==specialRolesDigest(old.record.snapshot))err('REGISTER_SQL_DIVERGENT');
+  local=normalizeSpecialRoles(local);
+  if(!await matches(old.record.snapshot,local,proveUnchanged))err('REGISTER_SQL_DIVERGENT');
   const ready=await publish(old,'READY',local,null);
   return {status:'PUBLISHED',revision:local.revision,digest:ready.digest};
  }
+ async function refresh(){return refreshLocked({local:await readSql()});}
  async function planRestore(archiveRef){
   if(!id(archiveRef))err('REGISTER_ARCHIVE');
   const now=await current();
@@ -134,5 +167,5 @@ export function createSpecialRoleRegister({scope,epoch,publicKey,signRecord,stor
   return {status:'SCOPED_PLAN_NOT_AUTHORIZED',archiveRef,archivedRevision:archive.revision,
    currentRevision:latest.revision,registerDigest:now.digest,sequence:now.record.sequence,snapshot:latest};
  }
- return {prepare,finish,refresh,planRestore};
+ return {prepare,finish,refresh,planRestore,assertReadyLocked,prepareLocked,finishLocked,refreshLocked};
 }
