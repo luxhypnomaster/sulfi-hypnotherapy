@@ -251,11 +251,11 @@ test('Witness lost claim blocks all normal receiver calls; never resubmits',asyn
 test('Witness lost store result requires exact reconciliation, then fresh duplicate',async()=>{
  const x=fixture(true),m=x.model;m.loseStore();await assert.rejects(x.hello(),/lost store/);assert.equal(m.writes(),1);
  await assert.rejects(x.hello());assert.equal(m.writes(),1);await m.wrapped.finishPending(m.witness().intent);
- const d=await x.hello();assert.equal(d.kind,'DUPLICATE_COMMITTED_RECEIPT');assert.equal(m.writes(),2);assert.equal(x.state.revision,1);
+ const d=await x.send('hello');assert.equal(d.kind,'DUPLICATE_COMMITTED_RECEIPT');assert.equal(m.writes(),2);assert.equal(x.state.revision,1);
 });
 test('Witness lost final readback yields no external result even though READY committed',async()=>{
  const x=fixture(true),m=x.model;m.loseFinish();await assert.rejects(x.hello(),/lost finish/);assert.equal(m.witness().phase,'READY');assert.equal(m.writes(),1);
- const d=await x.hello();assert.equal(d.kind,'DUPLICATE_COMMITTED_RECEIPT');assert.equal(x.state.revision,1);
+ const d=await x.send('hello');assert.equal(d.kind,'DUPLICATE_COMMITTED_RECEIPT');assert.equal(x.state.revision,1);
 });
 test('Witness expiry and current authority change at modeled serialization fail closed',async()=>{
  for(const mode of ['expire','authority']){
