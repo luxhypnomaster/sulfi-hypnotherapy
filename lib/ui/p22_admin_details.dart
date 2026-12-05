@@ -637,16 +637,17 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
             ),
       DropdownButton<String>(
         value: _lookupBy,
-        items: const [
-          DropdownMenuItem(value: 'accountId', child: Text('ID аккаунта')),
-          DropdownMenuItem(
+        items: [
+          const DropdownMenuItem(value: 'accountId', child: Text('ID аккаунта')),
+          const DropdownMenuItem(
             value: 'installationId',
             child: Text('ID установки'),
           ),
-          DropdownMenuItem(
-            value: 'verifiedEmail',
-            child: Text('Подтверждённый email'),
-          ),
+          if (!P22StagingClient.r1Enabled)
+            const DropdownMenuItem(
+              value: 'verifiedEmail',
+              child: Text('Подтверждённый email'),
+            ),
         ],
         onChanged: _busy
             ? null
