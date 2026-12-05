@@ -57,11 +57,25 @@ export function buildDormant(sourceSha){
     {name:'appsscript',type:'JSON',source:JSON.stringify(pinnedManifest,null,2)+'\n'}];
   return {sourceSha,profile:'gas7-dormant-v1',files,hashes:files.map(f=>({name:f.name,type:f.type,sha256:hash(f.source)}))};
 }
+// Explicit passive-only packaging, not activation. Do not pass this profile to deployDormant.
+export function buildPassive(sourceSha){
+  if(!/^[a-f0-9]{40}$/.test(sourceSha||''))fail('SOURCE_SHA_REQUIRED');
+  const bundle=moduleSource('core.mjs','Gas7Core',[],['createCoordinatorCore'])
+    +moduleSource('storage.mjs','Gas7Storage',[["import {createCoordinatorCore} from './core.mjs';","const {createCoordinatorCore}=Gas7Core;"]],['createGasStorePort'])
+    +moduleSource('cf1-contract.mjs','Gas7Cf1Contract',[],['createCf1Contract'])
+    +moduleSource('cf1-diagnostics.mjs','Gas7Cf1Diagnostics',[],['createCf1Diagnostics'])
+    +moduleSource('passive-observer.mjs','Gas7PassiveObserver',[],['createPassiveObserver'])
+    +moduleSource('passive-gas-runtime.mjs','Gas7PassiveRuntime',[],['createPassiveGasRuntime']);
+  const runtime='var GAS7_RELEASE = '+JSON.stringify(sourceSha)+';\n'+"// Passive-only candidate. The existing private deployment must supply all\n// four independently approved bindings. Do not initialize any authority here.\nfunction gas7Passive_(){\n  if(typeof gas7ApprovedPassiveProfile_!==\"function\"||typeof gas7ReadApprovedProviderCredential_!==\"function\"||typeof gas7AdmitProviderRead_!==\"function\"||typeof gas7VerifyCurrentMaster_!==\"function\")throw Error(\"PASSIVE_BINDING_REQUIRED\");\n  var p=gas7ApprovedPassiveProfile_();\n  if(!p||p.mode!==\"PASSIVE\"||p.sourceSha!==GAS7_RELEASE||typeof p.triggerUid!==\"string\"||!p.triggerUid)throw Error(\"PASSIVE_BINDING_REQUIRED\");\n  var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});\n  var contract=Gas7Cf1Contract.createCf1Contract(port.sha256);\n  return {profile:p,runtime:Gas7PassiveRuntime.createPassiveGasRuntime({targetRef:p.targetRef,environmentId:p.environmentId,UrlFetchApp:UrlFetchApp,storePort:port,readCredential:gas7ReadApprovedProviderCredential_,admitProvider:gas7AdmitProviderRead_,verifyCurrentMaster:gas7VerifyCurrentMaster_,observerFactory:Gas7PassiveObserver.createPassiveObserver,diagnosticClassifier:Gas7Cf1Diagnostics.createCf1Diagnostics(contract).classify})};\n}\nfunction gas7Json_(v){return ContentService.createTextOutput(JSON.stringify(v)).setMimeType(ContentService.MimeType.JSON);}\nfunction doGet(e){if(e&&e.parameter&&e.parameter.op===\"health\")return gas7Json_({ok:true,service:\"GAS7\",mode:\"PASSIVE_CANDIDATE\",sourceSha:GAS7_RELEASE,operational:false});return gas7Json_({ok:false,status:403,error:{code:\"OBSERVER_ACCESS_DENIED\"}});}\nfunction doPost(e){\n  try{\n    if(!e||!e.postData||typeof e.postData.type!==\"string\"||e.postData.type.split(\";\")[0]!==\"application/json\"||typeof e.postData.contents!==\"string\"||e.postData.contents.length>12000)return gas7Json_({ok:false,status:422,error:{code:\"INVALID_ENVELOPE\"}});\n    var r=JSON.parse(e.postData.contents);\n    if(!r||r.operation!==\"gas7.status\")return gas7Json_({ok:false,status:403,error:{code:\"OBSERVER_ACCESS_DENIED\"}});\n    return gas7Json_(gas7Passive_().runtime.status(r));\n  }catch(_){return gas7Json_({ok:false,status:503,error:{code:\"OBSERVER_UNAVAILABLE\"}});}\n}\nfunction gas7ScheduledTick(e){try{var r=gas7Passive_();if(!e||String(e.triggerUid)!==r.profile.triggerUid)return {ok:false,code:\"PASSIVE_TRIGGER_DENIED\"};r.runtime.scheduledTick();return {ok:true,code:\"OBSERVATION_CHECKED\"};}catch(_){return {ok:false,code:\"OBSERVER_UNAVAILABLE\"};}}\n";
+  const files=[{name:'CoordinatorBundle',type:'SERVER_JS',source:bundle},{name:'CoordinatorPassive',type:'SERVER_JS',source:runtime},{name:'appsscript',type:'JSON',source:JSON.stringify(pinnedManifest,null,2)+'\n'}];
+  return {sourceSha,profile:'gas7-passive-candidate-v1',files,hashes:files.map(f=>({name:f.name,type:f.type,sha256:hash(f.source)}))};
+}
+
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
-  const out=resolve(process.argv[2]||'build/gas7-dormant'),candidate=buildDormant(process.argv[3]);
+  const out=resolve(process.argv[2]||'build/gas7-dormant'),candidate=process.argv[4]==='--passive'?buildPassive(process.argv[3]):buildDormant(process.argv[3]);
   // Fail rather than reusing a directory with stale sources.
   mkdirSync(out,{recursive:false});mkdirSync(join(out,'source'));
   for(const f of candidate.files)writeFileSync(join(out,'source',f.name+(f.type==='JSON'?'.json':'.js')),f.source,{flag:'wx'});
   writeFileSync(join(out,'SOURCE_HASHES.json'),JSON.stringify({profile:candidate.profile,sourceSha:candidate.sourceSha,files:candidate.hashes},null,2)+'\n',{flag:'wx'});
-  console.log('GAS7_DORMANT_BUILD_ONLY '+candidate.sourceSha+'; no cloud access');
+  console.log((candidate.profile==='gas7-dormant-v1'?'GAS7_DORMANT_BUILD_ONLY ':'GAS7_PASSIVE_BUILD_ONLY ')+candidate.sourceSha+'; no cloud access');
 }

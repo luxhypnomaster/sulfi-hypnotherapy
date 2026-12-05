@@ -44,14 +44,18 @@ export function createPassiveRecordStore(port){
 export function createPassiveGasRuntime({targetRef,environmentId,clock=()=>Date.now(),UrlFetchApp,storePort,readCredential,admitProvider,verifyCurrentMaster,observerFactory,diagnosticClassifier}){
   if(typeof verifyCurrentMaster!=="function"||typeof storePort?.withLock!=="function"||typeof observerFactory!=="function"||typeof diagnosticClassifier!=="function")throw Error("PASSIVE_BINDING_REQUIRED");
   const readEvidence=createOnrezaServingReader({UrlFetchApp,clock,environmentId,targetRef,readCredential,admit:admitProvider});
-  const observer=observerFactory({targetRef,clock,readEvidence,store:createPassiveRecordStore(storePort),classify:diagnosticClassifier,
-    authorizeRead:(credential,ctx)=>verifyCurrentMaster(credential,ctx)===true});
+  const recordStore=createPassiveRecordStore(storePort);
+  const options={targetRef,clock,readEvidence,classify:diagnosticClassifier,authorizeRead:(credential,ctx)=>verifyCurrentMaster(credential,ctx)===true};
+  const observer=observerFactory({...options,store:recordStore});
+  // Current IAM may itself acquire a script lock. Keep authentication outside
+  // the cache lock while the two authority checks surround the serialized read.
+  const reader=observerFactory({...options,store:{read:()=>storePort.withLock(recordStore.read),commit:()=>{throw Error("OBSERVER_READ_ONLY");}}});
   // Scheduler is internal only; no public operation may call tick.
   function scheduledTick(){return storePort.withLock(()=>observer.tick());}
   function status(request){
-    if(!request||request.version!==1||request.operation!=="gas7.status"||Object.keys(request).some(k=>!["version","operation","credential","parameters"].includes(k))||typeof request.credential!=="string"||request.credential.length<1||request.credential.length>8192||request.parameters?.targetRef!==targetRef||Object.keys(request.parameters).length!==1)return {ok:false,status:403,error:{code:"OBSERVER_ACCESS_DENIED"}};
-    try{return {ok:true,status:200,result:storePort.withLock(()=>observer.read(request.credential))};}
-    catch(_){return {ok:false,status:403,error:{code:"OBSERVER_ACCESS_DENIED"}};}
+    if(!request||request.version!==1||request.operation!=="gas7.status"||Object.keys(request).some(k=>!["version","operation","credential","parameters","traceId"].includes(k))||("traceId" in request&&(typeof request.traceId!=="string"||! /^[a-f0-9]{32}$/.test(request.traceId)))||typeof request.credential!=="string"||request.credential.length<1||request.credential.length>8192||!request.parameters||Array.isArray(request.parameters)||request.parameters.targetRef!==targetRef||Object.keys(request.parameters).length!==1)return {ok:false,status:403,error:{code:"OBSERVER_ACCESS_DENIED"}};
+    try{return {ok:true,status:200,result:reader.read(request.credential)};}
+    catch(e){return e?.message==="OBSERVER_ACCESS_DENIED"?{ok:false,status:403,error:{code:"OBSERVER_ACCESS_DENIED"}}:{ok:false,status:503,error:{code:"OBSERVER_UNAVAILABLE"}};}
   }
   return {scheduledTick,status};
 }
