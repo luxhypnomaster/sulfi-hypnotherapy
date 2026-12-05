@@ -9,4 +9,16 @@ for f in android_attestation android_build_policy auth_rate_gate bound_session d
  cp "$src/$f.mjs" "$dest/"
 done
 cp "$src/SCHEMA_CONTRACT.json" "$dest/"
+# Bind archive capture to exact source migration bytes without shipping SQL.
+node --input-type=module - "$src" "$dest" <<'NODE'
+import {readFileSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {join} from 'node:path';
+const [src,dest]=process.argv.slice(2);
+const contract=JSON.parse(readFileSync(join(src,'SCHEMA_CONTRACT.json'),'utf8'));
+const hashes=Object.fromEntries(contract.migrations.map(({id,file})=>[
+ id,createHash('sha256').update(readFileSync(join(src,file),'utf8')).digest('hex')
+]));
+writeFileSync(join(dest,'R1_ARCHIVE_MIGRATION_HASHES.json'),JSON.stringify(hashes)+'\n',{flag:'wx'});
+NODE
 test -z "$(find "$dest" -name '*.test.mjs' -o -name '*.sql' -o -name '*Fixture*')"

@@ -43,8 +43,22 @@ function r1Digest(snapshot,profile){
   receipts:snapshot.tables.receipts.filter(raw=>{const key=JSON.parse(raw).key;return key.startsWith('iam-role-register:')||key.startsWith('iam-r1-upload:');})});
 }
 
-async function profiles(ids,profile) {
+async function profiles(ids,profile,{captureOnly=false}={}) {
+ // The serving closure contains fingerprints, not executable R1 migrations.
+ // Restore always requires the original SQL files and checks their hashes.
+ let staged=null;
+ if(captureOnly&&profile.r1){
+  try {
+   staged=JSON.parse(await readFile(new URL('../research/iam/R1_ARCHIVE_MIGRATION_HASHES.json',import.meta.url),'utf8'));
+  } catch(error) {
+   if(error.code!=='ENOENT')throw error;
+  }
+  if(staged!==null&&(!staged||Array.isArray(staged)||typeof staged!=='object'||
+   JSON.stringify(Object.keys(staged).sort())!==JSON.stringify(Object.keys(profile.migrations).filter(id=>Number(id)>=9).sort())||
+   Object.values(staged).some(value=>typeof value!=='string'||!/^[a-f0-9]{64}$/.test(value))))fail('BACKUP_R1_MIGRATION_HASHES_INVALID',422);
+ }
  return Promise.all(ids.map(async id => {
+  if(staged&&Object.hasOwn(staged,id))return {id,sha256:staged[id]};
   const script=await readFile(new URL('../sql/'+profile.migrations[id][0],import.meta.url),'utf8');
   return {id,sha256:sha(script),script};
  }));
@@ -99,7 +113,9 @@ export async function capturePostgres(repository,authorize,{r1=null}={}) {
  const profile=await archiveProfile(r1);
  const db=await repository.pool.connect();
  try {
-  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  // R1 authorization takes row locks. Never commit the capture transaction:
+  // the callback is internal and must not persist mutations.
+  await db.query(r1?'BEGIN ISOLATION LEVEL REPEATABLE READ':'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   await authorize(db);
   await db.query("SET LOCAL TIME ZONE 'UTC'");
   const objects=await inventory(db);
@@ -114,13 +130,13 @@ export async function capturePostgres(repository,authorize,{r1=null}={}) {
   const server=(await db.query('SHOW server_version_num')).rows[0].server_version_num;
   const sequence=(await db.query('SELECT last_value::text,is_called FROM p22_stage26.outbox_id_seq')).rows[0];
   const snapshot={format:r1?'p22-postgres-r1':'p22-postgres-v1',schema,serverMajor:Math.floor(Number(server)/10000),
-   migrations:(await profiles(ids,profile)).map(({id,sha256})=>({id,sha256})),layout:await layout(db),
+   migrations:(await profiles(ids,profile,{captureOnly:true})).map(({id,sha256})=>({id,sha256})),layout:await layout(db),
    sequence,tables:await captureRows(db,names,profile)};
   if(r1){
    snapshot.roleArchive=await profile.captureR1RoleArchiveEvidence(db,r1);
    snapshot.securityDigest=r1Digest(snapshot,profile);
   }
-  await db.query('COMMIT');
+  await db.query(r1?'ROLLBACK':'COMMIT');
   return snapshot;
  } catch (error) {
   await db.query('ROLLBACK').catch(()=>{});
