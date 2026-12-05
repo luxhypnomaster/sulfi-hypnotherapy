@@ -403,6 +403,15 @@ object R1Native {
                                     listOf("token","uid","installationId","product","expiresAt").associateWith{q.get(it)}
                                 }
                                 "assertCurrent"->{checkSession(c,b,g,worker,store,m["token"] as String);null}
+                                "discardAccess"->{
+                                    // A rejected short-lived bearer may be removed from RAM,
+                                    // but the family and Keystore identity are never recreated.
+                                    checkFence(c,b,g,worker)
+                                    val state=store.load() ?: throw Fault("AUTH_REQUIRED")
+                                    active(state,b)
+                                    if(current?.optString("token")==m["token"])current=null
+                                    null
+                                }
                                 "prove"->prove(c,a,b,g,worker,store,m)
                                 else->throw Fault("IAM_R1_METHOD_INVALID")
                             }

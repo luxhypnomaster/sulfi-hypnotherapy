@@ -393,6 +393,14 @@ class P22StagingClient implements CatalogSnapshotTransport {
       _check(binding);
       if (failure.status == 401 || failure.status == 403) {
         if (identical(_session, current)) _session = null;
+        if (r1Enabled && _binding == binding) {
+          try {
+            await r1Credentials!.discardAccess(owner:binding.$1,epoch:binding.$2,
+                product:_r1Product,token:current.token);
+          } catch (_) {
+            // Preserve the original denial; no legacy or automatic re-enrollment.
+          }
+        }
         if (!r1Enabled && retry401 &&
             failure.status == 401 &&
             failure.code == 'AUTH_REQUIRED') {

@@ -13,6 +13,7 @@ abstract interface class P22R1Credentials {
     required int minValidityMs,
   });
   Future<void> assertCurrent({required String owner,required int epoch,required String product,required String token});
+  Future<void> discardAccess({required String owner,required int epoch,required String product,required String token});
   Future<Map<String, dynamic>> prove({
     required String owner, required int epoch, required String product,
     required Map<String, dynamic> challenge,

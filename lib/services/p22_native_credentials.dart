@@ -47,6 +47,10 @@ class P22NativeCredentials implements P22R1Credentials {
     await _invoke<void>('assertCurrent',{..._binding(owner,epoch,product),'token':token});
   }
   @override
+  Future<void> discardAccess({required String owner,required int epoch,required String product,required String token}) async {
+    await _invoke<void>('discardAccess',{..._binding(owner,epoch,product),'token':token});
+  }
+  @override
   Future<Map<String,dynamic>> prove({required String owner,required int epoch,required String product,
     required Map<String,dynamic> challenge,required Map<String,dynamic> action}) async {
     final q=await _invoke<Map>('prove',{..._binding(owner,epoch,product),
