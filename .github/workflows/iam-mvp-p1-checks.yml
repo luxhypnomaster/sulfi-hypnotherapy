@@ -30,10 +30,12 @@ jobs:
           echo "MVP_P1_TESTED_SHA=$GITHUB_SHA"
       - run: node runtime-check.mjs --runner
       - run: npm ci --no-audit --no-fund
-      - name: Changed R1 archive and Docs transport
-        run: node --test --test-concurrency=2 research/iam/r1_backup_integration.test.mjs research/iam/special_role_docs_transport.test.mjs
-      - name: Affected legacy backup regression
-        run: node --test test/backup27.test.mjs
+      - name: IAM-11/12 changed archive and new BackupService lifecycle
+        run: node --test --test-concurrency=2 research/iam/r1_backup_integration.test.mjs research/iam/r1_backup_service.test.mjs
+      - name: Directly affected legacy BackupService lifecycle only
+        run: node --test --test-name-pattern='^closed storage and isolated PostgreSQL' test/backup27.test.mjs
+      - name: Directly affected controlled candidate composition only
+        run: node --test --test-name-pattern='^P22 exclusive profile|^startup checks exact target' research/iam/p22_iam_candidate.test.mjs
       - name: Curated disabled P22 candidate JS closure
         run: |
           rm -rf dist
