@@ -82,11 +82,11 @@ object R1Native {
         return JSONObject(String(decode(parts[1]), Charsets.UTF_8))
     }
     private data class Binding(val owner: String, val product: String, val endpoint: String,
-        val environment: String, val audience: String, val googleAudience: String, val minValidity: Long)
-    private fun binding(c: Context, m: Map<*, *>): Binding {
+        val environment: String, val audience: String, val googleAudience: String, val minValidity: Long, val workerEpoch: String? = null)
+    private fun binding(c: Context, m: Map<*, *>, workerEpoch: String?): Binding {
         val b = Binding(m["owner"] as String,m["product"] as String,m["scopeEndpoint"] as String,
             m["environment"] as String,m["audience"] as String,m["googleAudience"] as String,
-            (m["minValidityMs"] as? Number)?.toLong() ?: 0)
+            (m["minValidityMs"] as? Number)?.toLong() ?: 0,workerEpoch)
         val actual = when(c.packageName) {
             "ru.sulfi.sulfi_hypnotherapy" -> "MASTER"
             "ru.sulfi.sulfi_hypnotherapy.clienttest" -> "CLIENT"
@@ -103,8 +103,12 @@ object R1Native {
         demand(generation.get() == g,"ACCOUNT_CHANGED")
         if (worker) {
             val lease = TransferPlatform.lease(c)
-            demand(lease!=null && lease.optString("ownerBinding")==b.owner &&
-                lease.optString("endpoint")==b.endpoint,"ACCOUNT_CHANGED")
+            demand(lease!=null && lease.optBoolean("r1") && lease.optString("ownerBinding")==b.owner &&
+                lease.optString("endpoint")==b.endpoint && b.workerEpoch!=null &&
+                lease.optString("epoch")==b.workerEpoch,"ACCOUNT_CHANGED")
+            val network=c.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            demand(network.activeNetwork!=null,"WAITING_NETWORK")
+            demand(lease!!.optString("networkPolicy")!="unmetered" || !network.isActiveNetworkMetered,"WAITING_POLICY")
         }
     }
 
@@ -381,6 +385,7 @@ object R1Native {
     @JvmStatic fun attachForeground(a: Activity,messenger: BinaryMessenger)=attach(a.applicationContext,a,messenger,false)
     @JvmStatic fun attachWorker(c: Context,messenger: BinaryMessenger)=attach(c.applicationContext,null,messenger,true)
     private fun attach(c: Context,a: Activity?,messenger: BinaryMessenger,worker: Boolean) {
+        val workerEpoch=if(worker)TransferPlatform.lease(c)?.optString("epoch") else null
         MethodChannel(messenger,channel).setMethodCallHandler { call,result ->
             val g=if(call.method=="revoke"&&!worker) synchronized(gate){
                 generation.incrementAndGet().also{credentialCancel?.cancel()}
@@ -392,7 +397,7 @@ object R1Native {
                         if(call.method=="revoke"){
                             demand(!worker,"IAM_R1_INTERACTIVE_REQUIRED");logout(c,g,store)
                         }else{
-                            val m=call.arguments as Map<*, *>;val b=binding(c,m)
+                            val m=call.arguments as Map<*, *>;val b=binding(c,m,workerEpoch)
                             when(call.method){
                                 "restore"->restore(c,a,b,g,worker,store).let{q->
                                     listOf("token","uid","installationId","product","expiresAt").associateWith{q.get(it)}

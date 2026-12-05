@@ -9,6 +9,7 @@ object R1NativeBridge {
     private fun type(): Class<*>? = try {
         Class.forName("ru.sulfi.sulfi_hypnotherapy.iam.R1Native")
     } catch (_: ClassNotFoundException) { null }
+    fun available(): Boolean = type()!=null
     fun attachForeground(a: Activity, messenger: BinaryMessenger) {
         type()?.getMethod("attachForeground",Activity::class.java,BinaryMessenger::class.java)?.invoke(null,a,messenger)
     }

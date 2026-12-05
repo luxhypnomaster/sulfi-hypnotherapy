@@ -1,0 +1,1 @@
+-keep class ru.sulfi.sulfi_hypnotherapy.iam.R1Native { public static void attachForeground(...); public static void attachWorker(...); }

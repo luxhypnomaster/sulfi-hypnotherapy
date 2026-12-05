@@ -90,6 +90,7 @@ android {
             // Official release signing will be configured separately. Never
             // distribute a release variant silently signed with a debug key.
             signingConfig = null
+            if (sulfiIamR1) proguardFiles("proguard-r1.pro")
         }
     }
 }

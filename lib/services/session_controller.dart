@@ -65,6 +65,7 @@ class SessionController extends ChangeNotifier {
     this.historyAttachments,
     this.preview,
     this.backgroundWorker = false,
+    this.backgroundR1Client = false,
     this.snapshotTransport,
     this.metadataRpc,
     this.project22Rpc,
@@ -112,6 +113,9 @@ class SessionController extends ChangeNotifier {
     }
   }
   final bool backgroundWorker;
+  // Set only by the headless worker after native R1 session verification.
+  // This is a local event-queue hint, not a GAS or server authorization.
+  final bool backgroundR1Client;
   final bool metadataEnabled;
   final MetadataRpc? metadataRpc;
   final bool project22Enabled;
@@ -245,7 +249,8 @@ class SessionController extends ChangeNotifier {
 
   bool get _verifiedClient =>
       policy.clientEdition &&
-      diary?.api?.verifiedRole == 'CLIENT' &&
+      (diary?.api?.verifiedRole == 'CLIENT' ||
+          (P22StagingClient.r1Enabled && backgroundWorker && backgroundR1Client)) &&
       transferOwner != null &&
       transferOwner != 'public';
 
@@ -495,7 +500,10 @@ class SessionController extends ChangeNotifier {
   }
 
   bool get nativeTransfers =>
-      !backgroundWorker && NativeTransferBridge.available;
+      !backgroundWorker && NativeTransferBridge.available &&
+      // R1 MASTER requires interactive exact-action step-up. Reuse the
+      // foreground queue executor instead of trying to open UI headlessly.
+      (!P22StagingClient.r1Enabled || policy.clientEdition);
   AccessPolicy get policy => library.policy;
   SessionController? _editorSource;
   String? _editorBaseline;

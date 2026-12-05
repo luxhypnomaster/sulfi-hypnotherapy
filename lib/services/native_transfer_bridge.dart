@@ -20,8 +20,33 @@ class NativeTransferBridge {
   }) async {
     final scope = api.currentIdentityScope ?? 'public';
     final public = scope == 'public';
+    final r1 = P22NativeCredentials.enabled &&
+        const String.fromEnvironment('SULFI_EDITION') == 'client' && !public;
     String? token;
-    if (!public) {
+    int? r1ExpiresAt;
+    int? legacyExpiresAt;
+    String? legacyRole;
+    if (r1) {
+      final owner = api.ownerBinding, epoch = api.identityEpoch?.call() ?? 0;
+      if (identity is! AlchemistDiaryApi || owner == null) {
+        throw AlchemistFailure.server(401,'AUTH_REQUIRED');
+      }
+      final session = await P22NativeCredentials(api.endpoint.toString()).restore(
+          owner:owner,epoch:epoch,product:'CLIENT',minValidityMs:5000);
+      r1ExpiresAt = session.expiresAt;
+      // Preserve an already verified GAS session for unrelated legacy jobs,
+      // but never restore it as a prerequisite to R1 background work.
+      if (identity.readerAuthenticated &&
+          identity.identityExpiresAt!.isAfter(DateTime.now().add(const Duration(minutes:1)))) {
+        token = await identity.verifiedIdentityToken();
+        legacyExpiresAt = identity.identityExpiresAt!.millisecondsSinceEpoch;
+        legacyRole = identity.verifiedRole;
+      }
+      if (api.ownerBinding != owner || scope != identity.readerScope ||
+          (api.identityEpoch?.call() ?? 0) != epoch) {
+        throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+      }
+    } else if (!public) {
       if (identity is! AlchemistDiaryApi) {
         throw const FormatException('Google-сессия недоступна');
       }
@@ -38,8 +63,9 @@ class NativeTransferBridge {
       'endpoint': api.endpoint.toString(),
       'scope': scope,
       'ownerBinding': public ? 'public' : api.ownerBinding,
-      'role': public ? 'PUBLIC' : identity!.verifiedRole,
-      'expiresAt': public
+      'role': public ? 'PUBLIC' : r1 ? 'CLIENT' : identity!.verifiedRole,
+      if (r1) ...{'r1':true,'legacyExpiresAt':legacyExpiresAt,'legacyRole':legacyRole},
+      'expiresAt': r1 ? r1ExpiresAt : public
           ? DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch
           : identity!.identityExpiresAt!.millisecondsSinceEpoch,
       'token': token,

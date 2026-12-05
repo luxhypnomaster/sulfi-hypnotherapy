@@ -63,14 +63,24 @@ object TransferPlatform {
         val public = scope == "public" && owner == "public" && role == "PUBLIC"
         require(public || Regex("^account:[a-f0-9]{64}$").matches(scope) && owner == hash("$endpoint|$scope") && role in listOf("MASTER", "CLIENT"))
         val token = m["token"] as? String
-        require(public && token == null || !public && token != null && token.length in 100..16384)
+        val r1=m["r1"]==true
+        val legacyExpires=(m["legacyExpiresAt"] as? Number)?.toLong()
+        val legacyRole=m["legacyRole"] as? String
+        if(r1){
+            require(c.packageName=="ru.sulfi.sulfi_hypnotherapy.clienttest" && !public && role=="CLIENT")
+            require(if(token==null)legacyExpires==null && legacyRole==null else
+                token.length in 100..16384 && legacyExpires!=null &&
+                legacyExpires>System.currentTimeMillis() && legacyRole in listOf("MASTER","CLIENT"))
+        }else require(public && token == null || !public && token != null && token.length in 100..16384)
         val previous = lease(c)
-        val epoch = if (previous?.optString("ownerBinding") == owner && previous.optString("role") == role) previous.getString("epoch") else java.util.UUID.randomUUID().toString()
-        if (previous != null && (previous.optString("ownerBinding") != owner || previous.optString("role") != role)) TransferRuntime.stop("OWNER_CHANGED")
+        val sameAuthority = previous!=null && previous.optString("ownerBinding")==owner && previous.optString("role")==role && previous.optBoolean("r1")==r1
+        val epoch = if(sameAuthority) previous!!.getString("epoch") else java.util.UUID.randomUUID().toString()
+        if(previous!=null && !sameAuthority) TransferRuntime.stop("OWNER_CHANGED")
         val networkPolicy = m["networkPolicy"] as? String ?: "any"
         require(networkPolicy in listOf("any", "unmetered"))
         val value = JSONObject().put("networkPolicy", networkPolicy).put("endpoint", endpoint).put("scope", scope).put("ownerBinding", owner)
             .put("role", role).put("expiresAt", expires).put("epoch", epoch).put("token", token ?: JSONObject.NULL)
+        if(r1)value.put("r1",true).put("legacyExpiresAt",legacyExpires ?: JSONObject.NULL).put("legacyRole",legacyRole ?: JSONObject.NULL)
         check(prefs(c).edit().putString("sealed", seal(value.toString())).commit())
         return epoch
     }
@@ -196,8 +206,14 @@ object TransferPlatform {
                     "lease" -> {
                         require(worker)
                         val v = lease(c)
-                        if (v == null || v.optLong("expiresAt") <= System.currentTimeMillis() || m["epoch"] != null && m["epoch"] != v.optString("epoch")) result.error("WAITING_AUTH", "Подтвердите исходный Google-аккаунт", null)
-                        else result.success(v.keys().asSequence().associateWith { if (v.isNull(it)) null else v.get(it) } + mapOf("dispatchSeq" to prefs(c).getLong("dispatchSeq", 0)))
+                        if (v == null || (!v.optBoolean("r1") && v.optLong("expiresAt") <= System.currentTimeMillis()) || m["epoch"] != null && m["epoch"] != v.optString("epoch")) result.error("WAITING_AUTH", "Подтвердите исходный Google-аккаунт", null)
+                        else {
+                            // R1 lease is a local scheduling/owner hint, not a credential.
+                            // The native coordinator must silently verify R1 at worker startup.
+                            // Expired legacy credentials are never forwarded to GAS.
+                            if(v.optBoolean("r1") && v.optLong("legacyExpiresAt")<=System.currentTimeMillis())v.put("token",JSONObject.NULL)
+                            result.success(v.keys().asSequence().associateWith { if (v.isNull(it)) null else v.get(it) } + mapOf("dispatchSeq" to prefs(c).getLong("dispatchSeq", 0)))
+                        }
                     }
                     "progress" -> { require(worker); if (transferCallbackCurrent(TransferRuntime.running, TransferRuntime.runId, workerRun)) TransferRuntime.progress(m); result.success(null) }
                     "done" -> { require(worker); result.success(null); Handler(Looper.getMainLooper()).post { if (transferCallbackCurrent(TransferRuntime.running, TransferRuntime.runId, workerRun)) TransferRuntime.finish((m["retryAfterMs"] as? Number)?.toLong(), (m["observedDispatch"] as? Number)?.toLong() ?: -1, m["state"] as? String, m["startupFailure"] == true) } }

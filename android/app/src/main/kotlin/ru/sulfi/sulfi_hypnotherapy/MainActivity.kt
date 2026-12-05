@@ -22,6 +22,10 @@ class MainActivity: AudioServiceActivity() {
         super.configureFlutterEngine(flutterEngine)
         NotificationPermission.attach(this, flutterEngine.dartExecutor.binaryMessenger)
         R1NativeBridge.attachForeground(this, flutterEngine.dartExecutor.binaryMessenger)
+        // A pre-upgrade MASTER headless job must not race the R1 foreground queue.
+        if (R1NativeBridge.available() && packageName == "ru.sulfi.sulfi_hypnotherapy") {
+            ru.sulfi.sulfi_hypnotherapy.transfer.TransferPlatform.revoke(this)
+        }
         ru.sulfi.sulfi_hypnotherapy.transfer.TransferPlatform.attach(this, flutterEngine.dartExecutor.binaryMessenger)
         if (packageName.endsWith(".auth19")) {
             Class.forName("ru.sulfi.sulfi_hypnotherapy.auth19.Auth19Platform").getMethod("attach", Activity::class.java, FlutterEngine::class.java).invoke(null, this, flutterEngine)
