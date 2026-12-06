@@ -256,6 +256,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _start() async {
     SessionRun? repeat;
     await _run(() async {
+      final official=c.officialPreparedContext;
+      // This separate context may never silently degrade to a personal run.
+      if(official!=null)c.requireOfficialStart(official);
       final openingOwner = c.transferOwner;
       final openingGeneration = c.diary?.api?.identityGeneration ?? 0;
       await widget.player.stop();

@@ -9,6 +9,8 @@ import '../models/session_plan.dart';
 import 'course22_plan_store.dart';
 import 'p22_client_events.dart';
 import 'p22_v2_transfer.dart';
+import 'p22_capsule_meta.dart';
+import 'catalog_snapshot_sync.dart';
 
 enum Rubedo22 { gray, red, fuchsia, green }
 
@@ -35,6 +37,16 @@ class Course22Store {
         );
     if ((a != owner() || captured != generation) || r.isEmpty) return null;
     return Map<String, dynamic>.from(jsonDecode(r.single['value'] as String));
+  }
+
+  Future<OfficialCourseProgress> readOfficialProgress(Map<String,dynamic> entry) async {
+    final a=owner(),captured=generation,rpc=completionRpc;
+    if(personal||a==null||a=='public'||rpc==null||!p22Id(entry['contentId'])||
+        !p22Sha(entry['revisionId']))throw const FormatException('COMPLETION_READ_HOLD');
+    final raw=await rpc('completion/v1/read',{
+      'scope':'client:public','courseId':entry['contentId'],'courseRevisionId':entry['revisionId']});
+    if(a!=owner()||captured!=generation)throw const FormatException('ACCOUNT_CHANGED');
+    return OfficialCourseProgress(raw,entry);
   }
 
   String _historyKey(String id, String? account, String revision) =>
@@ -676,4 +688,92 @@ String completionContextDigest22(Map<String, dynamic> context) {
     throw const FormatException('COMPLETION_CONTEXT_INVALID');
   }
   return digest22(context);
+}
+
+/// Read-only accepted server facts. Never merge these into the local cursor.
+class OfficialCourseProgress {
+  OfficialCourseProgress(Map raw,Map entry) {
+    final course=p22Map(entry['course']),steps=p22List(course['programs']).map(p22Map).toList();
+    final ids=steps.map((s)=>s['programId']).toList(),stepIds=steps.map((s)=>s['stepId']).toList();
+    const fields={'source','schemaVersion','courseId','courseRevisionId','completedProgramIds',
+      'completedCount','totalCount','firstUncompletedStepId','state'};
+    final completed=raw['completedProgramIds'];
+    if(raw.length!=fields.length||!fields.every(raw.containsKey)||raw['source']!='authoritative-sql'||
+        raw['schemaVersion']!=1||course['schemaVersion']!=2||raw['courseId']!=entry['contentId']||
+        raw['courseRevisionId']!=entry['revisionId']||ids.isEmpty||ids.length>200||
+        ids.any((i)=>!p22Id(i))||stepIds.any((i)=>!p22Id(i))||
+        raw['totalCount']!=ids.length||completed is! List||
+        completed.toSet().length!=completed.length||!completed.every(ids.contains)||
+        raw['completedCount']!=completed.length||!const ['CURRENT','HOLD'].contains(raw['state'])){
+      throw const FormatException('COMPLETION_READ_INVALID');
+    }
+    final first=ids.indexWhere((id)=>!completed.contains(id));
+    final prefix=first<0?ids.length:first;
+    if(raw['state']=='CURRENT'&&(ids.toSet().length!=ids.length||stepIds.toSet().length!=ids.length||
+        !p22Equal(completed,ids.take(prefix).toList())||
+        raw['firstUncompletedStepId']!=(first<0?null:stepIds[first]))||
+        raw['state']=='HOLD'&&raw['firstUncompletedStepId']!=null){
+      throw const FormatException('COMPLETION_PREFIX_INVALID');
+    }
+    state=raw['state'] as String;
+    completedCount=completed.length;totalCount=ids.length;
+    firstUncompletedStepId=raw['firstUncompletedStepId'] as String?;
+  }
+  late final String state;
+  late final int completedCount,totalCount;
+  late final String? firstUncompletedStepId;
+}
+
+/// A selected exact context, not admission. No local cursor or child receipt
+/// can construct an authorized next step.
+class OfficialPreparedContext {
+  OfficialPreparedContext(Map<String,dynamic> raw):_body=p22Map(jsonDecode(jsonEncode(raw))) {
+    const keys={'courseId','courseRevisionId','stepId','programId','programPin',
+      'baseSnapshotId','projectionId','installReceiptId'};
+    final pin=_body['programPin'];
+    if(_body.length!=keys.length||!keys.every(_body.containsKey)||
+      !['courseId','stepId','programId'].every((k)=>p22Id(_body[k]))||
+      !p22Sha(_body['courseRevisionId'])||pin is! Map||pin.length!=4||
+      !p22Id(pin['contentId'])||!['revisionId','sha256','closureHash'].every((k)=>p22Sha(pin[k]))||
+      !['baseSnapshotId','projectionId'].every((k)=>_body[k] is String&&
+        RegExp(r'^sha256-[a-f0-9]{64}$').hasMatch(_body[k]))||
+      _body['installReceiptId'] is! String||
+      !RegExp(r'^v2-install:[a-f0-9]{64}$').hasMatch(_body['installReceiptId'])){
+      throw const FormatException('OFFICIAL_PREPARED_CONTEXT_INVALID');
+    }
+  }
+  final Map<String,dynamic> _body;
+  Map<String,dynamic> get body=>p22Map(jsonDecode(jsonEncode(_body)));
+  void verify(VerifiedCatalogProjection projection,OfficialCourseProgress progress,Map evidence){
+    final b=_body;
+    final entry=(projection.baseSnapshot['items'] as List).where((i)=>i['contentId']==b['courseId']).single;
+    final step=(entry['course']['programs'] as List).where((s)=>s['stepId']==b['stepId']).single;
+    if(entry['revisionId']!=b['courseRevisionId']||step['programId']!=b['programId']||
+      !p22Equal(step['pin'],b['programPin'])||projection.head['snapshotId']!=b['projectionId']||
+      projection.baseHead['snapshotId']!=b['baseSnapshotId']||
+      progress.state!='CURRENT'||progress.firstUncompletedStepId!=b['stepId']||
+      evidence['baseSnapshotId']!=b['baseSnapshotId']||
+      !p22Equal(evidence['pin'],b['programPin'])||evidence['receipt']?['status']!='INSTALLED'||
+      evidence['receipt']?['receiptId']!=b['installReceiptId']){
+      throw const FormatException('OFFICIAL_PREPARED_CONTEXT_CHANGED');
+    }
+  }
+  Map<String,dynamic> completionContext(String runId)=>{
+    for(final k in ['courseId','courseRevisionId','stepId','programId','programPin','installReceiptId']) k:body[k],
+    'runId':runId,
+  };
+}
+
+enum OfficialReadiness { notInstalled, partial, waitAuth, waitSync, blocked, ready }
+
+/// Until a qualified common prefix/use port exists there is deliberately
+/// no producer of READY in this new official path.
+OfficialReadiness unqualifiedOfficialReadiness({
+  required bool authenticated,required bool pending,
+  required bool fullInstall,required bool partialInstall,
+}) {
+  if(!authenticated)return OfficialReadiness.waitAuth;
+  if(pending)return OfficialReadiness.waitSync;
+  if(!fullInstall)return partialInstall?OfficialReadiness.partial:OfficialReadiness.notInstalled;
+  return OfficialReadiness.blocked;
 }

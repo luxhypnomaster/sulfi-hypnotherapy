@@ -8,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import '../models/session_plan.dart';
 import '../models/ratings22.dart';
 import '../services/course22_store.dart';
+import '../services/course22_plan_store.dart';
 import '../services/course22_queue_view.dart';
 import '../data/content_revision_store.dart';
 import '../models/content_revision.dart';
@@ -18,6 +19,7 @@ import '../services/session_engine.dart';
 import '../services/session_transport.dart';
 import '../services/session_audio_handler.dart';
 import '../services/p22_capsule_meta.dart';
+import '../services/p22_staging_client.dart';
 import 'run_screen.dart';
 import 'feedback22_screen.dart';
 import 'program_rating_screen.dart';
@@ -354,6 +356,20 @@ class _Course22ScreenState extends State<Course22Screen> {
     if (queueView.fingerprint != view.fingerprint) {
       _refreshPending = true;
     }
+  }
+
+  Future<void> addOfficialPlanEntry() async {
+    check();
+    final api=c.p22CoursesV2;
+    final account=c.transferOwner;
+    if(api==null||account==null||account=='public')throw const FormatException('COURSE_OFFICIAL_CONTEXT_REQUIRED');
+    final captured=api.files.client.epoch();
+    final projection=await api.projection();
+    check();
+    final plan=Course22PlanStore(c.capsules!.database,owner:()=>c.transferOwner,
+      epoch:api.files.client.epoch);
+    await plan.addOfficial(widget.contentId,projection,expectedOwner:account,expectedEpoch:captured);
+    check();
   }
 
   Future<void> loadCachedAccess() async {
@@ -756,6 +772,9 @@ class _Course22ScreenState extends State<Course22Screen> {
             child: const Text('Начать программу'),
           ),
           if (!widget.personal) ...[
+            if(widget.p22&&P22StagingClient.projectionEffectsEnabled)
+              OutlinedButton(onPressed:busy?null:addOfficialPlanEntry,
+                child:const Text('Добавить в мой план')),
             OutlinedButton(
               onPressed: busy || course == null ? null : download,
               child: const Text('Установить следующую программу'),

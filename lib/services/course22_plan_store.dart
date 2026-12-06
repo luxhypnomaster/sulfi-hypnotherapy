@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/ratings22.dart';
+import 'catalog_snapshot_sync.dart';
 
 /// A plan reference only. Neither kind implies an installed/ready course.
 class PlanEntry {
@@ -162,6 +163,51 @@ class Course22PlanStore {
   /// Legacy callers continue receiving only personal IDs. An official
   /// reference never becomes a personal draft or a ready-to-play program.
   Future<List<String>> load() async => _personalIds(await loadEntries());
+
+  /// Only a live, checked projection may supply an official reference.
+  /// This operation stores a reference, never a readiness flag or receipt.
+  Future<void> addOfficial(String id,VerifiedCatalogProjection projection,{
+    required String expectedOwner,required int expectedEpoch,
+  }) async {
+    final account=owner(),captured=generation;
+    if(account==null||account=='public'||account!=expectedOwner||captured!=expectedEpoch||
+        !(projection.baseSnapshot['items'] as List).any((i)=>i['contentId']==id&&
+          i['course']?['schemaVersion']==2)){
+      throw const FormatException('COURSE_OFFICIAL_CONTEXT_REQUIRED');
+    }
+    await db.transaction((tx) async {
+      final entries=await _readEntries(tx,account,captured);
+      if(!entries.any((e)=>e.kind=='official'&&e.courseId==id)){
+        await _writeBoth(tx,account,captured,[...entries,PlanEntry(kind:'official',courseId:id)]);
+      }
+      _check(account,captured);
+    });
+  }
+
+  Future<void> removeEntry(PlanEntry entry) async {
+    final wanted=PlanEntry.fromMap(entry.toMap()),account=owner(),captured=generation;
+    await db.transaction((tx) async {
+      final entries=await _readEntries(tx,account,captured);
+      final next=entries.where((e)=>e.kind!=wanted.kind||e.courseId!=wanted.courseId).toList();
+      if(next.length!=entries.length)await _writeBoth(tx,account,captured,next);
+      _check(account,captured);
+    });
+  }
+
+  Future<void> reorderEntries(List<PlanEntry> previous,List<PlanEntry> next) async {
+    final account=owner(),captured=generation;
+    final before=previous.map((e)=>e.toMap()).toList(),after=next.map((e)=>e.toMap()).toList();
+    final wanted=_decodeEntries(after);
+    await db.transaction((tx) async {
+      final current=await _readEntries(tx,account,captured);
+      final ids=current.map((e)=>jsonEncode(e.toMap())).toSet();
+      if(digest22(current.map((e)=>e.toMap()).toList())!=digest22(before)||
+          wanted.length!=current.length||!wanted.every((e)=>ids.contains(jsonEncode(e.toMap())))){
+        throw const FormatException('COURSE_PLAN_CONFLICT');
+      }
+      await _writeBoth(tx,account,captured,wanted);
+    });
+  }
 
   Future<void> addPersonal(String id) async {
     final account = owner(), captured = generation;

@@ -279,6 +279,45 @@ class SessionController extends ChangeNotifier {
   // Source-ready wiring only. Do not switch official prefix admission.
   static const _completionBindingEnabled = bool.fromEnvironment(
     'P22_COMPLETION_BINDING',defaultValue:false);
+  OfficialPreparedContext? _officialPrepared;
+  (String?,int)? _officialPreparedOwner;
+  OfficialPreparedContext? get officialPreparedContext=>_officialPrepared;
+
+  // Local selected context, not admission. Keep even a stale selection
+  // distinct from a personal draft; start must reject it.
+  void prepareOfficialStart(OfficialPreparedContext context,VerifiedCatalogProjection projection,
+      OfficialCourseProgress progress,Map evidence,{
+      required String expectedOwner,required int expectedEpoch}) {
+    final client=_p22;
+    if(client==null||!policy.clientEdition||isEditor||backgroundWorker||
+        client.owner()!=expectedOwner||client.epoch()!=expectedEpoch||
+        transferOwner!=expectedOwner||expectedOwner=='public'){
+      throw const FormatException('ACCOUNT_CHANGED');
+    }
+    context.verify(projection,progress,evidence);
+    _officialPrepared=context;
+    _officialPreparedOwner=(expectedOwner,expectedEpoch);
+    notifyListeners();
+  }
+
+  void requireOfficialStart(OfficialPreparedContext context) {
+    final client=_p22;
+    if(!identical(context,_officialPrepared)||client==null||
+       _officialPreparedOwner!=(client.owner(),client.epoch())){
+      throw const FormatException('OFFICIAL_CONTEXT_CHANGED');
+    }
+    if(!P22StagingClient.projectionEffectsEnabled||!_completionBindingEnabled||
+        officialCompletionStore==null)throw const FormatException('OFFICIAL_START_HOLD');
+    throw const FormatException('OFFICIAL_PREFIX_USE_HOLD');
+  }
+
+  Future<void> bindPreparedOfficialRun(OfficialPreparedContext context,SessionRun run) async {
+    if(!identical(context,_officialPrepared))throw const FormatException('OFFICIAL_CONTEXT_CHANGED');
+    // Do not invoke completion admission until actual current prefix/use
+    // authority and exact physical readiness have been qualified.
+    throw const FormatException('OFFICIAL_PREFIX_USE_HOLD');
+  }
+
   Course22Store? get officialCompletionStore {
     if (!_completionBindingEnabled || !P22StagingClient.r1Enabled ||
         backgroundWorker || !_verifiedClient || !policy.clientEdition || isEditor) return null;
@@ -1171,8 +1210,22 @@ class SessionController extends ChangeNotifier {
       throw AlchemistFailure.server(403, 'PUBLISH_DENIED');
     }
     final epoch = v2.client.epoch();
+    final child=intent['child'];
+    if(child!=null){
+      if(!policy.clientEdition||intent['direction']!='download'||intent['course']!=null||
+          child is! Map||child.length!=4||
+          !const ['snapshotId','projectionId','node','subgraphHash'].every(child.containsKey)){
+        throw const FormatException('V2_CHILD_INTENT');
+      }
+      if(!P22StagingClient.r1Enabled||
+          !(await v2.client.contentCapabilities()).contains(p22ChildCapability)){
+        throw AlchemistFailure.server(409,'V2_CHILD_EFFECT_HOLD');
+      }
+    }
     final fingerprint = contentDigest(intent['direction'] == 'upload'
-        ? intent : [intent['pin'],intent['course']]);
+        ? intent : child!=null
+        ? [intent['pin'],child['snapshotId'],child['projectionId'],child['node'],child['subgraphHash']]
+        : [intent['pin'],intent['course']]);
     final prefix = 'alchemist_download:$account:p22-v2:$fingerprint';
     await cloudQueue.refresh();
     final existing = cloudQueue.rows.where((row) => row['ownerBinding'] == account &&
