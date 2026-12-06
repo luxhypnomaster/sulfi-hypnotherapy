@@ -220,3 +220,254 @@ test('CA C1a §26.3 exact route shape/current pin and authority denial, no legac
  await assert.rejects(f.adapter.ingestRating(f.db,f.actor('other'),{...event,target:{...event.target,ratingEpochId:'wrong'}}),/RATING_INSTALL_EVIDENCE_REQUIRED/);
  assert.equal(f.revision(),1);
 });
+
+/* C-B §28 test sources. These fixtures assert storage/graph contracts only;
+ * they do not prove PostgreSQL isolation, IAM, provider custody or runtime. */
+import {capsuleClosure,capsuleProjectionFacts,catalogProjectionFacts} from '../core/capsule_models.mjs';
+import {buildCatalogProjectionV2,verifyCatalogProjectionCompleteV2,catalogProjectionCompanion,
+ verifyCatalogProjectionRows,catalogProjectionHeadV2} from '../core/contracts.mjs';
+import {PostgresRepository} from '../adapters/postgres.mjs';
+import {inspectMeta,blobFile} from '../core/capsule_meta_v2.mjs';
+import {mediaIndex} from '../adapters/backup_service.mjs';
+import {insertCompletionOrigin,commitCompletion,readCompletionFacts,verifyCompletionReceiptRows}
+ from '../adapters/admin_facts.mjs';
+
+const cbDate='2026-12-06T10:00:00.000Z';
+const cbManifest=()=>{
+ const track={id:'a',title:'A',filePath:'capsule://'+audio.sha256,durationMs:1000,format:'mp3',
+  createdAt:cbDate,category:'preparation',fileSizeBytes:audio.byteLength,section:'general',tags:'[]',
+  origin:'supplied',contentHash:audio.sha256,baseRevision:1};
+ const steps=['s1','s2'].map(id=>({id,kind:'audio',title:'A',audioAssetId:'a'}));
+ const template={id:'p',name:'P',description:'',plan:{steps},version:1,isDefault:false,
+  createdAt:cbDate,updatedAt:cbDate};
+ const records=Object.fromEntries(['audio_assets','module_definitions','session_templates','current_draft',
+  'session_runs','run_events','history_attachments','app_counters','diary_author','diary_public','diary_removed',
+  'content_revisions'].map(k=>[k,[]]));
+ records.audio_assets=[track];records.session_templates=[{id:'p',payload:JSON.stringify(template)}];
+ const identity={format:'sulfi-capsule',schema:1,databaseSchema:9,scope:'template',records,
+  dependencies:['a'],catalogOrigins:[],originalTitle:'P',exportedAt:cbDate,
+  files:[{path:'blobs/'+audio.sha256,sha256:audio.sha256,bytes:audio.byteLength}]};
+ return {...identity,id:digest(identity)};
+};
+test('CB-P22-1: same original closure and roots; projection preserves repeated ordered steps',()=>{
+ const m=cbManifest(),old=capsuleClosure(m,new Map([[audio.sha256,audio.byteLength]]));
+ const next=capsuleProjectionFacts(m,[audio]);
+ assert.deepEqual({roots:next.roots,closureHash:next.closureHash},old);
+ // Independent old capsule preimage: original track identity and deduplicated
+ // template dependency, not the new ordered projection graph.
+ const tk=digest({type:'track',logicalId:'a',payload:m.records.audio_assets[0],
+  dependencies:[],parent:null,declaredVersion:1});
+ const trackKey={type:'track',logicalId:'a',revision:tk,digest:tk};
+ const normalized={id:'p',origin:'personal',baseRevision:1,author:null,name:'P',description:'',
+  plan:{steps:['s1','s2'].map(id=>({id,kind:'audio',title:'A',audioAssetId:'a',
+   groupId:null,description:'',delayBeforeSeconds:0,durationMs:null})),groups:[],exitStepId:null},
+  version:1,isDefault:false,createdAt:cbDate,updatedAt:cbDate};
+ const pk=digest({type:'template',logicalId:'p',payload:normalized,
+  dependencies:[trackKey],parent:null,declaredVersion:1});
+ const programKey={type:'template',logicalId:'p',revision:pk,digest:pk};
+ const oldGraph={nodes:[{key:trackKey,dependencies:[]},{key:programKey,dependencies:[trackKey]}]
+  .sort((a,b)=>a.key.digest<b.key.digest?-1:a.key.digest>b.key.digest?1:0),
+  blobs:[{sha256:audio.sha256,byteLength:audio.byteLength}]};
+ assert.equal(old.closureHash,digest(oldGraph));
+ assert.deepEqual(old.roots,[programKey]);
+ assert.equal(next.nodes.find(n=>n.ref.type==='program').dependencies.length,2);
+ assert.deepEqual(next.nodes.find(n=>n.ref.type==='program').dependencies[0],
+  next.nodes.find(n=>n.ref.type==='program').dependencies[1]);
+ assert.throws(()=>capsuleProjectionFacts(m,[{...audio,mime:'audio/wav'}]));
+ const wrong=cbManifest();wrong.records.audio_assets=[];
+ assert.throws(()=>capsuleProjectionFacts(wrong,[audio]));
+});
+const cbCard=(ref,coverSha256=null)=>({title:'Fixture '+ref.logicalId,annotation:'',description:'',
+ durationMs:null,durationEstimate:false,coverSha256,type:ref.type,categoryIds:[],
+ provenance:'fixture',visibility:'fixture'});
+function cbProjection(){
+ const manifest=cbManifest(),f=capsuleProjectionFacts(manifest,[audio]),root=f.roots[0];
+ const {payload:meta}=inspectMeta('client:public','capsule',{title:'P',manifest,files:[audio]});
+ const item={contentId:'capsule',revisionId:root.revision,sha256:digest(meta),dependencies:[],
+  capsuleV2:{closureHash:meta.closureHash,roots:meta.roots}};
+ const base={schemaVersion:1,scope:'client:public',catalogRevision:1,createdAt:cbDate,items:[item]};
+ const baseHead={schemaVersion:1,scope:base.scope,catalogRevision:1,createdAt:cbDate,
+  snapshotId:'sha256-'+digest(base),snapshotHash:digest(base)};
+ const facts=catalogProjectionFacts(base,new Map([['capsule',meta]]));
+ const cards=facts.nodes.map(n=>({ref:n.ref,card:cbCard(n.ref,n.ref.type==='program'?cover.sha256:null)}));
+ const next=buildCatalogProjectionV2(baseHead,base,facts,{cards,categories:[],coverFiles:[cover]});
+ const baseRow={id:baseHead.snapshotId,scope:base.scope,sha:baseHead.snapshotHash,payload:base};
+ const row={id:next.head.snapshotId,scope:base.scope,sha:next.head.snapshotHash,payload:next.snapshot};
+ const receipt=catalogProjectionCompanion(baseHead,next.head);
+ return {manifest,meta,item,base,baseHead,facts,cards,next,baseRow,row,receipt};
+}
+test('CB-P22-1: full graph hashes and exact companion; unreachable files and collisions fail',()=>{
+ const x=cbProjection();
+ assert.deepEqual(verifyCatalogProjectionRows(x.baseHead,x.baseRow,x.receipt,x.row),x.next);
+ assert.throws(()=>verifyCatalogProjectionRows(x.baseHead,x.baseRow,{...x.receipt,fingerprint:hash('2')},x.row));
+ const orphan={...x.next.snapshot,files:[...x.next.snapshot.files,{...cover,sha256:hash('d')}]};
+ assert.throws(()=>verifyCatalogProjectionCompleteV2(x.baseHead,x.base,catalogProjectionHeadV2(orphan),orphan));
+ const bad={...x.next.snapshot,nodes:x.next.snapshot.nodes.map(n=>({...n,subgraphHash:hash('0')}))};
+ assert.throws(()=>verifyCatalogProjectionCompleteV2(x.baseHead,x.base,catalogProjectionHeadV2(bad),bad));
+ assert.throws(()=>buildCatalogProjectionV2(x.baseHead,x.base,x.facts,{cards:x.cards.slice(1),categories:[],coverFiles:[cover]}));
+ const legacy={...x.base,items:[{...x.item,capsuleV2:undefined}]};
+ assert.throws(()=>catalogProjectionFacts(legacy,new Map()));
+});
+test('CB-P22-1: canonical v1-only archive remains compatible; orphan companion rejected',()=>{
+ const x=cbProjection();
+ const tables={snapshots:[],receipts:[]};
+ assert.deepEqual(mediaIndex({tables}),[]);
+ assert.throws(()=>mediaIndex({tables:{...tables,snapshots:[JSON.stringify(x.row)]}}));
+ assert.throws(()=>mediaIndex({tables:{...tables,receipts:[JSON.stringify(x.receipt)]}}));
+});
+
+const completionFixture=(runId='r1',eventId='e1')=>{
+ const context={courseId:'course',courseRevisionId:hash('a'),stepId:'step',programId:'program',
+  programPin:{contentId:'capsule',revisionId:hash('b'),sha256:hash('c'),closureHash:hash('d')},
+  runId,installReceiptId:'v2-installed:'+hash('f')};
+ const contextDigest=digest(context),admittedAt=1796551000000,receivedAt=admittedAt+1000;
+ const verifiedOrigin={schemaVersion:1,uid:'u',iid:'i',product:'CLIENT',trustRevision:1,
+  userGeneration:1,installationGeneration:1,keyVersion:1,scope:'client:public',
+  baseSnapshotId:'sha256-'+hash('1'),operationId:'p22-v2-op',planHash:hash('2'),
+  ...context,contextDigest,admittedAt};
+ const body={eventId,...context,contextDigest,completedAt:admittedAt+500,outcome:'COMPLETED'};
+ return {verifiedOrigin,body,receivedAt};
+};
+function cbReceiptDB(){
+ const rows=new Map();
+ const db={async query(sql,args){
+  if(sql.startsWith('INSERT INTO p22_stage26.receipts')){
+   const [key,fingerprint,payload]=args;
+   if(!rows.has(key))rows.set(key,{key,fingerprint,payload:structuredClone(payload)});
+   return {rows:[]};
+  }
+  if(sql.includes('key=ANY'))return {rows:args[0].map(k=>rows.get(k)).filter(Boolean)};
+  if(sql.includes('WHERE key=$1'))return {rows:rows.has(args[0])?[rows.get(args[0])]:[]};
+  throw Error('unexpected fixture SQL '+sql);
+ }};
+ const tx=async fn=>{const before=structuredClone(rows);try{return await fn(db);}catch(e){
+  rows.clear();for(const [k,v] of before)rows.set(k,v);throw e;}};
+ return {db,rows,tx};
+}
+test('CB-P22-2: immutable origin replay, event replay, run conflict and first fact retained',async()=>{
+ const x=completionFixture(),y=completionFixture('r2','e2'),f=cbReceiptDB();
+ await assert.rejects(f.tx(db=>commitCompletion(db,x.verifiedOrigin,x.body,x.receivedAt)));
+ const a=await f.tx(db=>insertCompletionOrigin(db,x.verifiedOrigin));
+ const replay=await f.tx(db=>insertCompletionOrigin(db,{...x.verifiedOrigin,admittedAt:x.receivedAt}));
+ assert.deepEqual(a,replay);
+ const r=await f.tx(db=>commitCompletion(db,a.origin,x.body,x.receivedAt));
+ assert.deepEqual(await f.tx(db=>commitCompletion(db,a.origin,x.body,x.receivedAt+100)),r);
+ await assert.rejects(f.tx(db=>commitCompletion(db,a.origin,{...x.body,eventId:'changed'},x.receivedAt)));
+ await assert.rejects(f.tx(db=>commitCompletion(db,a.origin,{...x.body,completedAt:x.body.completedAt+1},x.receivedAt)));
+ const b=await f.tx(db=>insertCompletionOrigin(db,y.verifiedOrigin));
+ await f.tx(db=>commitCompletion(db,b.origin,y.body,y.receivedAt));
+ const facts=[...f.rows.values()].filter(row=>row.key.startsWith('completion-fact:'));
+ assert.equal(facts.length,1);assert.equal(facts[0].payload.firstEventId,'e1');
+ assert.equal(verifyCompletionReceiptRows([...f.rows.values()]),true);
+ const read=await readCompletionFacts(f.db,{uid:'u',courseId:'course',courseRevisionId:hash('a'),
+  programs:[{stepId:'step',programId:'program'},{stepId:'next',programId:'other'}],priorProgramOrders:[['program']]});
+ assert.deepEqual(read.completedProgramIds,['program']);assert.equal(read.firstUncompletedStepId,'next');
+ const removed=await readCompletionFacts(f.db,{uid:'u',courseId:'course',courseRevisionId:hash('b'),
+  programs:[{stepId:'next',programId:'other'}],priorProgramOrders:[['program','other']]});
+ assert.equal(removed.state,'HOLD');assert.equal(removed.firstUncompletedStepId,null);
+});
+test('CB-P22-2: archive rejects orphan claims/tampered event; accepted fact independent of plan table',async()=>{
+ const x=completionFixture(),f=cbReceiptDB();
+ await f.tx(db=>insertCompletionOrigin(db,x.verifiedOrigin));
+ await f.tx(db=>commitCompletion(db,x.verifiedOrigin,x.body,x.receivedAt));
+ const rows=[...f.rows.values()];
+ const archive={tables:{snapshots:[],receipts:rows.map(r=>JSON.stringify(r)),v2_plans:[]}};
+ assert.deepEqual(mediaIndex(archive),[]);
+ assert.throws(()=>verifyCompletionReceiptRows(rows.filter(r=>!r.key.startsWith('completion-run:'))));
+ const tampered=structuredClone(rows);tampered.find(r=>r.key.startsWith('completion:')).payload.completedAt++;
+ assert.throws(()=>verifyCompletionReceiptRows(tampered));
+});
+
+function cbArchiveFixture(x){
+ const meta={scope:x.base.scope,content_id:x.item.contentId,revision_id:x.item.revisionId,
+  sha256:x.item.sha256,closure_hash:x.meta.closureHash,payload:x.meta};
+ const alias=blobFile(audio);
+ const published=[{content_id:alias.contentId,revision_id:alias.revisionId,sha256:audio.sha256,
+  byte_length:audio.byteLength,mime:audio.mime,drive_file_id:'registered-audio'},
+  {content_id:'cover-source',revision_id:'cover-revision',sha256:cover.sha256,
+   byte_length:cover.byteLength,mime:cover.mime,drive_file_id:'registered-cover'}];
+ const refs=[{scope:meta.scope,content_id:meta.content_id,revision_id:meta.revision_id,
+  sha256:audio.sha256,byte_length:audio.byteLength}];
+ const blobs=[{scope:meta.scope,sha256:audio.sha256,byte_length:audio.byteLength,mime:audio.mime,lease:null}];
+ return {meta,published,refs,blobs,tables:{
+  published_media:published.map(JSON.stringify),v2_meta:[JSON.stringify(meta)],
+  v2_blob_refs:refs.map(JSON.stringify),v2_blobs:blobs.map(JSON.stringify),
+  snapshots:[x.baseRow,x.row].map(JSON.stringify),receipts:[JSON.stringify(x.receipt)]}};
+}
+test('CB-P22-1: archive binds exact registered audio and cover, and permits v1-only history',()=>{
+ const x=cbProjection(),a=cbArchiveFixture(x);
+ assert.deepEqual(mediaIndex({tables:a.tables}).map(f=>f.sha256),[audio.sha256,cover.sha256]);
+ const old={...a.tables,snapshots:[JSON.stringify(x.baseRow)],receipts:[]};
+ assert.equal(mediaIndex({tables:old}).length,2);
+ assert.throws(()=>mediaIndex({tables:{...a.tables,published_media:[JSON.stringify(a.published[0])]}}));
+ const changed=structuredClone(x.receipt);changed.fingerprint=hash('f');
+ assert.throws(()=>mediaIndex({tables:{...a.tables,receipts:[JSON.stringify(changed)]}}));
+ assert.throws(()=>mediaIndex({tables:{...a.tables,v2_blob_refs:[]}}));
+});
+
+function cbCatalogDB(x,{collision=false}={}){
+ const a=cbArchiveFixture(x),one=row=>({rows:row?[row]:[]});
+ let state={head:null,snapshots:new Map(),receipts:new Map(),outbox:[]},before;
+ if(collision)state.receipts.set(x.receipt.key,{...x.receipt,fingerprint:hash('f')});
+ const db={release(){},async query(sql,args=[]){
+  if(sql.startsWith('BEGIN')){before=structuredClone(state);return one();}
+  if(sql==='COMMIT'){before=null;return one();}
+  if(sql==='ROLLBACK'){if(before)state=before;before=null;return one();}
+  if(sql.includes('FROM p22_stage26.heads'))return one(state.head);
+  if(sql.includes('FROM p22_stage26.v2_meta'))return one(a.meta);
+  if(sql.includes('FROM p22_stage26.v2_blob_refs'))return {rows:a.refs.map(r=>({...r,mime:audio.mime,
+   blob_length:r.byte_length,lease:null}))};
+  if(sql.includes('SELECT drive_file_id FROM p22_stage26.published_media'))
+   return one(a.published.find(r=>r.content_id===args[0]&&r.revision_id===args[1]&&
+    r.sha256===args[2]&&r.byte_length===args[3]&&r.mime===args[4]));
+  if(sql.includes('FROM p22_stage26.published_media'))
+   return {rows:a.published.filter(r=>r.sha256===args[0])};
+  if(sql.startsWith('INSERT INTO p22_stage26.snapshots')){
+   const [id,scope,sha,payload]=args;
+   if(!state.snapshots.has(id))state.snapshots.set(id,{id,scope,sha,payload});
+   return one();
+  }
+  if(sql.includes('FROM p22_stage26.snapshots'))return one(state.snapshots.get(args[0]));
+  if(sql.startsWith('INSERT INTO p22_stage26.heads')){
+   state.head={version:args[1],payload:args[3]};return one();
+  }
+  if(sql.startsWith('INSERT INTO p22_stage26.outbox')){state.outbox.push(args);return one();}
+  if(sql.startsWith('INSERT INTO p22_stage26.receipts')){
+   const [key,fingerprint,payload]=args;
+   if(!state.receipts.has(key))state.receipts.set(key,{key,fingerprint,payload});
+   return one();
+  }
+  if(sql.includes('FROM p22_stage26.receipts'))return one(state.receipts.get(args[0]));
+  throw Error('unexpected catalog fixture SQL '+sql);
+ }};
+ const repo=new PostgresRepository({connect:async()=>db});
+ return {repo,getState:()=>state};
+}
+test('CB-P22-1: one canonical mutation, exact companion readback; collision rolls back entire caller transaction',async()=>{
+ const x=cbProjection(),args={expectedBaseHead:null,cards:x.cards,categories:[],coverFiles:[cover]};
+ const f=cbCatalogDB(x);
+ const result=await f.repo.transaction(c=>f.repo.commitCatalogSnapshotWithProjection(c,x.base,args));
+ assert.deepEqual(result,{baseHead:x.baseHead,head:x.next.head});
+ assert.equal(f.getState().snapshots.size,2);
+ assert.equal(f.getState().receipts.size,1);
+ assert.equal(f.getState().outbox.length,1);
+ assert.deepEqual(await f.repo.transaction(c=>f.repo.readCatalogProjectionCompanion(c,x.baseHead)),x.next);
+ const blocked=cbCatalogDB(x,{collision:true});
+ await assert.rejects(blocked.repo.transaction(c=>blocked.repo.commitCatalogSnapshotWithProjection(c,x.base,args)));
+ assert.equal(blocked.getState().head,null);
+ assert.equal(blocked.getState().snapshots.size,0);
+ assert.equal(blocked.getState().outbox.length,0);
+ assert.equal(blocked.getState().receipts.get(x.receipt.key).fingerprint,hash('f'));
+});
+test('CB-P22-2: competing valid runs preserve exactly one first fact under unique receipt keys',async()=>{
+ // Interleaved fake SQL calls cover the ON CONFLICT/readback path. Actual
+ // PostgreSQL isolation and serialization-retry behavior remain NOT_RUN.
+ const x=completionFixture('r1','e1'),y=completionFixture('r2','e2'),f=cbReceiptDB();
+ await insertCompletionOrigin(f.db,x.verifiedOrigin);await insertCompletionOrigin(f.db,y.verifiedOrigin);
+ const receipts=await Promise.all([commitCompletion(f.db,x.verifiedOrigin,x.body,x.receivedAt),
+  commitCompletion(f.db,y.verifiedOrigin,y.body,y.receivedAt+1)]);
+ assert.equal(new Set(receipts.map(r=>r.receiptId)).size,2);
+ const facts=[...f.rows.values()].filter(row=>row.key.startsWith('completion-fact:'));
+ assert.equal(facts.length,1);assert.ok(['e1','e2'].includes(facts[0].payload.firstEventId));
+ assert.equal(verifyCompletionReceiptRows([...f.rows.values()]),true);
+});

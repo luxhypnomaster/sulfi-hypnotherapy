@@ -1,7 +1,10 @@
 import {inspectE0,migrateE0} from './e0_postgres.mjs';
 import {randomUUID} from 'node:crypto';
 import {probeSchema,readMigration,schemaProfile,verifySchemaTarget} from '../core/schema_profile.mjs';
-import {digest,validateSnapshot} from '../core/contracts.mjs';
+import {digest,validateSnapshot,buildCatalogProjectionV2,catalogProjectionCompanion,
+ catalogProjectionCompanionKey,verifyCatalogProjectionRows,verifyCatalogProjectionSourceV2} from '../core/contracts.mjs';
+import {catalogProjectionFacts} from '../core/capsule_models.mjs';
+import {inspectMeta,blobFile} from '../core/capsule_meta_v2.mjs';
 import {fail,checkSession} from '../core/security.mjs';
 import {identifier,transferDescriptor} from '../core/package_manifest.mjs';
 import {catalogMetadataFields,matchesMetadataPreview,metadataProjection,parseMetadataEdit,projectMetadataEdit} from '../core/catalog_metadata.mjs';
@@ -247,6 +250,89 @@ export class PostgresRepository {
   await this.inject('afterHeadBeforeOutbox');
   await this.event(c,'head:'+head.scope,head.catalogRevision,head);
   return head;
+ }
+ // C-B A1 internal candidate only. Caller must hold the qualified producer
+ // authority and its existing serializable transaction; no runtime caller
+ // or route is changed by this amendment.
+ async catalogProjectionSources(c,snapshot) {
+  const metas=new Map();
+  for(const item of snapshot.items){
+   if(item.course)continue;
+   if(!item.capsuleV2)fail('PROJECTION_SOURCE_UNRESOLVED',409);
+   const pin=[snapshot.scope,item.contentId,item.revisionId];
+   const row=(await c.query('SELECT sha256,closure_hash,payload FROM p22_stage26.v2_meta WHERE scope=$1 AND content_id=$2 AND revision_id=$3',pin)).rows[0];
+   if(!row||row.sha256!==item.sha256||row.closure_hash!==item.capsuleV2.closureHash||
+      digest(row.payload)!==row.sha256)fail('PROJECTION_META_INTEGRITY',409);
+   const m=row.payload;
+   const verified=inspectMeta(snapshot.scope,item.contentId,{title:m.title,manifest:m.manifest,files:m.files});
+   if(digest(verified.payload)!==digest(m)||verified.pin.revisionId!==item.revisionId||
+      verified.pin.sha256!==item.sha256||verified.pin.closureHash!==row.closure_hash)
+    fail('PROJECTION_META_INTEGRITY',409);
+   const refs=(await c.query('SELECT r.sha256,r.byte_length,b.mime,b.byte_length AS blob_length,b.lease FROM p22_stage26.v2_blob_refs r JOIN p22_stage26.v2_blobs b ON b.scope=r.scope AND b.sha256=r.sha256 WHERE r.scope=$1 AND r.content_id=$2 AND r.revision_id=$3 ORDER BY r.sha256',pin)).rows;
+   if(refs.some(r=>r.lease||Number(r.blob_length)!==Number(r.byte_length))||
+      digest(refs.map(r=>({sha256:r.sha256,byteLength:Number(r.byte_length),mime:r.mime})))!==digest(m.files))
+    fail('PROJECTION_META_INTEGRITY',409);
+   for(const f of m.files){
+    const alias=blobFile(f);
+    const stored=(await c.query('SELECT drive_file_id FROM p22_stage26.published_media WHERE content_id=$1 AND revision_id=$2 AND sha256=$3 AND byte_length=$4 AND mime=$5',
+     [alias.contentId,alias.revisionId,f.sha256,f.byteLength,f.mime])).rows[0];
+    if(!stored||!/^[A-Za-z0-9_-]{1,180}$/.test(stored.drive_file_id??''))fail('PROJECTION_MEDIA_UNREGISTERED',409);
+   }
+   metas.set(item.contentId,m);
+  }
+  return catalogProjectionFacts(snapshot,metas);
+ }
+ async assertProjectionRegisteredMedia(c,files) {
+  for(const f of files){
+   const rows=(await c.query('SELECT byte_length,mime,drive_file_id FROM p22_stage26.published_media WHERE sha256=$1',[f.sha256])).rows;
+   if(!rows.length||rows.some(r=>Number(r.byte_length)!==f.byteLength||r.mime!==f.mime||
+      !/^[A-Za-z0-9_-]{1,180}$/.test(r.drive_file_id??'')))fail('PROJECTION_MEDIA_UNREGISTERED',409);
+  }
+ }
+ async commitCatalogSnapshotWithProjection(c,snapshot,{expectedBaseHead,cards,categories,coverFiles}) {
+  validateSnapshot(snapshot);
+  const old=(await c.query('SELECT version,payload FROM p22_stage26.heads WHERE scope=$1 FOR UPDATE',[snapshot.scope])).rows[0];
+  if(expectedBaseHead===undefined||
+     digest(old?.payload??null)!==digest(expectedBaseHead)||
+     old&&Number(old.version)!==old.payload.catalogRevision||
+     snapshot.catalogRevision!==Number(old?.version??0)+1)fail('REVISION_CONFLICT',409);
+  if(old)await this.catalogSnapshot(c,old.payload);
+  const hash=digest(snapshot);
+  const predicted={scope:snapshot.scope,catalogRevision:snapshot.catalogRevision,
+   snapshotId:'sha256-'+hash,snapshotHash:hash,schemaVersion:1,createdAt:snapshot.createdAt};
+  const facts=await this.catalogProjectionSources(c,snapshot);
+  const next=buildCatalogProjectionV2(predicted,snapshot,facts,{cards,categories,coverFiles});
+  await this.assertProjectionRegisteredMedia(c,next.snapshot.files);
+  // Exactly one existing canonical v1 HEAD/snapshot/outbox mutation. Any
+  // later failure must propagate through the caller's transaction rollback.
+  const baseHead=await this.commitCatalogSnapshot(c,snapshot);
+  if(digest(baseHead)!==digest(predicted))fail('PROJECTION_BASE_MISMATCH',409);
+  const h=next.head,receipt=catalogProjectionCompanion(baseHead,h);
+  await c.query('INSERT INTO p22_stage26.snapshots VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+   [h.snapshotId,h.scope,h.snapshotHash,next.snapshot]);
+  await c.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
+   [receipt.key,receipt.fingerprint,receipt.payload]);
+  const result=await this.readCatalogProjectionCompanion(c,baseHead);
+  if(!result||digest(result.head)!==digest(h)||digest(result.snapshot)!==digest(next.snapshot))
+   fail('PROJECTION_COMPANION_CONFLICT',409);
+  return {baseHead,head:result.head};
+ }
+ async readCatalogProjectionCompanion(c,baseHead) {
+  const current=(await c.query('SELECT version,payload FROM p22_stage26.heads WHERE scope=$1 FOR SHARE',[baseHead.scope])).rows[0];
+  if(!current||Number(current.version)!==baseHead.catalogRevision||
+     digest(current.payload)!==digest(baseHead))fail('PROJECTION_BASE_CHANGED',409);
+  const readSnapshot=async id=>(await c.query('SELECT id,scope,sha,payload FROM p22_stage26.snapshots WHERE id=$1',[id])).rows[0];
+  const baseRow=await readSnapshot(baseHead.snapshotId);
+  if(!baseRow||baseRow.scope!==baseHead.scope||baseRow.sha!==baseHead.snapshotHash||
+     digest(baseRow.payload)!==baseRow.sha)fail('PROJECTION_BASE_MISMATCH',409);
+  const receipt=(await c.query('SELECT key,fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[catalogProjectionCompanionKey(baseHead)])).rows[0];
+  if(!receipt)return null; // Legacy v1-only; never infer or activate a v2 HEAD.
+  const row=await readSnapshot(receipt.payload?.snapshotId);
+  const result=verifyCatalogProjectionRows(baseHead,baseRow,receipt,row);
+  const facts=await this.catalogProjectionSources(c,baseRow.payload);
+  verifyCatalogProjectionSourceV2(result.snapshot,facts);
+  await this.assertProjectionRegisteredMedia(c,result.snapshot.files);
+  return result;
  }
  async pending(limit){return (await this.pool.query("SELECT id,key,version FROM p22_stage26.outbox WHERE state='PENDING' ORDER BY id LIMIT $1",[limit])).rows;}
  async pendingPublicHead() {

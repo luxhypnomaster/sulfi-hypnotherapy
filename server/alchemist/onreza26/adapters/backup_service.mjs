@@ -7,8 +7,10 @@ import archive from '../../experimental/backup22.cjs';
 import {capturePostgres,restorePostgres,securityTables} from './backup_postgres.mjs';
 import {backupHash,emptyGroups} from './backup_storage.mjs';
 import {driveChunkBytes} from './drive_binary.mjs';
-import {digest} from '../core/contracts.mjs';
-import {blobFile} from '../core/capsule_meta_v2.mjs';
+import {digest,verifyCatalogProjectionRows,verifyCatalogProjectionSourceV2} from '../core/contracts.mjs';
+import {catalogProjectionFacts} from '../core/capsule_models.mjs';
+import {verifyCompletionReceiptRows} from './admin_facts.mjs';
+import {blobFile,inspectMeta} from '../core/capsule_meta_v2.mjs';
 import {transferDescriptor} from '../core/package_manifest.mjs';
 import {checkSession,fail} from '../core/security.mjs';
 
@@ -23,7 +25,7 @@ const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 export const backupActions=new Set(['create','verify','restore-test','maintenance','tick','pin','retention-plan','list','ack','settings']);
 const code=error=>/^[A-Z][A-Z_]{2,64}$/.test(error?.code??'') ? error.code : 'BACKUP_FAILED';
 
-function mediaIndex(snapshot) {
+export function mediaIndex(snapshot) {
  const index=new Map(),refs=new Map();
  for(const json of snapshot.tables.published_media??[]) {
   const row=JSON.parse(json);
@@ -58,9 +60,17 @@ function mediaIndex(snapshot) {
    index.set(file.sha256,stored);
   }
  }
- for(const raw of snapshot.tables.snapshots) {
-  const row=JSON.parse(raw);
+ const snapshotRows=snapshot.tables.snapshots.map(JSON.parse);
+ const snapshotIndex=new Map(snapshotRows.map(r=>[r.id,r]));
+ const receiptRows=(snapshot.tables.receipts??[]).map(JSON.parse);
+ verifyCompletionReceiptRows(receiptRows);
+ const companionRows=new Map();
+ for(const row of snapshotRows) {
   if(digest(row.payload)!==row.sha || row.id!=='sha256-'+row.sha) fail('BACKUP_CATALOG_HASH',422);
+  if(row.payload.schemaVersion===2){
+   if(companionRows.has(row.id))fail('BACKUP_PROJECTION_CONFLICT',422);
+   companionRows.set(row.id,row);continue;
+  }
   for(const item of row.payload.items??[]) {
    if (item.capsuleV2) {
     const stored=metas.get(v2Key({scope:row.scope,content_id:item.contentId,revision_id:item.revisionId}));
@@ -74,6 +84,35 @@ function mediaIndex(snapshot) {
    }
   }
  }
+ const seenCompanions=new Set(),seenKeys=new Set();
+ for(const receipt of receiptRows){
+  if(!receipt.key.startsWith('catalog-projection-v2:'))continue;
+  const h=receipt.payload,baseRow=snapshotIndex.get(h?.baseSnapshotId),row=companionRows.get(h?.snapshotId);
+  if(!baseRow||baseRow.payload.schemaVersion!==1||!row||seenCompanions.has(row.id)||seenKeys.has(receipt.key))
+   fail('BACKUP_PROJECTION_ORPHAN',422);
+  const baseHead={schemaVersion:1,scope:baseRow.scope,catalogRevision:baseRow.payload.catalogRevision,
+   createdAt:baseRow.payload.createdAt,snapshotId:baseRow.id,snapshotHash:baseRow.sha};
+  const result=verifyCatalogProjectionRows(baseHead,baseRow,receipt,row);
+  const sourceMetas=new Map();
+  for(const item of baseRow.payload.items){
+   if(item.course)continue;
+   const m=metas.get(v2Key({scope:baseRow.scope,content_id:item.contentId,revision_id:item.revisionId}));
+   if(!m||m.sha256!==item.sha256||m.closure_hash!==item.capsuleV2?.closureHash)
+    fail('BACKUP_PROJECTION_META',422);
+   const p=m.payload,verified=inspectMeta(baseRow.scope,item.contentId,{title:p.title,manifest:p.manifest,files:p.files});
+   if(digest(verified.payload)!==digest(p)||verified.pin.revisionId!==item.revisionId||
+      verified.pin.sha256!==item.sha256)fail('BACKUP_PROJECTION_META',422);
+   sourceMetas.set(item.contentId,p);
+  }
+  verifyCatalogProjectionSourceV2(result.snapshot,catalogProjectionFacts(baseRow.payload,sourceMetas));
+  for(const f of result.snapshot.files){
+   const registered=index.get(f.sha256);
+   if(!registered||registered.byteLength!==f.byteLength||registered.mime!==f.mime)
+    fail('BACKUP_PROJECTION_MEDIA_MISSING',422);
+  }
+  seenKeys.add(receipt.key);seenCompanions.add(row.id);
+ }
+ if(seenCompanions.size!==companionRows.size)fail('BACKUP_PROJECTION_ORPHAN',422);
  return [...index.values()].sort((a,b)=>a.sha256.localeCompare(b.sha256));
 }
 

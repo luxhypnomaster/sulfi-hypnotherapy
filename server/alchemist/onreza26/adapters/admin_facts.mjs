@@ -118,3 +118,222 @@ export async function recordProgramInstall(repository,db,actor,receipt,{pin,lega
  await db.query(`INSERT INTO p22_stage26.admin_program_installs VALUES($1,$2,$3,$4)
   ON CONFLICT(uid,program_id) DO NOTHING`,[actor.uid,programId,nowMs(repository),receipt.receiptId]);
 }
+
+/** C-B A2 internal storage only. Each caller must be a qualified server-owned
+ * origin/current-denial adapter in the SAME transaction as its effect. No
+ * request UID, role, permission flag or restored origin grants authority.
+ * Do not connect these functions to routes until that adapter is admitted. */
+const completionExact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&
+ Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const completionTime=v=>Number.isSafeInteger(v)&&v>0;
+const completionId=v=>typeof v==='string'&&identifier(v);
+const completionReceiptId=v=>typeof v==='string'&&/^[A-Za-z0-9_:-]{1,256}$/.test(v);
+const completionConflict=()=>fail('COMPLETION_RECEIPT_CONFLICT',409);
+const completionInvalid=()=>fail('COMPLETION_PROOF_REQUIRED',409);
+const contextFields=['courseId','courseRevisionId','stepId','programId','programPin','runId','installReceiptId'];
+const originFields=['schemaVersion','uid','iid','product','trustRevision','userGeneration','installationGeneration',
+ 'keyVersion','scope','baseSnapshotId','operationId','planHash',...contextFields,'contextDigest','admittedAt'];
+const eventFields=['eventId',...contextFields,'contextDigest','completedAt','outcome'];
+const eventStoredFields=['schemaVersion','uid','eventId','runId','originRef','contextDigest','courseId',
+ 'programId','completedAt','outcome','receipt'];
+const runFields=['schemaVersion','uid','runId','originRef','contextDigest','eventId','receiptId'];
+const factFields=['schemaVersion','uid','courseId','programId','firstEventId','firstRunId','originRef','receiptId','acceptedAt'];
+const pick=(v,keys)=>Object.fromEntries(keys.map(k=>[k,v[k]]));
+const completionKey=(kind,parts)=>kind+':'+digest(parts);
+const originKey=(uid,runId)=>completionKey('completion-origin',[uid,runId]);
+const eventKey=(uid,eventId)=>completionKey('completion',[uid,eventId]);
+const runKey=(uid,runId)=>completionKey('completion-run',[uid,runId]);
+const factKey=(uid,courseId,programId)=>completionKey('completion-fact',[uid,courseId,programId]);
+const originFingerprint=p=>digest(pick(p,originFields.filter(k=>k!=='admittedAt')));
+const runFingerprint=p=>digest(pick(p,runFields.filter(k=>k!=='schemaVersion')));
+function checkCompletionContext(p){
+ if(![p.courseId,p.stepId,p.programId,p.runId].every(completionId)||!isSha(p.courseRevisionId)||
+    !completionReceiptId(p.installReceiptId)||!completionExact(p.programPin,['contentId','revisionId','sha256','closureHash'])||
+    !completionId(p.programPin.contentId)||![p.programPin.revisionId,p.programPin.sha256,p.programPin.closureHash].every(isSha)||
+    !isSha(p.contextDigest)||digest(pick(p,contextFields))!==p.contextDigest)completionInvalid();
+}
+function checkOrigin(p){
+ if(!completionExact(p,originFields)||p.schemaVersion!==1||
+    ![p.uid,p.iid,p.operationId].every(completionId)||p.product!=='CLIENT'||p.scope!=='client:public'||
+    !/^sha256-[a-f0-9]{64}$/.test(p.baseSnapshotId??'')||!isSha(p.planHash)||
+    ![p.trustRevision,p.userGeneration,p.installationGeneration,p.keyVersion].every(v=>Number.isSafeInteger(v)&&v>=0)||
+    !completionTime(p.admittedAt))completionInvalid();
+ checkCompletionContext(p);
+ return p;
+}
+function checkOriginRow(row){
+ if(!row)completionInvalid();
+ const p=checkOrigin(row.payload);
+ if(row.key!==originKey(p.uid,p.runId)||row.fingerprint!==originFingerprint(p))completionConflict();
+ return p;
+}
+function eventBody(p,o){
+ return {eventId:p.eventId,...pick(o,contextFields),contextDigest:p.contextDigest,
+  completedAt:p.completedAt,outcome:p.outcome};
+}
+function checkEventRow(row,o){
+ const p=row?.payload;
+ if(!completionExact(p,eventStoredFields)||p.schemaVersion!==1||
+    p.uid!==o.uid||p.runId!==o.runId||p.courseId!==o.courseId||p.programId!==o.programId||
+    p.contextDigest!==o.contextDigest||p.originRef!==originKey(o.uid,o.runId)||
+    !completionId(p.eventId)||p.outcome!=='COMPLETED'||
+    !completionExact(p.receipt,['source','receiptId','eventId','receivedAt'])||
+    p.receipt.source!==origin||p.receipt.eventId!==p.eventId||
+    !completionTime(p.receipt.receivedAt)||p.receipt.receivedAt<o.admittedAt||
+    !eventTime(p.completedAt,p.receipt.receivedAt)||
+    row.key!==eventKey(p.uid,p.eventId)||p.receipt.receiptId!==row.key||
+    row.fingerprint!==digest(eventBody(p,o)))completionConflict();
+ return p;
+}
+function runPayload(event){
+ return {schemaVersion:1,uid:event.uid,runId:event.runId,originRef:event.originRef,
+  contextDigest:event.contextDigest,eventId:event.eventId,receiptId:event.receipt.receiptId};
+}
+function checkRunRow(row,event){
+ const p=row?.payload;
+ if(!completionExact(p,runFields)||row.key!==runKey(event.uid,event.runId)||
+    digest(p)!==digest(runPayload(event))||row.fingerprint!==runFingerprint(p))completionConflict();
+ return p;
+}
+function checkFactRow(row){
+ const p=row?.payload;
+ if(!completionExact(p,factFields)||p.schemaVersion!==1||
+    ![p.uid,p.courseId,p.programId,p.firstEventId,p.firstRunId].every(completionId)||
+    !completionTime(p.acceptedAt)||p.originRef!==originKey(p.uid,p.firstRunId)||
+    p.receiptId!==eventKey(p.uid,p.firstEventId)||row.key!==factKey(p.uid,p.courseId,p.programId)||
+    row.fingerprint!==digest(p))completionConflict();
+ return p;
+}
+function checkFirstProvenance(f,event){
+ if(f.uid!==event.uid||f.courseId!==event.courseId||f.programId!==event.programId||
+    f.firstRunId!==event.runId||f.firstEventId!==event.eventId||f.originRef!==event.originRef||
+    f.receiptId!==event.receipt.receiptId||f.acceptedAt!==event.receipt.receivedAt)completionConflict();
+}
+const completionRow=(db,key,lock=false)=>first(db,
+ 'SELECT key,fingerprint,payload FROM p22_stage26.receipts WHERE key=$1'+(lock?' FOR UPDATE':''),[key]);
+async function insertCompletionRow(db,key,fingerprint,payload){
+ await db.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[key,fingerprint,payload]);
+ const row=await completionRow(db,key,true);
+ if(!row)completionConflict();
+ return row;
+}
+export async function insertCompletionOrigin(db,verifiedOrigin){
+ const p=checkOrigin(verifiedOrigin),key=originKey(p.uid,p.runId),fingerprint=originFingerprint(p);
+ const row=await insertCompletionRow(db,key,fingerprint,p),old=checkOriginRow(row);
+ if(row.fingerprint!==fingerprint)completionConflict();
+ // Replay never rewrites admittedAt; caller receives stored immutable origin.
+ return {originRef:key,origin:old};
+}
+export async function readCompletionOrigin(db,uid,runId){
+ if(!completionId(uid)||!completionId(runId))completionInvalid();
+ const row=await completionRow(db,originKey(uid,runId));
+ return row?{originRef:row.key,origin:checkOriginRow(row)}:null;
+}
+async function verifyFactProvenance(db,f){
+ const o=checkOriginRow(await completionRow(db,f.originRef));
+ const e=checkEventRow(await completionRow(db,f.receiptId),o);
+ checkRunRow(await completionRow(db,runKey(f.uid,f.firstRunId)),e);
+ checkFirstProvenance(f,e);
+}
+export async function commitCompletion(db,verifiedOrigin,body,receivedAt){
+ const p=checkOrigin(verifiedOrigin);
+ if(!completionExact(body,eventFields)||!completionId(body.eventId)||
+    body.outcome!=='COMPLETED'||!completionTime(receivedAt)||
+    receivedAt<p.admittedAt||!eventTime(body.completedAt,receivedAt))completionInvalid();
+ checkCompletionContext(body);
+ if(digest(pick(body,[...contextFields,'contextDigest']))!==
+    digest(pick(p,[...contextFields,'contextDigest'])))completionConflict();
+ const originRef=originKey(p.uid,p.runId);
+ const o=checkOriginRow(await completionRow(db,originRef,true));
+ if(digest(o)!==digest(p))completionConflict();
+ const ek=eventKey(o.uid,body.eventId),rk=runKey(o.uid,o.runId),fk=factKey(o.uid,o.courseId,o.programId);
+ const fingerprint=digest(body);
+ const old=await completionRow(db,ek);
+ if(old){
+  if(old.fingerprint!==fingerprint)completionConflict();
+  const e=checkEventRow(old,o);
+  checkRunRow(await completionRow(db,rk),e);
+  const f=checkFactRow(await completionRow(db,fk));
+  await verifyFactProvenance(db,f);
+  return e.receipt;
+ }
+ // Run identity cannot be rebound to a different event, including after a
+ // cancelled plan. No recovery/repair of a partial fact in this path.
+ if(await completionRow(db,rk))completionConflict();
+ const receipt={source:origin,receiptId:ek,eventId:body.eventId,receivedAt};
+ const event={schemaVersion:1,uid:o.uid,eventId:body.eventId,runId:o.runId,
+  originRef,contextDigest:o.contextDigest,courseId:o.courseId,programId:o.programId,
+  completedAt:body.completedAt,outcome:body.outcome,receipt};
+ const inserted=await insertCompletionRow(db,ek,fingerprint,event);
+ if(inserted.fingerprint!==fingerprint||digest(inserted.payload)!==digest(event))completionConflict();
+ checkEventRow(inserted,o);
+ const run=runPayload(event);
+ checkRunRow(await insertCompletionRow(db,rk,runFingerprint(run),run),event);
+ const fact={schemaVersion:1,uid:o.uid,courseId:o.courseId,programId:o.programId,
+  firstEventId:body.eventId,firstRunId:o.runId,originRef,receiptId:ek,acceptedAt:receivedAt};
+ const f=checkFactRow(await insertCompletionRow(db,fk,digest(fact),fact));
+ // Different accepted run for the same account/course/program retains the
+ // first immutable provenance; no new credit. All rows share the transaction.
+ await verifyFactProvenance(db,f);
+ return receipt;
+}
+
+/** Read only exact bounded fact keys; no run/notes query or installation
+ * inference. The future authorized caller supplies current immutable ordered
+ * course and its verified prior program-order lineage. Unknown/non-extension
+ * lineage is HOLD, not a fabricated prefix. */
+export async function readCompletionFacts(db,{uid,courseId,courseRevisionId,programs,priorProgramOrders}){
+ if(![uid,courseId].every(completionId)||!isSha(courseRevisionId)||
+    !Array.isArray(programs)||programs.length<1||programs.length>200||
+    programs.some(p=>!completionId(p?.programId)||!completionId(p?.stepId)))completionInvalid();
+ const ids=programs.map(p=>p.programId),unique=[...new Set(ids)];
+ const keys=unique.map(programId=>factKey(uid,courseId,programId));
+ const rows=(await db.query('SELECT key,fingerprint,payload FROM p22_stage26.receipts WHERE key=ANY($1::text[])',[keys])).rows;
+ const found=new Set();
+ for(const row of rows){
+  const f=checkFactRow(row);
+  if(!keys.includes(row.key)||f.uid!==uid||f.courseId!==courseId||found.has(f.programId))completionConflict();
+  found.add(f.programId);
+ }
+ const completedProgramIds=unique.filter(id=>found.has(id));
+ const first=programs.findIndex(p=>!found.has(p.programId));
+ const validLineage=Array.isArray(priorProgramOrders)&&priorProgramOrders.every(order=>
+  Array.isArray(order)&&order.length<=ids.length&&order.every((id,i)=>completionId(id)&&id===ids[i]));
+ const hold=!validLineage||unique.length!==ids.length||
+  new Set(programs.map(p=>p.stepId)).size!==ids.length||
+  first>=0&&programs.slice(first+1).some(p=>found.has(p.programId));
+ return {source:origin,schemaVersion:1,courseId,courseRevisionId,completedProgramIds,
+  completedCount:completedProgramIds.length,totalCount:programs.length,
+  firstUncompletedStepId:hold||first<0?null:programs[first].stepId,state:hold?'HOLD':'CURRENT'};
+}
+
+/** Archive integrity only. Origins without events are allowed; all accepted
+ * events, run claims and first facts must form a closed immutable graph.
+ * No dependency on a live/cancelled plan, and no authority after restore. */
+export function verifyCompletionReceiptRows(rows){
+ const map=new Map(),kinds=new Map();
+ for(const row of rows){
+  const kind=typeof row.key==='string'&&row.key.split(':')[0];
+  if(!['completion-origin','completion','completion-run','completion-fact'].includes(kind))continue;
+  if(map.has(row.key))completionConflict();
+  map.set(row.key,row);kinds.set(row.key,kind);
+ }
+ for(const [key,row] of map){
+  const p=row.payload,kind=kinds.get(key);
+  if(kind==='completion-origin'){checkOriginRow(row);continue;}
+  if(kind==='completion'){
+   const o=checkOriginRow(map.get(p?.originRef)),e=checkEventRow(row,o);
+   checkRunRow(map.get(runKey(e.uid,e.runId)),e);
+   checkFactRow(map.get(factKey(e.uid,e.courseId,e.programId)));
+  }else if(kind==='completion-run'){
+   const event=map.get(p?.receiptId);
+   const o=checkOriginRow(map.get(event?.payload?.originRef));
+   checkRunRow(row,checkEventRow(event,o));
+  }else{
+   const f=checkFactRow(row),o=checkOriginRow(map.get(f.originRef));
+   const e=checkEventRow(map.get(f.receiptId),o);
+   checkRunRow(map.get(runKey(f.uid,f.firstRunId)),e);checkFirstProvenance(f,e);
+  }
+ }
+ return true;
+}

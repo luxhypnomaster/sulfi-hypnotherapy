@@ -189,3 +189,100 @@ export function catalogProjectionAudioUnion(closures){
  const files=[...union.keys()].sort().map(k=>union.get(k));
  return {files,requiredBytes:files.reduce((sum,f)=>sum+f.byteLength,0),logicalBytes};
 }
+
+/** C-B A1: complete integrity proof over a candidate companion. Reuse the
+ * C-A envelope and closure implementation; no authorization or byte proof. */
+export function verifyCatalogProjectionCompleteV2(baseHead,baseSnapshot,head,snapshot){
+ verifyCatalogProjectionBindingV2(baseHead,baseSnapshot,head,snapshot);
+ if(baseHead.createdAt!==baseSnapshot.createdAt||head.createdAt!==baseHead.createdAt)
+  throw Error('PROJECTION_BASE_TIME');
+ const index=new Map(snapshot.nodes.map(n=>[caRefKey(n.ref),n]));
+ const reached=new Set(),used=new Set();
+ const walk=ref=>{
+  const k=caRefKey(ref),n=index.get(k);
+  if(!n)throw Error('MISSING_EXACT_DEPENDENCY');
+  if(reached.has(k))return;
+  reached.add(k);
+  if(n.fileSha256!==null)used.add(n.fileSha256);
+  if(n.card.coverSha256!==null)used.add(n.card.coverSha256);
+  n.dependencies.forEach(walk);
+ };
+ // Verify bounded depth/cycles and every node hash before traversing.
+ for(const n of snapshot.nodes)
+  verifyCatalogProjectionAudioClosure(n.ref,snapshot.nodes,snapshot.files,n.subgraphHash);
+ for(const r of snapshot.items)walk(r.node);
+ if(reached.size!==index.size||used.size!==snapshot.files.length||
+    snapshot.files.some(f=>!used.has(f.sha256)))throw Error('PROJECTION_UNREACHABLE_DATA');
+ catalogProjectionAudioUnion(snapshot.items.map(r=>
+  catalogProjectionAudioClosure(r.node,snapshot.nodes,snapshot.files).files));
+ return true;
+}
+
+export function catalogProjectionHeadV2(snapshot){
+ const snapshotHash=digest(snapshot);
+ return {schemaVersion:2,scope:snapshot.scope,catalogRevision:snapshot.catalogRevision,
+  createdAt:snapshot.createdAt,baseSnapshotId:snapshot.baseSnapshotId,
+  snapshotId:'sha256-'+snapshotHash,snapshotHash};
+}
+export function catalogProjectionCompanion(baseHead,head){
+ const {scope,catalogRevision,baseSnapshotId,snapshotId,snapshotHash}=head;
+ if(scope!==baseHead.scope||catalogRevision!==baseHead.catalogRevision||
+    baseSnapshotId!==baseHead.snapshotId)throw Error('PROJECTION_BINDING_INVALID');
+ const key='catalog-projection-v2:'+digest([scope,catalogRevision,baseSnapshotId]);
+ const fingerprint=digest({scope,catalogRevision,baseSnapshotId,
+  baseSnapshotHash:baseHead.snapshotHash,snapshotId,snapshotHash});
+ return {key,fingerprint,payload:head};
+}
+export function catalogProjectionCompanionKey(baseHead){
+ return 'catalog-projection-v2:'+digest([baseHead.scope,baseHead.catalogRevision,baseHead.snapshotId]);
+}
+export function verifyCatalogProjectionSourceV2(snapshot,facts){
+ const graphNodes=nodes=>nodes.map(({ref,dependencies,fileSha256})=>({ref,dependencies,fileSha256}));
+ if(digest(snapshot.items)!==digest(facts.items)||
+    digest(graphNodes(snapshot.nodes))!==digest(graphNodes(facts.nodes))||
+    digest(snapshot.files.filter(f=>caAudio(f.mime)))!==digest(facts.files))
+  throw Error('PROJECTION_SOURCE_MISMATCH');
+ return true;
+}
+/** Cards, categories and covers must come from the future qualified producer.
+ * No default/fabricated provenance, visibility, title, or category mapping. */
+export function buildCatalogProjectionV2(baseHead,baseSnapshot,facts,{cards,categories,coverFiles}){
+ if(!Array.isArray(cards)||!Array.isArray(categories)||!Array.isArray(coverFiles)||
+    cards.length!==facts.nodes.length||facts.nodes.length>4096)throw Error('PROJECTION_CARD_SOURCE_REQUIRED');
+ const cardMap=new Map();
+ for(const c of cards){
+  if(!caExact(c,['ref','card']))throw Error('PROJECTION_CARD_SOURCE_REQUIRED');
+  const k=caRefKey(c.ref);
+  if(cardMap.has(k))throw Error('PROJECTION_CARD_SOURCE_REQUIRED');
+  cardMap.set(k,c.card);
+ }
+ if(coverFiles.some(f=>!caCover(f.mime)))throw Error('PROJECTION_COVER_DESCRIPTOR');
+ const files=[...caDescriptors([...facts.files,...coverFiles]).values()]
+  .sort((a,b)=>a.sha256<b.sha256?-1:a.sha256>b.sha256?1:0);
+ const nodes=facts.nodes.map(n=>{
+  const card=cardMap.get(caRefKey(n.ref));
+  if(!card||card.provenance==null||card.visibility==null)throw Error('PROJECTION_CARD_SOURCE_REQUIRED');
+  return {...n,card,subgraphHash:'0'.repeat(64)};
+ });
+ for(const n of nodes)n.subgraphHash=catalogProjectionAudioClosure(n.ref,nodes,files).subgraphHash;
+ const snapshot={schemaVersion:2,scope:baseHead.scope,catalogRevision:baseHead.catalogRevision,
+  createdAt:baseHead.createdAt,baseSnapshotId:baseHead.snapshotId,items:facts.items,nodes,files,categories,
+  vitrineConfig:baseSnapshot.vitrineConfig??null,configRevision:baseSnapshot.configRevision??null};
+ const head=catalogProjectionHeadV2(snapshot);
+ verifyCatalogProjectionCompleteV2(baseHead,baseSnapshot,head,snapshot);
+ verifyCatalogProjectionSourceV2(snapshot,facts);
+ return {head,snapshot};
+}
+
+export function verifyCatalogProjectionRows(baseHead,baseRow,receipt,companionRow){
+ if(!baseRow||baseRow.id!==baseHead.snapshotId||baseRow.scope!==baseHead.scope||
+    baseRow.sha!==baseHead.snapshotHash||digest(baseRow.payload)!==baseRow.sha||
+    !receipt||!companionRow)throw Error('PROJECTION_ROW_INTEGRITY');
+ const head=receipt.payload,expected=catalogProjectionCompanion(baseHead,head);
+ if(receipt.key!==expected.key||receipt.fingerprint!==expected.fingerprint||
+    companionRow.id!==head.snapshotId||companionRow.scope!==head.scope||
+    companionRow.sha!==head.snapshotHash||digest(companionRow.payload)!==companionRow.sha)
+  throw Error('PROJECTION_ROW_INTEGRITY');
+ verifyCatalogProjectionCompleteV2(baseHead,baseRow.payload,head,companionRow.payload);
+ return {head,snapshot:companionRow.payload};
+}

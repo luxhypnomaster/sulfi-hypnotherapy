@@ -224,15 +224,16 @@ function validateRetained(rows,files) {
  }
 }
 
-export function capsuleClosure(manifest,files) {
+function buildCapsuleGraph(manifest,files,{projection=false}={}) {
  const records=normalizedRecords(manifest);
  validateOrigins(manifest.catalogOrigins);
  validateRetained(records.content_revisions,files);
- const nodes=[],tracks=new Map(),modules=new Map(),usedBlobs=new Set();
+ const nodes=[],tracks=new Map(),modules=new Map(),usedBlobs=new Set(),projectionRecords=[];
  function add(type,payload,dependencies,declaredVersion,parent=null) {
   const identity={type,logicalId:payload.id,payload,dependencies,parent,declaredVersion};
   const rev=digest(identity),key={type,logicalId:payload.id,revision:rev,digest:rev};
   nodes.push({key,dependencies});
+  if(projection)projectionRecords.push({key,dependencies,payload});
   return key;
  }
  for (const raw of records.audio_assets) {
@@ -292,5 +293,121 @@ export function capsuleClosure(manifest,files) {
  const roots=declaredCapsuleRoots(stableRootOrder(nodes.map(node=>node.key).filter(key=>!referenced.has(key.digest))));
  const graph={nodes:nodes.toSorted((a,b)=>lexical(a.key.digest,b.key.digest)),
   blobs:[...files.entries()].sort(([a],[b])=>lexical(a,b)).map(([sha256,byteLength])=>({sha256,byteLength}))};
- return {roots,closureHash:digest(graph)};
+ return {roots,closureHash:digest(graph),projectionRecords};
+}
+
+export function capsuleClosure(manifest,files) {
+ const {roots,closureHash}=buildCapsuleGraph(manifest,files);
+ return {roots,closureHash};
+}
+
+/** C-B A1. Derive projection facts from the same validated immutable identities
+ * as capsuleClosure. Ordered projection edges are not the package closure
+ * preimage. This is an internal integrity producer, not a publication grant. */
+const projectionRef=k=>({type:k.type==='template'?'program':k.type,
+ logicalId:k.logicalId,revisionId:k.revision,sha256:k.digest});
+const projectionKey=r=>JSON.stringify([r.type,r.logicalId,r.revisionId,r.sha256]);
+const projectionMime={mp3:'audio/mpeg',m4a:'audio/mp4',aac:'audio/aac',wav:'audio/wav',ogg:'audio/ogg'};
+const projectionHold=()=>fail('PROJECTION_SOURCE_UNRESOLVED',409);
+export function capsuleProjectionFacts(manifest,descriptors){
+ if(!Array.isArray(descriptors)||descriptors.length>64)projectionHold();
+ const files=new Map();
+ for(const f of descriptors){
+  if(!f||Object.keys(f).length!==3||!capsuleSha(f.sha256)||
+     !Number.isSafeInteger(f.byteLength)||f.byteLength<1||
+     !Object.values(projectionMime).includes(f.mime)||files.has(f.sha256))projectionHold();
+  files.set(f.sha256,f);
+ }
+ const {roots,closureHash,projectionRecords}=buildCapsuleGraph(manifest,
+  new Map([...files].map(([hash,f])=>[hash,f.byteLength])),{projection:true});
+ const moduleVersions=new Map(projectionRecords.filter(n=>n.key.type==='module')
+  .map(n=>[n.key.digest,n.payload.version]));
+ const nodes=projectionRecords.map(({key,dependencies,payload})=>{
+  const ordered=[];
+  const from=(type,id)=>dependencies.find(k=>k.type===type&&k.logicalId===id);
+  const steps=items=>{
+   for(const step of items)if(step.audioAssetId!==null){
+    const target=from('track',step.audioAssetId);
+    if(!target)projectionHold();
+    ordered.push(target);
+   }
+  };
+  if(key.type==='module')steps(payload.items);
+  if(key.type==='template'){
+   if(payload.plan.phases===undefined)steps(payload.plan.steps);
+   else for(const phase of payload.plan.phases)for(const child of phase.children){
+    const module=from('module',child.definitionId);
+    if(module&&moduleVersions.get(module.digest)===child.definitionVersion)ordered.push(module);
+    else if(child.sourceRevision||child.definitionId!==null&&!child.detached)projectionHold();
+    steps(child.items);
+   }
+  }
+  // The graph retains every original dependency, including disabled/duplicate
+  // step references. Never use a package hash as a projection subgraph hash.
+  if(digest([...new Set(ordered.map(k=>k.digest))].sort())!==
+     digest([...new Set(dependencies.map(k=>k.digest))].sort()))projectionHold();
+  const file=key.type==='track'?files.get(payload.contentHash):null;
+  if(key.type==='track'&&(!file||file.mime!==projectionMime[payload.format]||
+     file.byteLength!==payload.fileSizeBytes))projectionHold();
+  return {ref:projectionRef(key),dependencies:ordered.map(projectionRef),fileSha256:file?.sha256??null};
+ });
+ return {roots,closureHash,nodes,files:[...files.values()].sort((a,b)=>lexical(a.sha256,b.sha256))};
+}
+
+/** Exact canonical roots, including supported v2 courses, from registered META
+ * payloads already checked by the SQL/archive caller. No legacy guessing.
+ * Equal immutable identities across capsules must have equal projection facts. */
+export function catalogProjectionFacts(base,metas){
+ if(base?.schemaVersion!==1||!Array.isArray(base.items)||base.items.length>256||!(metas instanceof Map))projectionHold();
+ const nodes=new Map(),ids=new Map(),files=new Map(),roots=new Map(),items=new Map();
+ const addNode=n=>{
+  const k=projectionKey(n.ref),id=JSON.stringify([n.ref.type,n.ref.logicalId,n.ref.revisionId]);
+  if(nodes.has(k)&&digest(nodes.get(k))!==digest(n)||ids.has(id)&&ids.get(id)!==k)projectionHold();
+  nodes.set(k,n);ids.set(id,k);
+  if(nodes.size>4096)projectionHold();
+ };
+ const addFile=f=>{
+  const prior=files.get(f.sha256);
+  if(prior&&digest(prior)!==digest(f))projectionHold();
+  files.set(f.sha256,f);
+  if(files.size>16384)projectionHold();
+ };
+ for(const item of base.items){
+  if(items.has(item.contentId))projectionHold();
+  items.set(item.contentId,item);
+  if(item.course)continue;
+  const meta=metas.get(item.contentId);
+  if(!item.capsuleV2||!meta||meta.schemaVersion!==2||meta.scope!==base.scope||
+     meta.contentId!==item.contentId||digest(meta)!==item.sha256||
+     meta.closureHash!==item.capsuleV2.closureHash||
+     digest(meta.roots)!==digest(item.capsuleV2.roots))projectionHold();
+  const facts=capsuleProjectionFacts(meta.manifest,meta.files);
+  if(facts.roots.length!==1||digest(facts.roots)!==digest(meta.roots)||
+     facts.closureHash!==meta.closureHash||facts.roots[0].revision!==item.revisionId)projectionHold();
+  facts.nodes.forEach(addNode);facts.files.forEach(addFile);
+  roots.set(item.contentId,projectionRef(facts.roots[0]));
+ }
+ for(const item of base.items){
+  if(!item.course)continue;
+  const c=item.course;
+  if(c.schemaVersion!==2||!Array.isArray(c.programs)||c.programs.length<1||c.programs.length>200||
+     digest({courseId:item.contentId,course:c})!==item.sha256)projectionHold();
+  const stepIds=new Set(),programIds=new Set(),dependencies=[],canonical=[];
+  for(const s of c.programs){
+   const pin=s?.pin,target=items.get(pin?.contentId),ref=roots.get(pin?.contentId);
+   if(!identifier(s?.stepId)||!identifier(s?.programId)||stepIds.has(s.stepId)||programIds.has(s.programId)||
+      !pin||Object.keys(pin).length!==4||!target||!ref||ref.type!=='program'||ref.logicalId!==s.programId||
+      target.revisionId!==pin.revisionId||target.sha256!==pin.sha256||
+      target.capsuleV2?.closureHash!==pin.closureHash)projectionHold();
+   stepIds.add(s.stepId);programIds.add(s.programId);dependencies.push(ref);
+   canonical.push({contentId:pin.contentId,revisionId:pin.revisionId,sha256:pin.sha256});
+  }
+  if(digest(canonical)!==digest(item.dependencies))projectionHold();
+  const ref={type:'course',logicalId:item.contentId,revisionId:item.revisionId,sha256:item.sha256};
+  addNode({ref,dependencies,fileSha256:null});roots.set(item.contentId,ref);
+ }
+ return {items:base.items.map(item=>({contentId:item.contentId,revisionId:item.revisionId,
+  sha256:item.sha256,packageClosureHash:item.capsuleV2?.closureHash??null,node:roots.get(item.contentId)})),
+  nodes:[...nodes.values()].sort((a,b)=>lexical(projectionKey(a.ref),projectionKey(b.ref))),
+  files:[...files.values()].sort((a,b)=>lexical(a.sha256,b.sha256))};
 }
