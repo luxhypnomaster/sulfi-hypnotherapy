@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/content_revision.dart';
+import '../models/ratings22.dart' show ProgramOverallRatingV2;
 import '../models/session_plan.dart' show newId;
 import 'alchemist_errors.dart';
 
@@ -375,8 +376,28 @@ class P22ClientEvents {
 
 /// C7 public aggregate is independent of the media/catalog revision.
 class P22RatingOverlay {
-  P22RatingOverlay(P22RatingPin pin, Map envelope) : _encoded = canonicalContent(envelope) {
+  P22RatingOverlay(P22RatingPin pin, Map envelope, {
+    int schemaVersion = 1, String? expectedEpoch,
+  }) : _encoded = canonicalContent(envelope) {
     final r = _map(envelope['rating']);
+    if (!_fields(envelope, {'source','rating','ratingHash'}) ||
+        envelope['source'] != 'authoritative-sql' ||
+        !_sha(envelope['ratingHash']) ||
+        expectedEpoch != null && r['ratingEpochId'] != expectedEpoch) {
+      throw const FormatException('P22_RATING_OVERLAY');
+    }
+    if (schemaVersion == 2) {
+      // The selected epoch comes from the authenticated current-pin response,
+      // or from the exact stored pointer on a cache read. No inferred epoch.
+      if (!_id(r['ratingEpochId']) || r['detailState'] != 'SUPPRESSED') {
+        throw const FormatException('P22_RATING_OVERLAY');
+      }
+      ProgramOverallRatingV2.verify(r, envelope['ratingHash'] as String,
+        expectedProgramId: pin.programId,
+        expectedEpoch: expectedEpoch ?? r['ratingEpochId'] as String);
+      return;
+    }
+    if (schemaVersion != 1) throw const FormatException('P22_RATING_VERSION');
     final state = r['state'];
     final visible = state == 'VISIBLE';
     final fields = {'schemaVersion','scope','programId','ratingEpochId','ratingRevision','state',
@@ -400,29 +421,51 @@ class P22RatingOverlay {
   String get epoch => rating['ratingEpochId'] as String;
   int get revision => rating['ratingRevision'] as int;
   String get hash => envelope['ratingHash'] as String;
-  String get label => switch (rating['state']) {
-    'NO_RATINGS' => 'Нет оценок',
-    'INSUFFICIENT' => 'Недостаточно оценок',
-    _ => '${(rating['scoreSum'] / rating['count']).toStringAsFixed(1).replaceAll('.', ',')} · N=${rating['count']}',
-  };
+  int get schemaVersion => rating['schemaVersion'] as int;
+  String get label {
+    final r = rating;
+    if (schemaVersion == 2) {
+      return ProgramOverallRatingV2.verify(r, hash,
+        expectedProgramId: r['programId'] as String,
+        expectedEpoch: epoch).label;
+    }
+    return switch (r['state']) {
+      'NO_RATINGS' => 'Нет оценок',
+      'INSUFFICIENT' => 'Недостаточно оценок',
+      _ => '${(r['scoreSum'] / r['count']).toStringAsFixed(1).replaceAll('.', ',')} · N=${r['count']}',
+    };
+  }
 }
 
 /// Store an exact pin-to-epoch pointer and a separate per-program/epoch
 /// high-water. A durable per-pin ticket fences late responses across instances
 /// and invalidation. Authority and current pin must be supplied by C8.
 class P22RatingCache {
-  P22RatingCache(this.events, {required this.canRead, required this.rpc});
+  P22RatingCache(this.events, {required this.canRead, required this.rpc,
+    this.canReadV2});
   final P22ClientEvents events;
   final bool Function(P22RatingPin) canRead;
+  // Must be bound by the caller to a currently authorized exact catalog pin
+  // and current denial state. The old role-only UI callback is not sufficient.
+  // Existing callers stay v1; no implicit downgrade or v2 UI activation.
+  final bool Function(P22RatingPin)? canReadV2;
   final P22EventRpc rpc;
 
   String _key(P22EventBinding b, P22RatingPin pin) =>
     'p22-rating-pin:${events.namespace(b.owner)}:${contentDigest([pin.programId,pin.pin])}';
-  String _epochKey(P22EventBinding b, P22RatingPin pin, String epoch) =>
-    'p22-rating-epoch:${events.namespace(b.owner)}:${contentDigest([pin.programId,epoch])}';
-  bool _active(P22EventBinding b, P22RatingPin pin) => events.current(b) && canRead(pin);
-  void _guard(P22EventBinding b, P22RatingPin pin) {
-    if (!_active(b, pin)) throw const FormatException('P22_RATING_AUTHORITY_CHANGED');
+  String _epochKey(P22EventBinding b, P22RatingPin pin, String epoch, int version) =>
+    'p22-rating-epoch:${events.namespace(b.owner)}:${contentDigest([pin.programId,epoch])}'
+    '${version == 2 ? ':v2' : ''}';
+  void _version(int version) {
+    if (version != 1 && version != 2) {
+      throw const FormatException('P22_RATING_VERSION');
+    }
+  }
+  bool _active(P22EventBinding b, P22RatingPin pin, int version) =>
+    events.current(b) && canRead(pin) &&
+    (version == 1 || canReadV2?.call(pin) == true);
+  void _guard(P22EventBinding b, P22RatingPin pin, int version) {
+    if (!_active(b, pin, version)) throw const FormatException('P22_RATING_AUTHORITY_CHANGED');
   }
   Future<Map<String, dynamic>> _read(DatabaseExecutor db, String key) async {
     final rows = await db.query('app_settings', where:'name=?', whereArgs:[key]);
@@ -433,17 +476,32 @@ class P22RatingCache {
       conflictAlgorithm:ConflictAlgorithm.replace);
   }
 
-  Future<P22RatingOverlay?> cached(P22EventBinding b, P22RatingPin pin) async {
-    if (!_active(b, pin)) return null;
+  Future<P22RatingOverlay?> _epochValue(DatabaseExecutor tx,
+      P22EventBinding b, P22RatingPin pin, String epoch, int version) async {
+    final data = await _read(tx,_epochKey(b,pin,epoch,version));
+    if (data['envelope'] == null) return null;
+    return P22RatingOverlay(pin,_map(data['envelope']),
+        schemaVersion:version, expectedEpoch:epoch);
+  }
+
+  Future<P22RatingOverlay?> cached(P22EventBinding b, P22RatingPin pin,
+      {int schemaVersion = 1}) async {
+    _version(schemaVersion);
+    if (!_active(b, pin, schemaVersion)) return null;
     final value = await events.db.transaction((tx) async {
       final pointer = await _read(tx, _key(b,pin));
       final epoch = pointer['epoch'];
       if (pointer['denied'] == true || !_id(epoch)) return null;
-      final data = await _read(tx,_epochKey(b,pin,epoch as String));
-      if (data['envelope'] == null) return null;
-      return P22RatingOverlay(pin,_map(data['envelope']));
+      final selected = await _epochValue(tx,b,pin,epoch as String,schemaVersion);
+      if (selected == null) return null;
+      // The same exact pin shares a denial/ticket and revision fence across
+      // both versions; the immutable envelopes/hashes are version-specific.
+      final other = await _epochValue(tx,b,pin,epoch,schemaVersion == 1 ? 2 : 1);
+      if (pointer['revision'] is int && selected.revision < pointer['revision'] ||
+          other != null && selected.revision < other.revision) return null;
+      return selected;
     });
-    return _active(b,pin) ? value : null;
+    return _active(b,pin,schemaVersion) ? value : null;
   }
 
   Future<void> invalidate(P22EventBinding b, P22RatingPin pin) async {
@@ -456,18 +514,22 @@ class P22RatingCache {
     });
   }
 
-  Future<P22RatingOverlay?> refresh(P22EventBinding b, P22RatingPin pin) async {
-    _guard(b,pin);
+  Future<P22RatingOverlay?> refresh(P22EventBinding b, P22RatingPin pin,
+      {int schemaVersion = 1}) async {
+    _version(schemaVersion);
+    _guard(b,pin,schemaVersion);
     final key = _key(b,pin), ticket = newId();
     await events.db.transaction((tx) async {
-      _guard(b,pin);
+      _guard(b,pin,schemaVersion);
       final old = await _read(tx,key);
       await _write(tx,key,{...old,'ticket':ticket});
-      _guard(b,pin);
+      _guard(b,pin,schemaVersion);
     });
     Map<String,dynamic> response;
     try {
-      response = await rpc('ratings/v1/read',pin.readBody);
+      response = await rpc('ratings/v1/read',{
+        ...pin.readBody, if (schemaVersion == 2) 'acceptSchemaVersion':2,
+      });
     } on AlchemistFailure catch (failure) {
       if (const [401,403,404].contains(failure.status) && events.current(b)) {
         await events.db.transaction((tx) async {
@@ -479,27 +541,29 @@ class P22RatingCache {
       }
       rethrow;
     }
-    _guard(b,pin);
-    final value = P22RatingOverlay(pin,response);
+    _guard(b,pin,schemaVersion);
+    final value = P22RatingOverlay(pin,response,schemaVersion:schemaVersion);
     await events.db.transaction((tx) async {
-      _guard(b,pin);
+      _guard(b,pin,schemaVersion);
       final pointer = await _read(tx,key);
       if (pointer['ticket'] != ticket) return;
-      final ekey = _epochKey(b,pin,value.epoch);
-      final old = await _read(tx,ekey);
-      final previous = old['envelope'] == null ? null : P22RatingOverlay(pin,_map(old['envelope']));
+      final ekey = _epochKey(b,pin,value.epoch,schemaVersion);
+      final previous = await _epochValue(tx,b,pin,value.epoch,schemaVersion);
+      final other = await _epochValue(tx,b,pin,value.epoch,schemaVersion == 1 ? 2 : 1);
+      // Never compare hashes from different projection versions.
       if (previous != null && value.revision == previous.revision && value.hash != previous.hash) {
         throw const FormatException('P22_RATING_REVISION_CONFLICT');
       }
       if (previous != null && value.revision < previous.revision ||
+          other != null && value.revision < other.revision ||
           pointer['revision'] is int && value.revision < pointer['revision'] ||
           pointer['revision'] == value.revision && pointer['epoch'] != null && pointer['epoch'] != value.epoch) {
         throw const FormatException('P22_RATING_ROLLBACK');
       }
       await _write(tx,ekey,{'envelope':value.envelope});
       await _write(tx,key,{'ticket':ticket,'epoch':value.epoch,'revision':value.revision,'denied':false});
-      _guard(b,pin);
+      _guard(b,pin,schemaVersion);
     });
-    return cached(b,pin);
+    return cached(b,pin,schemaVersion:schemaVersion);
   }
 }

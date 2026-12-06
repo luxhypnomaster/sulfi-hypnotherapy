@@ -4,7 +4,8 @@ import {
  catalogProjectionAudioClosure,verifyCatalogProjectionAudioClosure,catalogProjectionBytes,
  verifyCatalogProjectionBindingV2,catalogProjectionAudioUnion,digest,
 } from '../core/contracts.mjs';
-import {projectProgramRatingV2,programRatingV2AggregateChanged} from '../adapters/admin_events.mjs';
+import {AdminEvents,projectProgramRatingV2,programRatingV2AggregateChanged} from '../adapters/admin_events.mjs';
+import {AdminV1} from '../adapters/admin_v1.mjs';
 
 // Fixed cross-language vector. Test sources only; no route, DB or authority.
 const hash=c=>c.repeat(64);
@@ -94,4 +95,128 @@ test('CA B3: unique and logical bytes differ; no cover charged as audio',()=>{
  assert.deepEqual(catalogProjectionAudioUnion([[audio],[audio]]),{files:[audio],requiredBytes:7,logicalBytes:14});
  assert.throws(()=>catalogProjectionAudioUnion([[audio],[{...audio,byteLength:8}]]),/PROJECTION_DESCRIPTOR_CONFLICT/);
  assert.throws(()=>catalogProjectionAudioUnion([[cover]]),/PROJECTION_AUDIO_DESCRIPTOR/);
+});
+
+// C1a §26.3: source assertions on the existing adapter and transaction
+// boundary. The fake DB models rows only; it is not PostgreSQL/IAM proof.
+function ratingFixture26(){
+ const now=1796551200000,epoch='epoch-1',scope='client:public';
+ const model={type:'template',logicalId:'program-1',revision:hash('e'),digest:hash('e')};
+ const meta={schemaVersion:2,scope,contentId:'capsule-1',title:'Fixture',
+  closureHash:hash('d'),roots:[model],files:[audio]};
+ const item={contentId:meta.contentId,revisionId:model.revision,sha256:digest(meta),
+  capsuleV2:{closureHash:meta.closureHash,roots:meta.roots}};
+ const snapshot={schemaVersion:1,scope,catalogRevision:1,items:[item]};
+ const head={scope,snapshotId:'sha256-'+digest(snapshot),snapshotHash:digest(snapshot)};
+ const q={programId:model.logicalId,contentId:item.contentId,revisionId:item.revisionId};
+ const claims={sid:'sid',sub:'reader',iid:'iid',rv:1,product:'CLIENT'};
+ let revision=1,author='author',denial=null,authority=true,reads=0,brokenMeta=false;
+ const events=new Map(),votes=new Map();
+ function aggregate(){
+  const values=[...votes.values()].filter(v=>v.dimension==='overall');
+  return {n:values.length,sum:values.length?values.reduce((n,v)=>n+v.value,0):null};
+ }
+ const db={async query(sql,args=[]){
+  const one=row=>({rows:row?[row]:[]});
+  if(sql.includes('admin_tracking'))return one({started_ms:now});
+  if(sql.includes('FROM p22_stage26.heads'))return one({payload:head});
+  if(sql.includes('FROM p22_stage26.v2_meta'))return one(brokenMeta?null:{
+   sha256:item.sha256,closure_hash:meta.closureHash,payload:meta});
+  if(sql.includes('FROM p22_stage26.v2_blob_refs'))return {rows:[{sha256:audio.sha256,byte_length:audio.byteLength}]};
+  if(sql.includes('iam_content_denials')){
+   assert.deepEqual(args,[head.snapshotHash,item.sha256,[audio.sha256]]);
+   return one(denial?{denied:1}:null);
+  }
+  if(sql.includes('CROSS JOIN LATERAL')){
+   reads++;assert.match(sql,/p\.rating_revision,a\.n,a\.sum/);
+   assert.match(sql,/epoch_id=e\.epoch_id/);
+   assert.deepEqual(args,[q.programId,q.contentId,q.revisionId,item.sha256]);
+   return one({epoch_id:epoch,rating_revision:revision,...aggregate()});
+  }
+  if(sql.includes('SELECT * FROM p22_stage26.admin_rating_events'))return one(events.get(JSON.stringify(args)));
+  if(sql.includes('SELECT p.*,e.opened_ms')){
+   assert.match(sql,/FOR UPDATE OF p/);
+   return one(args[3]===epoch?{author_uid:author,opened_ms:now-60000}:null);
+  }
+  if(sql.includes('INSERT INTO p22_stage26.admin_rate'))return one({attempts:1});
+  if(sql.includes('FROM p22_stage26.admin_rating_votes')&&sql.includes('count(*)'))return one(aggregate());
+  if(sql.includes('INSERT INTO p22_stage26.admin_rating_events')){
+   const row={uid:args[0],event_id:args[1],fingerprint:args[2],received_ms:args[7]};
+   events.set(JSON.stringify(args.slice(0,2)),row);return one(row);
+  }
+  if(sql.includes('INSERT INTO p22_stage26.admin_rating_votes')){
+   const key=JSON.stringify(args.slice(0,4)),old=votes.get(key);
+   const v={dimension:args[2],id:args[4],completed:args[5],value:args[6]};
+   if(!old||old.completed<v.completed||old.completed===v.completed&&old.id<v.id)votes.set(key,v);
+   return one(null);
+  }
+  if(sql.includes('UPDATE p22_stage26.admin_programs SET rating_revision=rating_revision+1')){
+   revision++;return one(null);
+  }
+  throw Error('UNEXPECTED_TEST_SQL: '+sql);
+ }};
+ const repository={r1:{},clock:()=>now/1000,transaction:fn=>fn(db),
+  catalogSnapshot:async()=>snapshot,session:async()=>authority?{
+   sid:claims.sid,uid:claims.sub,iid:claims.iid,role:'CLIENT',roleVersion:1,
+   revoked:false,expiresAt:now/1000+60,scopes:[scope]}:null};
+ const adapter=new AdminEvents(repository,Buffer.alloc(32,1));
+ const admin=new AdminV1(repository,{key:Buffer.alloc(32,1),eventsEnabled:true});
+ const request=(id,score,extra={})=>({eventId:id,target:{...q,ratingEpochId:epoch},
+  completedAt:now,outcome:'COMPLETED',answers:{immersion:null,comfort:null,result:null,overall:score},...extra});
+ return {q,epoch,db,repository,claims,adapter,admin,request,
+  actor:uid=>({uid,role:'CLIENT'}),revision:()=>revision,reads:()=>reads,
+  deny:v=>{denial=v;},authority:v=>{authority=v;},author:v=>{author=v;},
+  broken:v=>{brokenMeta=v;}};
+}
+
+test('CA C1a §26.3 existing read v1/v2, coherent revision, accepted aggregate changes and replay',async()=>{
+ const f=ratingFixture26(),v2={...f.q,acceptSchemaVersion:2};
+ const read=q=>f.admin.handle(f.claims,'rating',q);
+ const zero=await read(v2);assert.equal(zero.rating.state,'NO_RATINGS');
+ const event=f.request('vote1',5);
+ const first=await f.adapter.ingestRating(f.db,f.actor('u1'),event);
+ assert.equal(f.revision(),2);
+ const one=await read(v2),old=await read(f.q);
+ assert.equal(one.rating.count,1);assert.equal(one.rating.scoreSum,5);
+ assert.equal(one.rating.detailState,'SUPPRESSED');
+ assert.equal(one.rating.distribution,null);assert.equal(one.rating.cohorts,null);
+ assert.equal(one.ratingHash,digest(one.rating));
+ assert.deepEqual(old.rating,{schemaVersion:1,scope:'client:public',programId:f.q.programId,
+  ratingEpochId:f.epoch,ratingRevision:2,state:'INSUFFICIENT'});
+ assert.deepEqual(await f.adapter.ingestRating(f.db,f.actor('u1'),event),first);
+ assert.equal(f.revision(),2);
+ await f.adapter.ingestRating(f.db,f.actor('u1'),f.request('vote2',5));
+ assert.equal(f.revision(),2);
+ for(let i=2;i<=4;i++)await f.adapter.ingestRating(f.db,f.actor('u'+i),f.request('vote'+i,4));
+ const four=await read(v2);
+ assert.equal(four.rating.count,4);assert.equal(four.rating.scoreSum,17);
+ assert.equal(four.rating.ratingRevision,5);assert.equal(f.revision(),5);
+ assert.deepEqual(await read(v2),four);
+ assert.equal((await read(f.q)).rating.state,'INSUFFICIENT');
+ assert.equal(f.reads(),6); // one aggregate/revision read per successful request
+});
+
+test('CA C1a §26.3 exact route shape/current pin and authority denial, no legacy v2 fallback',async()=>{
+ const f=ratingFixture26(),v2={...f.q,acceptSchemaVersion:2};
+ const read=q=>f.admin.handle(f.claims,'rating',q);
+ for(const q of [{...f.q,acceptSchemaVersion:1},{...v2,acceptSchemaVersion:3},{...v2,role:'OWNER'}]){
+  await assert.rejects(read(q),/RATING_LOOKUP_INVALID/);
+ }
+ await assert.rejects(read({...v2,contentId:'other'}),/RATING_NOT_AVAILABLE/);
+ await assert.rejects(read({...v2,programId:'other'}),/RATING_NOT_AVAILABLE/);
+ f.broken(true);await assert.rejects(read(v2),/RATING_NOT_AVAILABLE/);f.broken(false);
+ for(const deny of ['SNAPSHOT','ROOT','BLOB']){
+  f.deny(deny);await assert.rejects(read(v2),/IAM_CONTENT_SECURITY_DENIED/);
+ }
+ f.deny(null);f.repository.r1=null;await assert.rejects(read(v2),/RATING_NOT_AVAILABLE/);
+ assert.equal((await read(f.q)).rating.schemaVersion,1);
+ f.repository.r1={};f.authority(false);await assert.rejects(read(v2),/SESSION_REVOKED/);
+ assert.equal(f.revision(),1);
+ const event=f.request('x',5);
+ await assert.rejects(f.adapter.ingestRating(f.db,{uid:'other',role:'ADMIN'},event),/RATING_NOT_INDEPENDENT/);
+ f.author('other');
+ await assert.rejects(f.adapter.ingestRating(f.db,f.actor('other'),event),/RATING_NOT_INDEPENDENT/);
+ f.author('author');
+ await assert.rejects(f.adapter.ingestRating(f.db,f.actor('other'),{...event,target:{...event.target,ratingEpochId:'wrong'}}),/RATING_INSTALL_EVIDENCE_REQUIRED/);
+ assert.equal(f.revision(),1);
 });

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,8 @@ import 'package:sulfi_hypnotherapy/services/catalog_snapshot_sync.dart';
 import 'package:sulfi_hypnotherapy/services/course22_plan_store.dart';
 import 'package:sulfi_hypnotherapy/services/course22_store.dart';
 import 'package:sulfi_hypnotherapy/services/session_audio_handler.dart';
+import 'package:sulfi_hypnotherapy/services/p22_client_events.dart';
+import 'package:sulfi_hypnotherapy/services/alchemist_errors.dart';
 
 String hash(String c) => List.filled(64, c).join();
 Map<String, dynamic> ref(String type, String id, String rev, String digest) =>
@@ -251,5 +254,134 @@ void main() {
     expect(audioRunEventMatches22('old','new',active:true),isFalse);
     expect(audioRunEventMatches22('run','run',active:false),isFalse);
     expect(audioRunEventMatches22(null,null,active:true),isFalse);
+  });
+
+  group('CA C1a §26.3 version-specific cache', () {
+    late Database db;
+    late P22ClientEvents events;
+    late P22RatingPin pin;
+    late P22EventBinding binding;
+    late String owner;
+    late int generation;
+    late bool exactCurrentPin, roleRead, serverDenied;
+    late int revision, count, sum;
+    late String epoch;
+    late List<Map<String,dynamic>> requests;
+    late P22RatingCache cache;
+
+    Map<String,dynamic> envelope(int version, {int? rev, int? n, int? score,
+        String? epochId, String? program}) {
+      final votes=n??count, total=score??sum;
+      final visible=votes>0&&(version==2||votes>=5);
+      final rating=<String,dynamic>{
+        'schemaVersion':version,'scope':'client:public',
+        'programId':program??pin.programId,'ratingEpochId':epochId??epoch,
+        'ratingRevision':rev??revision,
+        'state':votes==0?'NO_RATINGS':visible?'VISIBLE':'INSUFFICIENT',
+        if(visible) ...{'count':votes,'scoreSum':total},
+        if(version==2) ...{'detailState':'SUPPRESSED','distribution':null,'cohorts':null},
+      };
+      return {'source':'authoritative-sql','rating':rating,'ratingHash':contentDigest(rating)};
+    }
+
+    bool currentPin(P22RatingPin candidate) =>
+        exactCurrentPin && candidate.programId==pin.programId &&
+        contentDigest(candidate.pin)==contentDigest(pin.pin);
+
+    setUp(() async {
+      db=await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+      await db.execute('CREATE TABLE app_settings (name TEXT PRIMARY KEY,value TEXT NOT NULL)');
+      owner='account-a'; generation=1; exactCurrentPin=true; roleRead=true;
+      serverDenied=false; revision=2; count=1; sum=5; epoch='epoch-1';
+      requests=[];
+      pin=P22RatingPin('program',{'contentId':'capsule','revisionId':hash('a'),
+        'sha256':hash('b'),'closureHash':hash('c')});
+      events=P22ClientEvents(db,deployment:'fixture',owner:()=>owner,
+        generation:()=>generation,canCapture:()=>true,canDeliver:()=>true);
+      binding=events.binding()!;
+      cache=P22RatingCache(events,canRead:(_)=>roleRead,canReadV2:currentPin,
+        rpc:(path,body) async {
+          expect(path,'ratings/v1/read');
+          requests.add(body);
+          if(serverDenied)throw AlchemistFailure.server(403,'IAM_CONTENT_SECURITY_DENIED');
+          return envelope(body['acceptSchemaVersion']==2?2:1);
+        });
+    });
+    tearDown(()=>db.close());
+
+    test('same route, v1 default, first vote v2, separate hashes and shared revision fence', () async {
+      final old=await cache.refresh(binding,pin);
+      expect(requests.single,pin.readBody);
+      expect(old!.schemaVersion,1);
+      expect(old.label,'Недостаточно оценок');
+      final first=await cache.refresh(binding,pin,schemaVersion:2);
+      expect(requests.last,{...pin.readBody,'acceptSchemaVersion':2});
+      expect(first!.schemaVersion,2);
+      expect(first.label,'5,0 · N=1 · предварительно');
+      expect(first.revision,old.revision);
+      expect(first.hash,isNot(old.hash));
+      expect((await cache.cached(binding,pin))!.hash,old.hash);
+      expect((await cache.cached(binding,pin,schemaVersion:2))!.hash,first.hash);
+      count=4;sum=17;revision=5;
+      final fourth=await cache.refresh(binding,pin,schemaVersion:2);
+      expect(fourth!.revision,5);
+      expect(await cache.cached(binding,pin),isNull);
+      expect((await cache.refresh(binding,pin))!.label,'Недостаточно оценок');
+      expect((await cache.refresh(binding,pin,schemaVersion:2))!.hash,fourth.hash);
+      sum=16;
+      await expectLater(cache.refresh(binding,pin,schemaVersion:2),throwsFormatException);
+      revision=4;
+      await expectLater(cache.refresh(binding,pin),throwsFormatException);
+      await expectLater(cache.refresh(binding,pin,schemaVersion:3),throwsFormatException);
+    });
+
+    test('unknown or wrong pin/epoch/version never becomes a v2 cache entry', () async {
+      final first=envelope(2);
+      expect(()=>P22RatingOverlay(pin,first),throwsFormatException);
+      expect(()=>P22RatingOverlay(pin,envelope(1),schemaVersion:2),throwsFormatException);
+      expect(()=>P22RatingOverlay(pin,envelope(2,program:'other'),schemaVersion:2),throwsFormatException);
+      expect(()=>P22RatingOverlay(pin,first,schemaVersion:2,expectedEpoch:'other'),throwsFormatException);
+      final gated=P22RatingCache(events,canRead:(_)=>true,
+        rpc:(_,_) async=>throw StateError('must not dispatch without exact current pin gate'));
+      expect(await gated.cached(binding,pin,schemaVersion:2),isNull);
+      await expectLater(gated.refresh(binding,pin,schemaVersion:2),throwsFormatException);
+      final wrong=P22RatingPin(pin.programId,{...pin.pin,'sha256':hash('f')});
+      await expectLater(cache.refresh(binding,wrong,schemaVersion:2),throwsFormatException);
+      expect(requests,isEmpty);
+      await cache.refresh(binding,pin,schemaVersion:2);
+      epoch='epoch-other';
+      await expectLater(cache.refresh(binding,pin,schemaVersion:2),throwsFormatException);
+      epoch='epoch-1';
+      exactCurrentPin=false;
+      expect(await cache.cached(binding,pin,schemaVersion:2),isNull);
+      await expectLater(cache.refresh(binding,pin,schemaVersion:2),throwsFormatException);
+      exactCurrentPin=true;
+      generation++;
+      expect(await cache.cached(binding,pin,schemaVersion:2),isNull);
+      owner='account-b';
+      expect(await cache.cached(events.binding()!,pin,schemaVersion:2),isNull);
+    });
+
+    test('cross-version denial and delayed ticket cannot resurrect old cached data', () async {
+      await cache.refresh(binding,pin);
+      await cache.refresh(binding,pin,schemaVersion:2);
+      final started=Completer<void>(), pending=Completer<Map<String,dynamic>>();
+      final delayed=P22RatingCache(events,canRead:(_)=>true,canReadV2:currentPin,
+        rpc:(_,_) {started.complete();return pending.future;});
+      final lateResult=delayed.refresh(binding,pin,schemaVersion:2);
+      await started.future;
+      serverDenied=true;
+      await expectLater(cache.refresh(binding,pin),throwsA(isA<AlchemistFailure>()));
+      pending.complete(envelope(2));
+      expect(await lateResult,isNull);
+      expect(await cache.cached(binding,pin),isNull);
+      expect(await cache.cached(binding,pin,schemaVersion:2),isNull);
+      serverDenied=false;
+      revision=3;epoch='epoch-2';count=0;sum=0;
+      expect((await cache.refresh(binding,pin,schemaVersion:2))!.label,'Нет оценок');
+      expect(await cache.cached(binding,pin),isNull);
+      await cache.invalidate(binding,pin);
+      expect(await cache.cached(binding,pin,schemaVersion:2),isNull);
+    });
   });
 }

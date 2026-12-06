@@ -1,6 +1,6 @@
 import {createHmac,timingSafeEqual} from 'node:crypto';
 import {digest} from '../core/contracts.mjs';
-import {fields} from '../core/capsule_meta_v2.mjs';
+import {fields,descriptorValid} from '../core/capsule_meta_v2.mjs';
 import {identifier,packageScope} from '../core/package_manifest.mjs';
 import {fail} from '../core/security.mjs';
 import {dimensions,eventTime,first,isSha,limit,nowMs,operationKey,origin,replay,saveReceipt} from './admin_facts.mjs';
@@ -27,18 +27,47 @@ async function scales(db,programId,epochId) {
   return [key,{count:row?.n??0,average:row?row.sum/row.n:null}];
  }));
 }
-async function overall(db,program,epoch) {
+async function overallAggregate(db,program,epoch) {
  const {n,sum}=await first(db,`SELECT count(*)::int AS n, sum(value)::int AS sum FROM p22_stage26.admin_rating_votes
   WHERE program_id=$1 AND epoch_id=$2 AND dimension='overall'`,[program,epoch]);
- return projectionState(n,sum);
+ return {count:n,scoreSum:sum};
 }
-async function currentPin(repository,db,q) {
+
+// C1a v2 only: the existing R1 application is the authority boundary.
+// Reuse the exact current snapshot/root/blob deny vocabulary and verified
+// META/ref binding, without an admission/transfer effect or new grant.
+async function assertRatingV2NotDenied(repository,db,head,item) {
+ if(!repository.r1)fail('RATING_NOT_AVAILABLE',404);
+ if(head.scope!==packageScope||!isSha(head.snapshotHash)||
+    head.snapshotId!=='sha256-'+head.snapshotHash||!isSha(item.sha256)||
+    !isSha(item.capsuleV2?.closureHash))fail('RATING_NOT_AVAILABLE',404);
+ const meta=await first(db,`SELECT sha256,closure_hash,payload FROM p22_stage26.v2_meta
+  WHERE scope=$1 AND content_id=$2 AND revision_id=$3`,[packageScope,item.contentId,item.revisionId]);
+ const p=meta?.payload;
+ if(!p||meta.sha256!==item.sha256||meta.closure_hash!==item.capsuleV2.closureHash||
+    digest(p)!==item.sha256||p.scope!==packageScope||p.contentId!==item.contentId||
+    p.closureHash!==item.capsuleV2.closureHash||digest(p.roots)!==digest(item.capsuleV2.roots)||
+    !Array.isArray(p.files)||p.files.length>64||p.files.some(f=>!descriptorValid(f))||
+    new Set(p.files.map(f=>f.sha256)).size!==p.files.length)fail('RATING_NOT_AVAILABLE',404);
+ const refs=(await db.query(`SELECT sha256,byte_length FROM p22_stage26.v2_blob_refs
+  WHERE scope=$1 AND content_id=$2 AND revision_id=$3 ORDER BY sha256`,
+  [packageScope,item.contentId,item.revisionId])).rows;
+ if(digest(refs.map(r=>[r.sha256,Number(r.byte_length)]))!==
+    digest(p.files.map(f=>[f.sha256,f.byteLength])))fail('RATING_NOT_AVAILABLE',404);
+ const denied=await first(db,`SELECT 1 FROM p22_stage26.iam_content_denials
+  WHERE (pin_kind='SNAPSHOT' AND pin_hash=$1) OR (pin_kind='ROOT' AND pin_hash=$2)
+  OR (pin_kind='BLOB' AND pin_hash=ANY($3::text[])) LIMIT 1`,
+  [head.snapshotHash,item.sha256,p.files.map(f=>f.sha256)]);
+ if(denied)fail('IAM_CONTENT_SECURITY_DENIED',403);
+}
+async function currentPin(repository,db,q,{v2=false}={}) {
  const row=await first(db,`SELECT payload FROM p22_stage26.heads WHERE scope=$1`,[packageScope]);
  if(!row) fail('RATING_NOT_AVAILABLE',404);
  const snapshot=await repository.catalogSnapshot(db,row.payload);
  const item=snapshot.items.find(item=>item.contentId===q.contentId && item.revisionId===q.revisionId &&
   item.capsuleV2?.roots?.[0]?.type==='template' && item.capsuleV2.roots[0].logicalId===q.programId);
  if(!item) fail('RATING_NOT_AVAILABLE',404);
+ if(v2) await assertRatingV2NotDenied(repository,db,row.payload,item);
  return item;
 }
 
@@ -124,7 +153,7 @@ export class AdminEvents {
   if(program?.author_uid===actor.uid) fail('RATING_NOT_INDEPENDENT',403);
   if(!program || q.completedAt<Number(program.opened_ms)-120000) fail('RATING_INSTALL_EVIDENCE_REQUIRED',409);
   await limit(db,actor.uid,'rating',now,24,60000);
-  const before=await overall(db,t.programId,t.ratingEpochId);
+  const before=await overallAggregate(db,t.programId,t.ratingEpochId);
   const row=await first(db,`INSERT INTO p22_stage26.admin_rating_events
    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING uid,event_id,received_ms`,
   [actor.uid,q.eventId,digest(q),t.contentId,t.revisionId,t.ratingEpochId,q.completedAt,now,q.answers]);
@@ -135,25 +164,34 @@ export class AdminEvents {
     WHERE (admin_rating_votes.completed_ms,admin_rating_votes.event_id)<(excluded.completed_ms,excluded.event_id)`,
    [t.programId,t.ratingEpochId,dimension,actor.uid,q.eventId,q.completedAt,q.answers[dimension]]);
   }
-  if(digest(before)!==digest(await overall(db,t.programId,t.ratingEpochId))) {
+  if(programRatingV2AggregateChanged(before,await overallAggregate(db,t.programId,t.ratingEpochId))) {
    await db.query('UPDATE p22_stage26.admin_programs SET rating_revision=rating_revision+1 WHERE program_id=$1',[t.programId]);
   }
   return eventReceipt('rating',row);
  }
 
  async rating(db,q) {
-  if(!fields(q,'programId','contentId','revisionId') || !identifier(q.programId) ||
+  const v1=fields(q,'programId','contentId','revisionId');
+  const v2=fields(q,'programId','contentId','revisionId','acceptSchemaVersion')&&q.acceptSchemaVersion===2;
+  if((!v1&&!v2) || !identifier(q.programId) ||
     !identifier(q.contentId) || !isSha(q.revisionId)) fail('RATING_LOOKUP_INVALID',422);
-  const item=await currentPin(this.repository,db,q);
-  const row=await first(db,`SELECT e.epoch_id,p.rating_revision FROM p22_stage26.admin_programs p
+  const item=await currentPin(this.repository,db,q,{v2});
+  // One statement snapshot for the selected epoch, revision and aggregate.
+  // The surrounding existing AdminV1/R1 transaction retains actor and pin checks.
+  const row=await first(db,`SELECT e.epoch_id,p.rating_revision,a.n,a.sum FROM p22_stage26.admin_programs p
    JOIN p22_stage26.admin_program_releases r USING(program_id)
    JOIN p22_stage26.admin_rating_epochs e USING(content_id,revision_id)
+   CROSS JOIN LATERAL (SELECT count(*)::int AS n,sum(value)::int AS sum
+    FROM p22_stage26.admin_rating_votes
+    WHERE program_id=p.program_id AND epoch_id=e.epoch_id AND dimension='overall') a
    WHERE (p.program_id,r.content_id,r.revision_id,r.sha256)=($1,$2,$3,$4)
    ORDER BY (e.epoch_id=p.current_epoch) DESC,e.opened_ms DESC,e.epoch_id DESC LIMIT 1`,
   [q.programId,q.contentId,q.revisionId,item.sha256]);
   if(!row) fail('RATING_NOT_AVAILABLE',404);
+  if(v2)return {source:origin,...projectProgramRatingV2({programId:q.programId,
+   ratingEpochId:row.epoch_id,ratingRevision:Number(row.rating_revision),count:row.n,scoreSum:row.sum})};
   const payload={schemaVersion:1,scope:packageScope,programId:q.programId,ratingEpochId:row.epoch_id,
-   ratingRevision:Number(row.rating_revision),...await overall(db,q.programId,row.epoch_id)};
+   ratingRevision:Number(row.rating_revision),...projectionState(row.n,row.sum)};
   return {source:origin,rating:payload,ratingHash:digest(payload)};
  }
 
@@ -194,9 +232,9 @@ export class AdminEvents {
  }
 }
 
-/** C-A A5a: candidate v2 pure projection of an already eligible program
- * aggregate. Not a route, revision mutation, consent or eligibility check.
- * The current v1 projectionState/ingest/read are deliberately untouched. */
+/** C-A C1a: pure projection of an already eligible program aggregate.
+ * Existing-route callers perform the authority and coherent SQL checks;
+ * this helper itself grants no authority or eligibility. */
 export function projectProgramRatingV2({programId,ratingEpochId,ratingRevision,count,scoreSum}){
  const validId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
  if(!validId(programId)||!validId(ratingEpochId)||!Number.isSafeInteger(ratingRevision)||ratingRevision<1||
