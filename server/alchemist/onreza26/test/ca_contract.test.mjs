@@ -283,7 +283,7 @@ const cbCard=(ref,coverSha256=null)=>({title:'Fixture '+ref.logicalId,annotation
 function cbProjection(){
  const manifest=cbManifest(),f=capsuleProjectionFacts(manifest,[audio]),root=f.roots[0];
  const {payload:meta}=inspectMeta('client:public','capsule',{title:'P',manifest,files:[audio]});
- const item={contentId:'capsule',revisionId:root.revision,sha256:digest(meta),dependencies:[],
+ const item={contentId:'capsule',revisionId:root.revision,sha256:digest(meta),title:'P',dependencies:[],
   capsuleV2:{closureHash:meta.closureHash,roots:meta.roots}};
  const base={schemaVersion:1,scope:'client:public',catalogRevision:1,createdAt:cbDate,items:[item]};
  const baseHead={schemaVersion:1,scope:base.scope,catalogRevision:1,createdAt:cbDate,
@@ -545,4 +545,104 @@ test('CB-P22 D1-P: pending origin, accepted first fact and canonical event preim
  const wrongFact=structuredClone(rows),ff=wrongFact.find(r=>r.key.startsWith('completion-fact:'));
  ff.payload.firstEventId='e2';ff.fingerprint=digest(ff.payload);
  assert.throws(()=>mediaIndex(archiveOf(wrongFact)));
+});
+
+import {parseProjectionMetadataEdit,projectionMetadataSource,projectionRefKey} from '../core/catalog_metadata.mjs';
+test('C-B/A: canonical coordinator retains v1 before seed and never drops a prior companion',async()=>{
+ const x=cbProjection(),next={...x.base,catalogRevision:2};
+ const old={version:1,payload:x.baseHead};
+ let historic=false;
+ const db={async query(sql){
+  if(sql.includes("payload->>'schemaVersion'"))return {rows:historic?[{}]:[]};
+  assert.match(sql,/heads.*FOR UPDATE/);return {rows:[old]};
+ }};
+ const calls=[];
+ const repository={
+  async readCatalogProjectionCompanion(){return null;},
+  async commitCatalogSnapshot(c,s){calls.push('v1');return {s};},
+ };
+ const commit=PostgresRepository.prototype.commitCatalogMutation;
+ assert.deepEqual(await commit.call(repository,db,next,x.baseHead),{s:next});
+ historic=true;
+ await assert.rejects(commit.call(repository,db,next,x.baseHead));
+ repository.readCatalogProjectionCompanion=async()=>x.next;
+ await assert.rejects(commit.call(repository,db,next,x.baseHead));
+ repository.assertCatalogProjectionWriter=async()=>{calls.push('authority');};
+ repository.catalogSnapshot=async()=>x.base;
+ repository.catalogProjectionSources=async()=>x.facts;
+ repository.commitCatalogSnapshotWithProjection=async(c,s,args)=>{
+  calls.push('companion');assert.deepEqual(args.expectedBaseHead,x.baseHead);
+  assert.deepEqual(args.cards,x.cards);return {baseHead:{s}};
+ };
+ assert.deepEqual(await commit.call(repository,db,next,x.baseHead),{s:next});
+ assert.deepEqual(calls,['v1','authority','companion']);
+ await assert.rejects(commit.call(repository,db,next,null));
+});
+test('C-B/A: exact prior card source, immutable graph and explicit category dictionary',()=>{
+ const x=cbProjection(),source=projectionMetadataSource(x.base,x.base,x.facts,x.next.snapshot);
+ assert.deepEqual(source.cards,x.cards);
+ assert.deepEqual(source.coverFiles,[cover]);
+ assert.throws(()=>projectionMetadataSource(x.base,x.base,x.facts,null));
+ const extra={...x.facts,nodes:[...x.facts.nodes,{...x.facts.nodes[0],
+  ref:{...x.facts.nodes[0].ref,revisionId:'other'}}]};
+ assert.throws(()=>projectionMetadataSource(x.base,x.base,extra,x.next.snapshot));
+ const edit={schemaVersion:2,scope:x.base.scope,expectedCatalogRevision:1,
+  expectedSnapshotId:x.baseHead.snapshotId,expectedProjectionId:x.next.head.snapshotId,
+  categories:[{id:'cat',name:'Category',order:0}],cards:x.cards,coverBindings:[]};
+ // Existing root card title and categories must correspond to canonical v1.
+ const root=x.facts.items[0].node;
+ edit.cards=x.cards.map(v=>projectionRefKey(v.ref)===projectionRefKey(root)?
+  {...v,card:{...v.card,title:x.item.title,categoryIds:x.item.categoryIds??[]}}:v);
+ assert.equal(parseProjectionMetadataEdit(edit,false),edit);
+ assert.equal(projectionMetadataSource(x.base,x.base,x.facts,x.next.snapshot,edit).categories[0].id,'cat');
+ const bad=structuredClone(edit);bad.cards[0].card.provenance='unverified';
+ assert.throws(()=>projectionMetadataSource(x.base,x.base,x.facts,x.next.snapshot,bad));
+ assert.throws(()=>parseProjectionMetadataEdit({...edit,acceptSchemaVersion:2},false));
+});
+test('C-B/A: changed cover cannot use same-hash guess or omit exact verified binding',()=>{
+ const x=cbProjection(),root=x.facts.items[0].node,k=projectionRefKey(root),
+  descriptor={...cover,sha256:hash('d')};
+ const cards=x.cards.map(v=>projectionRefKey(v.ref)===k?
+  {...v,card:{...v.card,title:x.item.title,categoryIds:x.item.categoryIds??[],coverSha256:descriptor.sha256}}:v);
+ const edit={categories:[],cards};
+ assert.throws(()=>projectionMetadataSource(x.base,x.base,x.facts,x.next.snapshot,edit));
+ const source=projectionMetadataSource(x.base,x.base,x.facts,x.next.snapshot,edit,new Map([[k,descriptor]]));
+ assert.ok(source.coverFiles.some(f=>f.sha256===descriptor.sha256));
+ assert.throws(()=>projectionMetadataSource(x.base,x.base,x.facts,x.next.snapshot,
+  edit,new Map([[k,descriptor],['unrelated',descriptor]])));
+});
+
+test('C-B/A: cover authority requires the exact R1 upload, committed receipt, alias and current BLOB fence',async()=>{
+ const actor={uid:'u',iid:'i',product:'MASTER',role:'OWNER'},operationId='cover-upload';
+ const source={contentId:'cover-source',revisionId:'cover-revision',...cover};
+ const manifest={schemaVersion:1,files:[source]},manifestHash=digest(manifest);
+ const request={operationId,direction:'upload',manifestHash,manifest};
+ const packet={direction:'upload',cancelled:false,manifest_hash:manifestHash,
+  fingerprint:digest(request),manifest:request};
+ const receiptId='package-media:'+digest([actor.uid,actor.iid,operationId]);
+ const receipt={fingerprint:manifestHash,payload:{receiptId,operationId,manifestHash,direction:'upload',files:1,verified:true}};
+ let denied=false,missing=false,wrongReceipt=false;
+ const db={async query(sql,args){
+  if(sql.includes('package_admissions'))return {rows:[packet]};
+  if(sql.includes('FROM p22_stage26.receipts'))return {rows:[wrongReceipt?{...receipt,fingerprint:hash('e')}:receipt]};
+  if(sql.includes('published_media')){
+   assert.deepEqual(args,[source.contentId,source.revisionId,source.sha256,source.byteLength,source.mime]);
+   return {rows:missing?[]:[{drive_file_id:'registered-cover'}]};
+  }
+  if(sql.includes('iam_content_denials'))return {rows:denied?[{}]:[]};
+  throw Error('unexpected cover SQL');
+ }};
+ const repository={r1:{async assertUpload(c,a,op){
+  assert.equal(c,db);assert.equal(a,actor);assert.equal(op,operationId);
+  return {manifestHash,planHash:null};
+ }}};
+ const binding={ref:root,source,operationId,receiptId};
+ const verify=PostgresRepository.prototype.assertProjectionCoverBinding;
+ assert.deepEqual(await verify.call(repository,db,actor,binding),cover);
+ await assert.rejects(verify.call(repository,db,{...actor,product:'CLIENT'},binding));
+ await assert.rejects(verify.call(repository,db,actor,{...binding,receiptId:'package-media:'+hash('f')}));
+ await assert.rejects(verify.call(repository,db,actor,{...binding,source:{...source,contentId:'other-alias'}}));
+ wrongReceipt=true;await assert.rejects(verify.call(repository,db,actor,binding));wrongReceipt=false;
+ missing=true;await assert.rejects(verify.call(repository,db,actor,binding));missing=false;
+ denied=true;await assert.rejects(verify.call(repository,db,actor,binding));
 });

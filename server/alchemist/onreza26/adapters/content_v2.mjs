@@ -318,7 +318,7 @@ export class ContentV2 {
   const next={schemaVersion:1,scope:p.scope,catalogRevision:(head?.catalogRevision??0)+1,
    createdAt:new Date(this.repository.clock()*1000).toISOString(),items:old?snapshot.items.map(x=>x===old?item:x):[...snapshot.items,item]};
   validateSnapshot(next);
-  return this.repository.commitCatalogSnapshot(db,next);
+  return this.repository.commitCatalogMutation(db,next,head);
  }
 
  async courseStatus(db,actor,head,entry) {

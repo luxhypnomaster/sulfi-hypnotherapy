@@ -51,3 +51,116 @@ export function projectMetadataEdit(q,actor,item,key) {
 
 export const matchesMetadataPreview=(provided,expected)=>
  timingSafeEqual(Buffer.from(provided,'hex'),Buffer.from(expected,'hex'));
+
+// C-B/A editorial source. Version 2 has a separate exact request shape;
+// do not extend the strict legacy metadata body. A first seed, a changed
+// immutable node, or new provenance/visibility requires an admitted source.
+const exactProjectionFields=(v,ks)=>object(v)&&Object.keys(v).length===ks.length&&
+ ks.every(k=>Object.hasOwn(v,k));
+const projectionHold=()=>fail('PROJECTION_CARD_SOURCE_REQUIRED',409);
+export const projectionRefKey=r=>JSON.stringify([r.type,r.logicalId,r.revisionId,r.sha256]);
+const projectionRef=r=>exactProjectionFields(r,['type','logicalId','revisionId','sha256'])&&
+ ['track','module','program','course'].includes(r.type)&&identifier(r.logicalId)&&identifier(r.revisionId)&&sha(r.sha256);
+const projectionId=v=>typeof v==='string'&&/^sha256-[a-f0-9]{64}$/.test(v);
+const cardKeys=['title','annotation','description','durationMs','durationEstimate','coverSha256','type','categoryIds','provenance','visibility'];
+const projectionCategory=c=>exactProjectionFields(c,['id','name','order'])&&identifier(c.id)&&
+ text(c.name,160)&&c.name.length>0&&Number.isSafeInteger(c.order);
+const imageMime=v=>['image/png','image/jpeg','image/webp'].includes(v);
+export function parseProjectionMetadataEdit(q,apply){
+ const keys=['schemaVersion','scope','expectedCatalogRevision','expectedSnapshotId','expectedProjectionId',
+  'categories','cards','coverBindings',...(apply?['requestId','previewId']:[])];
+ if(!exactProjectionFields(q,keys)||q.schemaVersion!==2||q.scope!=='client:public'||
+    !Number.isSafeInteger(q.expectedCatalogRevision)||q.expectedCatalogRevision<1||
+    !projectionId(q.expectedSnapshotId)||!(q.expectedProjectionId===null||projectionId(q.expectedProjectionId))||
+    !Array.isArray(q.categories)||q.categories.length>256||q.categories.some(c=>!projectionCategory(c))||
+    new Set(q.categories.map(c=>c.id)).size!==q.categories.length||
+    !Array.isArray(q.cards)||q.cards.length>4096||
+    !Array.isArray(q.coverBindings)||q.coverBindings.length>4096||
+    apply&&(!identifier(q.requestId)||!sha(q.previewId)))fail('INVALID_PROJECTION_METADATA',422);
+ const refs=new Set(),categories=new Set(q.categories.map(c=>c.id));
+ for(const entry of q.cards){
+  const c=entry?.card;
+  if(!exactProjectionFields(entry,['ref','card'])||!projectionRef(entry.ref)||
+     refs.has(projectionRefKey(entry.ref))||!exactProjectionFields(c,cardKeys)||c.type!==entry.ref.type||
+     !text(c.title,160)||!c.title.length||!text(c.annotation,400)||!text(c.description,2000)||
+     !(c.durationMs===null||Number.isSafeInteger(c.durationMs)&&c.durationMs>=0)||
+     typeof c.durationEstimate!=='boolean'||!(c.coverSha256===null||sha(c.coverSha256))||
+     !list(c.categoryIds,identifier)||c.categoryIds.some(id=>!categories.has(id))||
+     c.provenance==null||c.visibility==null)fail('INVALID_PROJECTION_METADATA',422);
+  refs.add(projectionRefKey(entry.ref));
+ }
+ const bound=new Set();
+ for(const x of q.coverBindings){
+  const f=x?.source,k=x?.ref&&projectionRefKey(x.ref);
+  if(!exactProjectionFields(x,['ref','source','operationId','receiptId'])||!projectionRef(x.ref)||
+     !refs.has(k)||bound.has(k)||!identifier(x.operationId)||
+     typeof x.receiptId!=='string'||!/^package-media:[a-f0-9]{64}$/.test(x.receiptId)||
+     !exactProjectionFields(f,['contentId','revisionId','sha256','byteLength','mime'])||
+     !identifier(f.contentId)||!identifier(f.revisionId)||!sha(f.sha256)||
+     !Number.isSafeInteger(f.byteLength)||f.byteLength<1||f.byteLength>512*1024*1024||!imageMime(f.mime))
+   fail('INVALID_PROJECTION_COVER',422);
+  bound.add(k);
+ }
+ return q;
+}
+// Carry only the exact existing cards for retained graph nodes. Never
+// fabricate cards for new revisions or infer public visibility from a hash.
+// Root title/category changes from existing canonical v1 metadata CAS are
+// projected, but new dictionary IDs must already be declared.
+export function projectionMetadataSource(previous,next,facts,prior,edit=null,verifiedCovers=new Map()){
+ if(!prior||prior.schemaVersion!==2)projectionHold();
+ const oldCards=new Map(prior.nodes.map(n=>[projectionRefKey(n.ref),n.card]));
+ const priorFiles=new Map(prior.files.map(f=>[f.sha256,f]));
+ const previousItems=new Map(previous.items.map(i=>[i.contentId,i]));
+ const nextItems=new Map(next.items.map(i=>[i.contentId,i]));
+ const categories=edit?edit.categories:prior.categories;
+ const byCategory=new Set(categories.map(c=>c.id));
+ const requested=edit?new Map(edit.cards.map(c=>[projectionRefKey(c.ref),c.card])):null;
+ if(requested&&requested.size!==facts.nodes.length)projectionHold();
+ const cards=[],coverFiles=new Map(),usedBindings=new Set();
+ for(const n of facts.nodes){
+  const key=projectionRefKey(n.ref),old=oldCards.get(key);
+  if(!old)projectionHold();
+  const proposed=requested?.get(key);
+  if(edit&&(!proposed||digest(proposed.provenance)!==digest(old.provenance)||
+      digest(proposed.visibility)!==digest(old.visibility)||
+      proposed.durationMs!==old.durationMs||proposed.durationEstimate!==old.durationEstimate))
+   projectionHold();
+  const card={...(proposed??old)};
+  // Multiple canonical root aliases of the same model must not introduce
+  // contradictory editorial data. Nested cards have no guessed root mapping.
+  const rootValues=[];
+  for(const root of facts.items.filter(i=>projectionRefKey(i.node)===key)){
+   const current=nextItems.get(root.contentId),before=previousItems.get(root.contentId);
+   if(!current||!before)projectionHold();
+   if(current.title!==before.title||digest(current.categoryIds??[])!==digest(before.categoryIds??[]))
+    rootValues.push({title:current.title,categoryIds:current.categoryIds??[]});
+   if(edit&&(card.title!==current.title||digest(card.categoryIds)!==digest(current.categoryIds??[])))
+    fail('PROJECTION_ROOT_METADATA_CONFLICT',409);
+  }
+  if(rootValues.length){
+   if(rootValues.some(value=>digest(value)!==digest(rootValues[0])))fail('PROJECTION_ROOT_METADATA_CONFLICT',409);
+   Object.assign(card,rootValues[0]);
+   // Check every alias, not only the changed one.
+   for(const root of facts.items.filter(i=>projectionRefKey(i.node)===key)){
+    const item=nextItems.get(root.contentId);
+    if(card.title!==item.title||digest(card.categoryIds)!==digest(item.categoryIds??[]))
+     fail('PROJECTION_ROOT_METADATA_CONFLICT',409);
+   }
+  }
+  if(card.categoryIds.some(id=>!byCategory.has(id)))fail('PROJECTION_CATEGORY_REQUIRED',409);
+  if(card.coverSha256!==null){
+   let descriptor;
+   if(card.coverSha256===old.coverSha256)descriptor=priorFiles.get(card.coverSha256);
+   else {descriptor=verifiedCovers.get(key);usedBindings.add(key);}
+   if(!descriptor||descriptor.sha256!==card.coverSha256||!imageMime(descriptor.mime))
+    fail('PROJECTION_COVER_PROOF_REQUIRED',409);
+   const other=coverFiles.get(descriptor.sha256);
+   if(other&&digest(other)!==digest(descriptor))fail('PROJECTION_COVER_DESCRIPTOR_CONFLICT',409);
+   coverFiles.set(descriptor.sha256,descriptor);
+  }
+  cards.push({ref:n.ref,card});
+ }
+ if(usedBindings.size!==verifiedCovers.size)fail('PROJECTION_COVER_BINDING_UNUSED',409);
+ return {cards,categories,coverFiles:[...coverFiles.values()].sort((a,b)=>a.sha256.localeCompare(b.sha256))};
+}

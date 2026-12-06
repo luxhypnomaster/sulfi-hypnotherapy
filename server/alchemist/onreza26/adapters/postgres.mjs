@@ -6,8 +6,8 @@ import {digest,validateSnapshot,buildCatalogProjectionV2,catalogProjectionCompan
 import {catalogProjectionFacts} from '../core/capsule_models.mjs';
 import {inspectMeta,blobFile} from '../core/capsule_meta_v2.mjs';
 import {fail,checkSession} from '../core/security.mjs';
-import {identifier,transferDescriptor} from '../core/package_manifest.mjs';
-import {catalogMetadataFields,matchesMetadataPreview,metadataProjection,parseMetadataEdit,projectMetadataEdit} from '../core/catalog_metadata.mjs';
+import {identifier,transferDescriptor,packageManifest,packageMediaReceiptKey} from '../core/package_manifest.mjs';
+import {catalogMetadataFields,matchesMetadataPreview,metadataProjection,parseMetadataEdit,projectMetadataEdit,projectionMetadataSource} from '../core/catalog_metadata.mjs';
 import {recordAccount} from './admin_facts.mjs';
 const number=v=>Number(v);
 const catalogContentHash=({schemaVersion,scope,items})=>digest({schemaVersion,scope,items});
@@ -159,10 +159,10 @@ export class PostgresRepository {
    const {metadataRevisionId}=prepared.preview;
    let head=current.payload;
    if (metadataRevisionId!==item.metadataRevisionId) {
-    head=await this.commitCatalogSnapshot(c,{
+    head=await this.commitCatalogMutation(c,{
      ...previous,catalogRevision:q.expectedCatalogRevision+1,createdAt:new Date(this.clock()*1000).toISOString(),
      items:previous.items.map(value=>value===item ? {...item,...q.metadata,metadataRevisionId} : value),
-    });
+    },current.payload);
    }
    const receipt={source:'authoritative-sql',requestId:q.requestId,contentId:q.contentId,
     revisionId:q.revisionId,metadataRevisionId,head};
@@ -234,7 +234,7 @@ export class PostgresRepository {
      }
     }
    }
-   const head=await this.commitCatalogSnapshot(c,snapshot);
+   const head=await this.commitCatalogMutation(c,snapshot,current?.payload??null);
    await c.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3)',[receiptKey,fingerprint,head]);
    return head;
   });
@@ -251,9 +251,65 @@ export class PostgresRepository {
   await this.event(c,'head:'+head.scope,head.catalogRevision,head);
   return head;
  }
- // C-B A1 internal candidate only. Caller must hold the qualified producer
- // authority and its existing serializable transaction; no runtime caller
- // or route is changed by this amendment.
+ // C-B/A: all five canonical producers use this single coordinator.
+ // Before first qualified v2 publication legacy v1 remains unchanged. Once
+ // a companion exists, it must never be dropped on a subsequent mutation.
+ // This is a source binding, not permission to seed or serve a v2 catalog.
+ async commitCatalogMutation(c,snapshot,expectedBaseHead,{edit=null,verifiedCovers=new Map()}={}) {
+  const old=(await c.query('SELECT version,payload FROM p22_stage26.heads WHERE scope=$1 FOR UPDATE',[snapshot.scope])).rows[0];
+  if(expectedBaseHead===undefined||digest(old?.payload??null)!==digest(expectedBaseHead)||
+     old&&Number(old.version)!==old.payload.catalogRevision||
+     snapshot.catalogRevision!==Number(old?.version??0)+1)fail('REVISION_CONFLICT',409);
+  const prior=old?await this.readCatalogProjectionCompanion(c,old.payload):null;
+  if(!prior){
+   if(edit)fail('PROJECTION_INITIAL_SOURCE_REQUIRED',409);
+   // Immutable v2 history is a fence: a missing current companion is not
+   // permission to downgrade to v1 after a previous companion publication.
+   const history=(await c.query("SELECT 1 FROM p22_stage26.snapshots WHERE scope=$1 AND payload->>'schemaVersion'='2' LIMIT 1",[snapshot.scope])).rows[0];
+   if(history)fail('PROJECTION_COMPANION_REQUIRED',409);
+   return this.commitCatalogSnapshot(c,snapshot);
+  }
+  if(edit&&edit.expectedProjectionId!==prior.head.snapshotId)fail('PROJECTION_BASE_CHANGED',409);
+  if(typeof this.assertCatalogProjectionWriter!=='function')fail('PROJECTION_WRITER_REQUIRED',403);
+  await this.assertCatalogProjectionWriter(c);
+  const previous=await this.catalogSnapshot(c,old.payload);
+  const facts=await this.catalogProjectionSources(c,snapshot);
+  const source=projectionMetadataSource(previous,snapshot,facts,prior.snapshot,edit,verifiedCovers);
+  const result=await this.commitCatalogSnapshotWithProjection(c,snapshot,{expectedBaseHead,...source});
+  return result.baseHead;
+ }
+ // Exact current R1 upload proof and registered image descriptor. The
+ // editorial request is not an entitlement, a provider locator or proof.
+ async assertProjectionCoverBinding(c,actor,binding) {
+  if(actor?.product!=='MASTER'||!['OWNER','ADMIN'].includes(actor.role)||
+     typeof this.r1?.assertUpload!=='function')fail('PROJECTION_COVER_AUTHORITY_REQUIRED',403);
+  const f=binding.source,op=binding.operationId;
+  if(!identifier(op)||op.startsWith('p22-v2-')||
+     binding.receiptId!==packageMediaReceiptKey(actor,op))fail('PROJECTION_COVER_PROOF_REQUIRED',409);
+  const bound=await this.r1.assertUpload(c,actor,op);
+  const packet=(await c.query('SELECT * FROM p22_stage26.package_admissions WHERE (uid,iid,operation_id)=($1,$2,$3) FOR SHARE',[actor.uid,actor.iid,op])).rows[0];
+  if(!packet||packet.cancelled||packet.direction!=='upload'||packet.manifest?.direction!=='upload'||
+     packet.manifest.operationId!==op||packet.manifest_hash!==bound?.manifestHash||
+     bound.planHash!==null||packet.manifest.manifestHash!==packet.manifest_hash||
+     packageManifest(packet.manifest).fingerprint!==packet.fingerprint||
+     !packet.manifest.manifest.files.some(file=>digest(file)===digest(f)))fail('PROJECTION_COVER_PROOF_REQUIRED',409);
+  const receipt=(await c.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[binding.receiptId])).rows[0];
+  const wanted={receiptId:binding.receiptId,operationId:op,manifestHash:packet.manifest_hash,
+   direction:'upload',files:packet.manifest.manifest.files.length,verified:true};
+  if(!receipt||receipt.fingerprint!==packet.manifest_hash||digest(receipt.payload)!==digest(wanted))
+   fail('PROJECTION_COVER_PROOF_REQUIRED',409);
+  const media=(await c.query('SELECT drive_file_id FROM p22_stage26.published_media WHERE content_id=$1 AND revision_id=$2 AND sha256=$3 AND byte_length=$4 AND mime=$5',
+   [f.contentId,f.revisionId,f.sha256,f.byteLength,f.mime])).rows[0];
+  if(!media||!/^[A-Za-z0-9_-]{1,180}$/.test(media.drive_file_id??''))fail('PROJECTION_COVER_UNREGISTERED',409);
+  // Existing BLOB denial vocabulary only; no node/ancestor grant is
+  // derived from an image upload. The R1 writer holds the security fence.
+  const denied=(await c.query("SELECT 1 FROM p22_stage26.iam_content_denials WHERE pin_kind='BLOB' AND pin_hash=$1 LIMIT 1",[f.sha256])).rows[0];
+  if(denied)fail('IAM_CONTENT_SECURITY_DENIED',403);
+  return {sha256:f.sha256,byteLength:f.byteLength,mime:f.mime};
+ }
+ // C-B A1 internal candidate. Caller retains qualified producer authority
+ // and the existing serializable transaction. Raw commit is used exactly
+ // once below, not recursively through the public mutation coordinator.
  async catalogProjectionSources(c,snapshot) {
   const metas=new Map();
   for(const item of snapshot.items){

@@ -117,6 +117,19 @@ export function createP22Application({repository,catalog,rolePublication,stepUp,
    async lockedSession(sid,c){return this.session(sid,c);},
    catalogSnapshot(c,head){return PostgresRepository.prototype.catalogSnapshot.call(this,c,head);},
    commitCatalogSnapshot(c,snapshot){return PostgresRepository.prototype.commitCatalogSnapshot.call(this,c,snapshot);},
+   commitCatalogMutation(c,snapshot,expected,options){return PostgresRepository.prototype.commitCatalogMutation.call(this,c,snapshot,expected,options);},
+   commitCatalogSnapshotWithProjection(c,snapshot,args){return PostgresRepository.prototype.commitCatalogSnapshotWithProjection.call(this,c,snapshot,args);},
+   readCatalogProjectionCompanion(c,head){return PostgresRepository.prototype.readCatalogProjectionCompanion.call(this,c,head);},
+   catalogProjectionSources(c,snapshot){return PostgresRepository.prototype.catalogProjectionSources.call(this,c,snapshot);},
+   assertProjectionRegisteredMedia(c,files){return PostgresRepository.prototype.assertProjectionRegisteredMedia.call(this,c,files);},
+   assertProjectionCoverBinding(c,actor,binding){return PostgresRepository.prototype.assertProjectionCoverBinding.call(this,c,actor,binding);},
+   async assertCatalogProjectionWriter(c){
+    // Reuse the actual request-bound transaction, role document and consumed
+    // exact-action proof; never accept an enable flag or client assertion.
+    const ctx=active.get(c);
+    if(!ctx?.privileged||!consume||!route.proof)proofRequired();
+    await authority(c,claims);
+   },
    event(c,key,version,payload){return PostgresRepository.prototype.event.call(this,c,key,version,payload);},
    inject(){}, // no failure injection in application composition
   };

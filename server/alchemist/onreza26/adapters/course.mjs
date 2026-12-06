@@ -123,10 +123,10 @@ export class CourseApi {
     if (snapshot.items.some(item=>item.dependencies.some(ref=>ref.contentId===q.courseId))) {
      fail('COURSE_DEPENDENT_REFERENCE',409);
     }
-    committed=await this.repository.commitCatalogSnapshot(db,{
+    committed=await this.repository.commitCatalogMutation(db,{
      ...snapshot,catalogRevision:head.catalogRevision+1,createdAt:new Date(this.repository.clock()*1000).toISOString(),
      items:current ? snapshot.items.map(item=>item===current?entry:item) : [...snapshot.items,entry],
-    });
+    },head);
    }
    const receipt={source:'authoritative-sql',receiptId:key,requestId:q.requestId,courseId:q.courseId,
     courseRevisionId:current?.sha256===entry.sha256 ? current.revisionId : entry.revisionId,head:committed};
