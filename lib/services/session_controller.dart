@@ -26,6 +26,7 @@ import 'p22_package_transfer.dart';
 import 'p22_capsule_meta.dart';
 import 'p22_v2_transfer.dart';
 import 'p22_v2_course.dart';
+import 'course22_store.dart';
 import 'drive_direct_transfer.dart';
 import 'feedback22_store.dart';
 import 'p22_client_events.dart';
@@ -275,6 +276,18 @@ class SessionController extends ChangeNotifier {
     );
   }
 
+  // Source-ready wiring only. Do not switch official prefix admission.
+  static const _completionBindingEnabled = bool.fromEnvironment(
+    'P22_COMPLETION_BINDING',defaultValue:false);
+  Course22Store? get officialCompletionStore {
+    if (!_completionBindingEnabled || !P22StagingClient.r1Enabled ||
+        backgroundWorker || !_verifiedClient || !policy.clientEdition || isEditor) return null;
+    final events = p22ClientEvents, client = _p22;
+    if (events == null || client == null) return null;
+    return Course22Store(events.db,owner:events.owner,epoch:events.generation,
+      completionEvents:events,completionRpc:client.clientEventRpc);
+  }
+
   P22EventDispatch? get _dispatchEvents {
     final events = p22ClientEvents;
     final client = _p22;
@@ -429,6 +442,7 @@ class SessionController extends ChangeNotifier {
     final events = dispatch?.events;
     final binding = events?.binding();
     if (binding == null || events == null || !events.canDeliver()) return;
+    await officialCompletionStore?.recoverAdmittedCompletions();
     await cloudQueue.refresh();
     if (!events.current(binding) || !events.canDeliver()) return;
     final rows = cloudQueue.rows

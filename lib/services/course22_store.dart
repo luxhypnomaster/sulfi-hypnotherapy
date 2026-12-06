@@ -331,6 +331,73 @@ class Course22Store {
       : Map<String, dynamic>.from(
           course['definition']['programs'][course['cursor']],
         );
+  String _completionPendingPrefix(String account) =>
+      'course22-completion-binding:'+digest22([P22V2Transfer.completionDeployment,account])+':';
+
+  // Shared staging, independent of the current cursor. Only frozen admitted
+  // bindings and durable natural runs are considered, not installation alone.
+  Future<P22EventBinding?> _stageCompletion(DatabaseExecutor tx,
+      Map<String,dynamic> origin,SessionRun presented,String? a,int captured) async {
+    final events = completionEvents;
+    final b = events?.capture();
+    if (personal || a == null || events == null || b == null ||
+        b.owner != a || b.generation != captured || a != owner() ||
+        captured != generation || origin['ownerBinding'] != a ||
+        origin['generation'] != captured) return null;
+    final stored = await tx.query('session_runs',where:'id=?',whereArgs:[presented.id]);
+    if (stored.length != 1 || stored.single['status'] != 'completed') return null;
+    final durable = SessionRun.fromMap(Map<String,dynamic>.from(
+      jsonDecode(stored.single['payload'] as String)));
+    if (!matchesDurableNaturalCompletion22(durable,presented) || durable.endEstimated ||
+        durable.endedAt == null || durable.endedAt!.isBefore(durable.startedAt) ||
+        durable.endedAt!.millisecondsSinceEpoch < (origin['admittedAt'] as int)) return null;
+    final context = Map<String,dynamic>.from(origin['context'] as Map);
+    if (context['runId'] != durable.id ||
+        completionContextDigest22(context) != origin['contextDigest'] ||
+        origin['planDigest'] != digest22(durable.snapshot.plan.toMap()) ||
+        origin['startedAt'] != durable.startedAt.toUtc().toIso8601String() ||
+        origin['originRef'] is! String ||
+        !RegExp(r'^completion-origin:[a-f0-9]{64}$').hasMatch(origin['originRef'] as String)) {
+      throw const FormatException('COMPLETION_CONTEXT_INVALID');
+    }
+    final event = P22ClientEvent('completion',{
+      ...context,'contextDigest':origin['contextDigest'],
+      'eventId':'completion-'+digest22([a,durable.id]),
+      'completedAt':durable.endedAt!.millisecondsSinceEpoch,'outcome':'COMPLETED',
+    });
+    await events.stage(tx,b,event);
+    await tx.delete('app_settings',where:'name=?',
+      whereArgs:[_completionPendingPrefix(a)+durable.id]);
+    events.check(b,delivery:false);
+    return b;
+  }
+
+  // Bounded exact join on admitted bindings. No scan/promotion of arbitrary
+  // historical SessionRuns, no cursor advancement, no new network worker.
+  Future<void> recoverAdmittedCompletions() async {
+    final events = completionEvents, a = owner(), captured = generation;
+    final b = events?.capture();
+    if (personal || a == null || events == null || b == null ||
+        b.owner != a || b.generation != captured) return;
+    final prefix = _completionPendingPrefix(a);
+    await db.transaction((tx) async {
+      final rows = await tx.rawQuery(
+        "SELECT a.name,a.value,r.payload AS runPayload FROM app_settings a "
+        "JOIN session_runs r ON a.name=(? || r.id) WHERE r.status='completed' "
+        "ORDER BY a.name LIMIT 128",[prefix]);
+      for (final row in rows) {
+        events.check(b,delivery:false);
+        final origin = Map<String,dynamic>.from(jsonDecode(row['value'] as String));
+        if (origin['ownerBinding'] != a || origin['generation'] != captured) continue;
+        final run = SessionRun.fromMap(Map<String,dynamic>.from(
+          jsonDecode(row['runPayload'] as String)));
+        if (row['name'] != prefix+run.id) throw const FormatException('COMPLETION_CONTEXT_INVALID');
+        await _stageCompletion(tx,origin,run,a,captured);
+      }
+      events.check(b,delivery:false);
+    });
+  }
+
   Future<void> complete(String id, String programId, SessionRun run) async {
     if (run.status != RunStatus.completed) return;
     final a = owner(), captured = generation;
@@ -377,38 +444,10 @@ class Course22Store {
                       'local:${run.snapshot.baseTemplateVersion}'))) {
         throw const FormatException('COURSE_CURSOR_CONFLICT');
       }
-      // Only a previously admitted official run can stage an event.
-      // Legacy local progress is never promoted into server credit.
       final origin = binding['completionOrigin'];
       if (!personal && origin != null) {
-        final events = completionEvents;
-        final eventBinding = events?.capture();
-        if (events == null || eventBinding == null ||
-            eventBinding.owner != a || eventBinding.generation != captured ||
-            origin['ownerBinding'] != a || origin['generation'] != captured) {
-          throw const FormatException('COMPLETION_LOCAL_AUTHORITY_CHANGED');
-        }
-        final stored = await tx.query('session_runs', where: 'id=?', whereArgs: [run.id]);
-        if (stored.length != 1 || stored.single['status'] != 'completed') return;
-        final durable = SessionRun.fromMap(Map<String,dynamic>.from(
-          jsonDecode(stored.single['payload'] as String)));
-        if (!matchesDurableNaturalCompletion22(durable, run) || durable.endEstimated ||
-            durable.endedAt == null || durable.endedAt!.isBefore(durable.startedAt) ||
-            durable.endedAt!.millisecondsSinceEpoch < (origin['admittedAt'] as int)) return;
-        final context = Map<String,dynamic>.from(origin['context'] as Map);
-        if (context['runId'] != durable.id ||
-            completionContextDigest22(context) != origin['contextDigest'] ||
-            origin['planDigest'] != digest22(durable.snapshot.plan.toMap()) ||
-            origin['startedAt'] != durable.startedAt.toUtc().toIso8601String()) {
-          throw const FormatException('COMPLETION_CONTEXT_INVALID');
-        }
-        final event = P22ClientEvent('completion', {
-          ...context, 'contextDigest': origin['contextDigest'],
-          'eventId': 'completion-' + digest22([a, durable.id]),
-          'completedAt': durable.endedAt!.millisecondsSinceEpoch, 'outcome': 'COMPLETED',
-        });
-        await events.stage(tx, eventBinding, event);
-        staged = eventBinding;
+        staged = await _stageCompletion(tx, Map<String,dynamic>.from(origin as Map),run,a,captured);
+        if (staged == null) return;
       }
       c['cursor'] = cursor + 1;
       c['completed'] = [...c['completed'], run.id];
@@ -429,9 +468,13 @@ class Course22Store {
     SessionRun run, {
     Map<String,dynamic>? completionContext,
     String? baseSnapshotId,
+    bool completionHold = false,
   }) async {
     final a = owner(), captured = generation;
     Map<String,dynamic>? completionOrigin;
+    if (completionHold && (personal || completionContext != null || baseSnapshotId != null)) {
+      throw const FormatException('COMPLETION_CONTEXT_INVALID');
+    }
     if (completionContext != null || baseSnapshotId != null) {
       final context = completionContext == null ? null : Map<String,dynamic>.from(
         jsonDecode(jsonEncode(completionContext)) as Map);
@@ -452,18 +495,14 @@ class Course22Store {
       final hash = completionContextDigest22(context);
       // Exact locally installed official evidence. The server independently
       // verifies the installation receipt and its historical provenance.
-      final local = await db.query('app_settings', where:'name=?',
-        whereArgs:[P22V2Transfer.installedKey(a, context['programPin'] as Map)]);
-      if (local.length != 1) throw const FormatException('COMPLETION_LOCAL_PROOF_REQUIRED');
-      final evidence = Map<String,dynamic>.from(jsonDecode(local.single['value'] as String));
-      final receipt = evidence['receipt'];
       final step = {'courseId':id, 'courseRevisionId':context['courseRevisionId'],
         'stepId':context['stepId'], 'pin':context['programPin']};
-      if (digest22(evidence['pin']) != digest22(context['programPin']) ||
+      final evidence = await P22V2Transfer.readCourseEvidence(db,a,step);
+      final receipt = evidence?['receipt'];
+      if (evidence == null || evidence['baseSnapshotId'] != baseSnapshotId ||
+          digest22(evidence['pin']) != digest22(context['programPin']) ||
           receipt is! Map || receipt['status'] != 'INSTALLED' ||
-          receipt['receiptId'] != context['installReceiptId'] ||
-          evidence['courseSteps'] is! List ||
-          !(evidence['courseSteps'] as List).any((x)=>digest22(x)==digest22(step))) {
+          receipt['receiptId'] != context['installReceiptId']) {
         throw const FormatException('COMPLETION_LOCAL_PROOF_REQUIRED');
       }
       final root = RevisionKey.fromMap(Map<String,dynamic>.from(evidence['root'] as Map));
@@ -538,6 +577,7 @@ class Course22Store {
         'programRevision': refs[cursor]['revisionId'],
         'manifestHash': digest22(run.snapshot.plan.toMap()),
         if (completionOrigin != null) 'completionOrigin': completionOrigin,
+        if (completionHold) 'completionState': 'HOLD',
         if (personal) ...{
           'courseRevision': c['definition']['revisionId'],
           'cursor': cursor,
@@ -548,6 +588,17 @@ class Course22Store {
         throw const FormatException('EXECUTION_BINDING_IMMUTABLE');
       }
       c['bindings'] = {...?c['bindings'], run.id: binding};
+      if (completionOrigin != null) {
+        if (a == null) throw const FormatException('ACCOUNT_CHANGED');
+        final name = _completionPendingPrefix(a)+run.id;
+        final old = await tx.query('app_settings',where:'name=?',whereArgs:[name]);
+        if (old.isNotEmpty && digest22(jsonDecode(old.single['value'] as String)) != digest22(completionOrigin)) {
+          throw const FormatException('EXECUTION_BINDING_IMMUTABLE');
+        }
+        if (old.isEmpty) await tx.insert('app_settings',{
+          'name':name,'value':jsonEncode(completionOrigin),
+        });
+      }
       if ((a != owner() || captured != generation)) throw const FormatException('ACCOUNT_CHANGED');
       await tx.insert('app_settings', {
         'name': _key(id, a),

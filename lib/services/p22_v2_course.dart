@@ -81,6 +81,7 @@ class P22V2Course {
         'entitled': true,
         'title': item['title'],
         'v2Root': root,
+        'baseSnapshotId': head['snapshotId'],
         'v2Course': {
           'courseId': courseId,
           'courseRevisionId': entry['revisionId'],

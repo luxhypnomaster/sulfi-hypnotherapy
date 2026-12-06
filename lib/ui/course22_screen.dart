@@ -44,7 +44,9 @@ class _Course22ScreenState extends State<Course22Screen> {
   SessionController get c => widget.controller;
   late final String? owner;
   late final int identityGeneration;
-  late final store = Course22Store(
+  Course22Store get store =>
+      (widget.p22 && !widget.personal ? c.officialCompletionStore : null) ??
+      Course22Store(
     c.capsules!.database,
     owner: () => c.transferOwner,
     epoch: () => c.diary?.api?.identityGeneration ?? 0,
@@ -517,7 +519,40 @@ class _Course22ScreenState extends State<Course22Screen> {
       check();
       Future<void> bind(SessionRun run) async {
         check();
-        await store.bindExecution(widget.contentId, ref['contentId'], run);
+        final completion = widget.p22 && !widget.personal ? c.officialCompletionStore : null;
+        if (completion == null) {
+          await store.bindExecution(widget.contentId,ref['contentId'],run);
+        } else {
+          final id = ref['contentId'] as String;
+          final item = p22Map(access[id]?['v2Course']);
+          final root = RevisionKey.fromMap(p22Map(access[id]?['v2Root']));
+          if (item['courseId'] != widget.contentId ||
+              item['courseRevisionId'] != course?['definition']['revisionId'] ||
+              root.content.id != id || root.revision != ref['revisionId'] ||
+              p22Map(item['pin'])['sha256'] != ref['sha256']) {
+            throw const FormatException('COMPLETION_CONTEXT_INVALID');
+          }
+          final evidence = await c.p22V2!.completionEvidence(item,root);
+          check();
+          if (evidence == null) {
+            await completion.bindExecution(widget.contentId,id,run,completionHold:true);
+          } else {
+            final context = <String,dynamic>{
+              'courseId':widget.contentId,'courseRevisionId':item['courseRevisionId'],
+              'stepId':item['stepId'],'programId':id,'programPin':item['pin'],
+              'runId':run.id,'installReceiptId':evidence['receipt']['receiptId'],
+            };
+            try {
+              await completion.bindExecution(widget.contentId,id,run,
+                completionContext:context,baseSnapshotId:evidence['baseSnapshotId'] as String);
+            } on AlchemistFailure catch (failure) {
+              check();
+              if (failure.status != 0 || !failure.retryable) rethrow;
+              // Offline/lost reply is not origin proof; no retrospective admission.
+              await completion.bindExecution(widget.contentId,id,run,completionHold:true);
+            }
+          }
+        }
         check();
       }
       final handler = sessionAudioHandler;

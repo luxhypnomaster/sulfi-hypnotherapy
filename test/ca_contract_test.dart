@@ -13,6 +13,7 @@ import 'package:sulfi_hypnotherapy/services/course22_plan_store.dart';
 import 'package:sulfi_hypnotherapy/services/course22_store.dart';
 import 'package:sulfi_hypnotherapy/services/session_audio_handler.dart';
 import 'package:sulfi_hypnotherapy/services/p22_client_events.dart';
+import 'package:sulfi_hypnotherapy/services/p22_v2_transfer.dart';
 import 'package:sulfi_hypnotherapy/services/alchemist_errors.dart';
 import 'package:sulfi_hypnotherapy/services/session_engine.dart';
 import 'support/task15_fixture.dart';
@@ -227,13 +228,27 @@ void main() {
     expect(matchesDurableNaturalCompletion22(run(skipped:['step']),run()), isFalse);
     expect(matchesDurableNaturalCompletion22(run(completed:[]),run()), isFalse);
     final context = <String,dynamic>{
-      'courseId':'c','courseRevisionId':'rev','stepId':'step','programId':'p',
-      'programPin':{'contentId':'capsule','revisionId':'rev','sha256':hash('a'),'closureHash':hash('b')},
+      'courseId':'c','courseRevisionId':hash('d'),'stepId':'step','programId':'p',
+      'programPin':{'contentId':'capsule','revisionId':hash('e'),'sha256':hash('a'),'closureHash':hash('b')},
       'runId':'run','installReceiptId':'v2-install:'+hash('c'),
     };
     expect(completionContextDigest22(context), digest22(context));
     expect(completionContextDigest22({...context,'runId':'other'}), isNot(completionContextDigest22(context)));
     expect(() => completionContextDigest22({...context,'uid':'foreign'}), throwsA(isA<FormatException>()));
+  });
+
+  test('CB V2 installation evidence separates owners, course revisions and steps', () {
+    final step = <String,dynamic>{
+      'courseId':'course','courseRevisionId':hash('c'),'stepId':'first',
+      'pin':{'contentId':'capsule','revisionId':hash('a'),'sha256':hash('b'),'closureHash':hash('d')},
+    };
+    final key = P22V2Transfer.courseEvidenceKey('account',step);
+    expect(P22V2Transfer.courseEvidenceKey('other',step),isNot(key));
+    for (final change in [
+      {'courseId':'other-course'},{'courseRevisionId':hash('e')},{'stepId':'second'},
+    ]) {
+      expect(P22V2Transfer.courseEvidenceKey('account',{...step,...change}),isNot(key));
+    }
   });
 
   test('CA C1a first vote label, strict v1 unchanged, no unqualified details', () {

@@ -25,6 +25,59 @@ class P22V2Transfer {
 
   static String installedKey(String owner, Map pin) =>
       'p22-v2-installed:${contentDigest([owner, pin])}';
+  static String get completionDeployment =>
+      'https://' + P22StagingClient.host + '/_staging';
+  static String courseEvidenceKey(String owner, Map step) =>
+      'p22-v2-course-evidence:' + contentDigest([completionDeployment, owner,
+        step['courseId'],step['courseRevisionId'],step['stepId'],step['pin']]);
+
+  static Future<Map<String,dynamic>?> readCourseEvidence(
+      DatabaseExecutor db, String owner, Map step) async {
+    final key = courseEvidenceKey(owner, step);
+    final rows = await db.query('app_settings',where:'name=?',whereArgs:[key]);
+    if (rows.isEmpty) return null;
+    final value = p22Map(jsonDecode(rows.single['value'] as String));
+    final receipt = p22Map(value['receipt']), root = p22Map(value['root']);
+    final snapshot = value['baseSnapshotId'], id = receipt['receiptId'];
+    if (value['ownerBinding'] != owner || value['deployment'] != completionDeployment ||
+        !p22Equal(value['courseStep'],step) || !p22Equal(value['pin'],step['pin']) ||
+        snapshot is! String || !RegExp(r'^sha256-[a-f0-9]{64}$').hasMatch(snapshot) ||
+        receipt['source'] != 'authoritative-sql' || receipt['status'] != 'INSTALLED' ||
+        receipt['localEvidence'] != 'client-reported-atomic-commit' ||
+        !p22Equal(receipt['pin'],step['pin']) || !p22Sha(receipt['planHash']) ||
+        !p22Id(receipt['operationId']) || id is! String ||
+        !RegExp(r'^v2-install:[a-f0-9]{64}$').hasMatch(id)) {
+      throw const FormatException('COMPLETION_LOCAL_PROOF_REQUIRED');
+    }
+    final history = await db.query('app_settings',where:'name=?',
+      whereArgs:[key+':'+contentDigest(id)]);
+    if (history.length != 1 ||
+        !p22Equal(p22Map(jsonDecode(history.single['value'] as String)),value)) {
+      throw const FormatException('COMPLETION_LOCAL_PROOF_REQUIRED');
+    }
+    RevisionKey.fromMap(root);
+    return value;
+  }
+
+  Future<Map<String,dynamic>?> completionEvidence(Map step, RevisionKey root) async {
+    final a = client.owner(), generation = client.epoch();
+    if (a == null || a == 'public' || !P22StagingClient.r1Enabled) return null;
+    final evidence = await readCourseEvidence(_db,a,step);
+    if (evidence == null) return null;
+    if (!p22Equal(evidence['root'],root.toMap())) {
+      throw const FormatException('COMPLETION_LOCAL_PROOF_REQUIRED');
+    }
+    final revision = await ContentRevisionStore(_db).get(root);
+    if (revision == null || !await LocalCatalogSource.installedRevision(
+        capsules,revision,allowRetainedModels:true)) {
+      throw const FormatException('COMPLETION_LOCAL_PROOF_REQUIRED');
+    }
+    if (a != client.owner() || generation != client.epoch()) {
+      throw const FormatException('ACCOUNT_CHANGED');
+    }
+    return evidence;
+  }
+
   static Directory publicationDirectory(
     CapsuleService capsules,
     String owner,
@@ -601,6 +654,30 @@ class P22V2Transfer {
           ],
         }),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (course != null && P22StagingClient.r1Enabled) {
+        final base = plan.raw['snapshotId'];
+        if (base is! String || !RegExp(r'^sha256-[a-f0-9]{64}$').hasMatch(base) ||
+            !p22Equal(course['pin'],plan.pin) || !p22Equal(plan.raw['course'],course)) {
+          throw const FormatException('COMPLETION_LOCAL_PROOF_REQUIRED');
+        }
+        final evidence = {
+          'ownerBinding':owner,'deployment':completionDeployment,
+          'baseSnapshotId':base,'courseStep':course,'pin':plan.pin,
+          'root':plan.meta.root.key.toMap(),'receipt':receipt,
+        };
+        final exactKey = courseEvidenceKey(owner,course);
+        final immutableKey = exactKey+':'+contentDigest(receipt['receiptId']);
+        final old = await tx.query('app_settings',where:'name=?',whereArgs:[immutableKey]);
+        if (old.isNotEmpty && !p22Equal(
+            p22Map(jsonDecode(old.single['value'] as String)),evidence)) {
+          throw const FormatException('COMPLETION_LOCAL_PROOF_CONFLICT');
+        }
+        if (old.isEmpty) await tx.insert('app_settings',{
+          'name':immutableKey,'value':jsonEncode(evidence),
+        });
+        await tx.insert('app_settings',{'name':exactKey,'value':jsonEncode(evidence)},
+          conflictAlgorithm:ConflictAlgorithm.replace);
+      }
       final modelsKey = _modelKey(owner);
       final loaded = await tx.query(
         'app_settings',
