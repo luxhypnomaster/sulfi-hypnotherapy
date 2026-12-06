@@ -347,17 +347,7 @@ class Course22Store {
         final durable = SessionRun.fromMap(
           Map<String, dynamic>.from(jsonDecode(stored.single['payload'] as String)),
         );
-        if (durable.status != RunStatus.completed ||
-            durable.skippedStepIds.isNotEmpty ||
-            durable.snapshot.plan.steps.any(
-              (step) => !durable.completedStepIds.contains(step.id),
-            ) ||
-            durable.snapshot.baseTemplateId != run.snapshot.baseTemplateId ||
-            durable.snapshot.baseTemplateVersion != run.snapshot.baseTemplateVersion ||
-            digest22(durable.snapshot.plan.toMap()) !=
-                digest22(run.snapshot.plan.toMap())) {
-          return;
-        }
+        if (!matchesDurableNaturalCompletion22(durable, run)) return;
       }
       final c = Map<String, dynamic>.from(
         jsonDecode(rows.single['value'] as String),
@@ -457,4 +447,54 @@ class Course22Store {
               'requiresVerifiedSelectiveInstall': true,
             },
   ];
+}
+
+/// C-A A2: local run evidence only. A durable completed run is not an
+/// accepted server completion fact or proof of historical entitlement.
+bool matchesDurableNaturalCompletion22(SessionRun durable, SessionRun presented) =>
+    durable.id == presented.id &&
+    durable.startedAt.isAtSameMomentAs(presented.startedAt) &&
+    durable.status == RunStatus.completed &&
+    presented.status == RunStatus.completed &&
+    durable.skippedStepIds.isEmpty &&
+    durable.snapshot.plan.steps.every(
+      (step) => durable.completedStepIds.contains(step.id),
+    ) &&
+    durable.snapshot.baseTemplateId == presented.snapshot.baseTemplateId &&
+    durable.snapshot.baseTemplateVersion == presented.snapshot.baseTemplateVersion &&
+    digest22(durable.snapshot.plan.toMap()) ==
+        digest22(presented.snapshot.plan.toMap());
+
+/// Hash only the exact proposed completion context. This deliberately does
+/// not construct an event, stage a queue row, send data, or grant access.
+/// An actual admitted originating operation/proof is still required by P22/IAM.
+String completionContextDigest22(Map<String, dynamic> context) {
+  const keys = [
+    'courseId', 'courseRevisionId', 'stepId', 'programId', 'programPin',
+    'runId', 'installReceiptId',
+  ];
+  final id = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
+  final hash = RegExp(r'^[a-f0-9]{64}$');
+  bool matches(Object? v, RegExp p) => v is String && p.hasMatch(v);
+  if (context.length != keys.length || !keys.every(context.containsKey)) {
+    throw const FormatException('COMPLETION_CONTEXT_INVALID');
+  }
+  for (final k in ['courseId', 'courseRevisionId', 'stepId', 'programId', 'runId']) {
+    if (!matches(context[k], id)) {
+      throw const FormatException('COMPLETION_CONTEXT_INVALID');
+    }
+  }
+  final pin = context['programPin'];
+  const pinKeys = ['contentId', 'revisionId', 'sha256', 'closureHash'];
+  if (pin is! Map ||
+      pin.length != pinKeys.length ||
+      !pinKeys.every(pin.containsKey) ||
+      !matches(pin['contentId'], id) ||
+      !matches(pin['revisionId'], id) ||
+      !matches(pin['sha256'], hash) ||
+      !matches(pin['closureHash'], hash) ||
+      !matches(context['installReceiptId'], RegExp(r'^v2-install:[a-f0-9]{64}$'))) {
+    throw const FormatException('COMPLETION_CONTEXT_INVALID');
+  }
+  return digest22(context);
 }

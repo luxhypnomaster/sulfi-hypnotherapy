@@ -36,17 +36,20 @@ class SessionAudioHandler extends BaseAudioHandler with SeekHandler {
       controller: controller,
       transport: JustAudioSessionTransport(),
     );
-    engine!.addListener(_publish);
+    final startedEngine = engine!;
+    startedEngine.addListener(_publish);
     final session = await AudioSession.instance;
     _session = session;
     await session.configure(const AudioSessionConfiguration.speech());
     await _noisy?.cancel();
     await _focus?.cancel();
     _noisy = session.becomingNoisyEventStream.listen((_) {
-      unawaited(pause());
+      unawaited(_pauseAudioRun(startedEngine, startedEngine.run?.id));
     });
-    _focus = session.interruptionEventStream.listen((e) {
-      if (e.begin) unawaited(pause());
+    _focus = session.interruptionEventStream.listen((event) {
+      if (event.begin) {
+        unawaited(_pauseAudioRun(startedEngine, startedEngine.run?.id));
+      }
     });
     if (!await session.setActive(true)) {
       throw StateError('Не удалось получить аудиофокус');
@@ -70,7 +73,7 @@ class SessionAudioHandler extends BaseAudioHandler with SeekHandler {
     if (key == _publishedKey && now - _publishedAt < 1000) return;
     final changed = key != _publishedKey;
     if (changed && e.active && !e.paused && e.run!.phase != 'audio') {
-      unawaited(_holdFocus());
+      unawaited(_holdFocus(e, e.run!.id));
     }
     _publishedKey = key;
     _publishedAt = now;
@@ -119,16 +122,32 @@ class SessionAudioHandler extends BaseAudioHandler with SeekHandler {
     );
   }
 
-  Future<void> _holdFocus() async {
+  bool _isCurrentAudioRun(SessionEngine captured, String? runId) =>
+      identical(engine, captured) &&
+      audioRunEventMatches22(runId, captured.run?.id, active: captured.active);
+
+  Future<void> _pauseAudioRun(SessionEngine captured, String? runId) async {
+    // Real focus loss/noisy still pauses the active run. A delayed callback
+    // belonging to a replaced run must not pause the replacement.
+    if (!_isCurrentAudioRun(captured, runId)) return;
+    await captured.pause();
+    if (_isCurrentAudioRun(captured, runId)) _publish();
+  }
+
+  Future<void> _holdFocus(SessionEngine captured, String runId) async {
+    if (!_isCurrentAudioRun(captured, runId) || captured.paused) return;
+    final session = _session;
     try {
-      if (_session != null &&
-          !await _session!.setActive(true) &&
-          engine!.active &&
-          !engine!.paused) {
-        await pause();
+      if (session != null &&
+          !await session.setActive(true) &&
+          _isCurrentAudioRun(captured, runId) &&
+          !captured.paused) {
+        await _pauseAudioRun(captured, runId);
       }
     } catch (_) {
-      if (engine?.active ?? false) await pause();
+      if (_isCurrentAudioRun(captured, runId)) {
+        await _pauseAudioRun(captured, runId);
+      }
     }
   }
 
@@ -163,3 +182,8 @@ class SessionAudioHandler extends BaseAudioHandler with SeekHandler {
     /* media service continues; force-stop is recovered from checkpoints */
   }
 }
+
+/// Source-only active-run guard; not an OS routing/DND guarantee.
+bool audioRunEventMatches22(String? eventRunId, String? currentRunId,
+        {required bool active}) =>
+    active && eventRunId != null && eventRunId == currentRunId;

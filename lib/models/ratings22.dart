@@ -96,3 +96,65 @@ String publicOverallLabel22(Map? cohort, {bool stale = false}) {
   if (mean is! num || !mean.isFinite || mean < 1 || mean > 5) return 'Нет данных';
   return '${mean.toStringAsFixed(1).replaceAll('.', ',')} · N=$n';
 }
+
+/// C-A A5a: strict candidate consumer for a separately admitted v2 overall
+/// program rating. The current v1 reader and publicOverallLabel22 stay intact.
+/// No authority, transport, cache, or inferred component votes.
+class ProgramOverallRatingV2 {
+  const ProgramOverallRatingV2._(
+      this.programId, this.epoch, this.revision, this.count, this.scoreSum,
+      this.detailState);
+  final String programId, epoch, detailState;
+  final int revision, count, scoreSum;
+
+  factory ProgramOverallRatingV2.verify(
+    Map<String, dynamic> rating,
+    String ratingHash, {
+    required String expectedProgramId,
+    required String expectedEpoch,
+  }) {
+    const common = [
+      'schemaVersion', 'scope', 'programId', 'ratingEpochId', 'ratingRevision',
+      'state', 'detailState', 'distribution', 'cohorts',
+    ];
+    final state = rating['state'], revision = rating['ratingRevision'];
+    final keys = [...common, if (state == 'VISIBLE') ...['count', 'scoreSum']];
+    final id = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
+    if (rating.length != keys.length ||
+        !keys.every(rating.containsKey) ||
+        rating['schemaVersion'] != 2 ||
+        rating['scope'] != 'client:public' ||
+        rating['programId'] != expectedProgramId ||
+        rating['ratingEpochId'] != expectedEpoch ||
+        !id.hasMatch(expectedProgramId) || !id.hasMatch(expectedEpoch) ||
+        revision is! int || revision < 1 || revision > 9007199254740991 ||
+        !const ['VISIBLE', 'NO_RATINGS'].contains(state) ||
+        !const ['SUPPRESSED', 'UNAVAILABLE'].contains(rating['detailState']) ||
+        rating['distribution'] != null ||
+        rating['cohorts'] != null ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(ratingHash) ||
+        digest22(rating) != ratingHash) {
+      throw const FormatException('RATING_V2_VERIFY_FAILED');
+    }
+    final count = state == 'NO_RATINGS' ? 0 : rating['count'];
+    final sum = state == 'NO_RATINGS' ? 0 : rating['scoreSum'];
+    if (count is! int || sum is! int ||
+        (state == 'VISIBLE' && count < 1) ||
+        count > 1801439850948198 ||
+        sum < count || sum > 5 * count) {
+      throw const FormatException('RATING_V2_AGGREGATE_INVALID');
+    }
+    return ProgramOverallRatingV2._(
+        expectedProgramId, expectedEpoch, revision, count, sum,
+        rating['detailState'] as String);
+  }
+
+  double? get mean => count == 0 ? null : scoreSum / count;
+  String get label => count == 0
+      ? 'Нет оценок'
+      : "${mean!.toStringAsFixed(1).replaceAll('.', ',')} · N=$count";
+}
+
+/// Unknown is distinct from a verified zero-vote aggregate.
+String publicOverallLabelV2(ProgramOverallRatingV2? rating) =>
+    rating?.label ?? 'Нет данных';

@@ -193,3 +193,29 @@ export class AdminEvents {
   return saveReceipt(db,key,q,{requestId:q.requestId,programId:t.programId,previousEpochId:t.ratingEpochId,ratingEpochId:epochId,openedAt:now});
  }
 }
+
+/** C-A A5a: candidate v2 pure projection of an already eligible program
+ * aggregate. Not a route, revision mutation, consent or eligibility check.
+ * The current v1 projectionState/ingest/read are deliberately untouched. */
+export function projectProgramRatingV2({programId,ratingEpochId,ratingRevision,count,scoreSum}){
+ const validId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+ if(!validId(programId)||!validId(ratingEpochId)||!Number.isSafeInteger(ratingRevision)||ratingRevision<1||
+    !Number.isSafeInteger(count)||count<0||count>Math.floor(Number.MAX_SAFE_INTEGER/5)||
+    (count===0?scoreSum!==null&&scoreSum!==0:
+      !Number.isSafeInteger(scoreSum)||scoreSum<count||scoreSum>5*count))
+  throw Error('RATING_V2_AGGREGATE_INVALID');
+ const rating={schemaVersion:2,scope:'client:public',programId,ratingEpochId,ratingRevision,
+  state:count===0?'NO_RATINGS':'VISIBLE',...(count===0?{}:{count,scoreSum}),
+  detailState:'SUPPRESSED',distribution:null,cohorts:null};
+ return {rating,ratingHash:digest(rating)};
+}
+/** Compare exposed aggregate values even where strict v1 stays INSUFFICIENT.
+ * A caller may use this only in a separately admitted revision producer. */
+export function programRatingV2AggregateChanged(before,after){
+ const checked=x=>{
+  const {rating}=projectProgramRatingV2({programId:'validation',ratingEpochId:'validation',
+    ratingRevision:1,count:x.count,scoreSum:x.scoreSum});
+  return [rating.state,rating.count??0,rating.scoreSum??0];
+ };
+ return digest(checked(before))!==digest(checked(after));
+}
