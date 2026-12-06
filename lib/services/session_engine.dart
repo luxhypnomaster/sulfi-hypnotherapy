@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../models/session_plan.dart';
 import '../models/session_timeline.dart';
@@ -15,7 +16,9 @@ class SessionEngine extends ChangeNotifier {
     required this.controller,
     required this.transport,
     int Function()? nowMs,
-  }) : _now = nowMs ?? _monotonic() {
+    SessionOwnRule22? sessionProtection,
+  }) : _now = nowMs ?? _monotonic(),
+       _sessionProtection = sessionProtection ?? SessionOwnRule22() {
     _events = transport.events.listen((event) {
       if (run?.active != true) return;
       if (event == 'interruption') unawaited(pause().catchError((Object _) {}));
@@ -35,6 +38,9 @@ class SessionEngine extends ChangeNotifier {
   final SessionController controller;
   final SessionTransport transport;
   final int Function() _now;
+  final SessionOwnRule22 _sessionProtection;
+  String? _protectionRun;
+  String sessionProtectionState = 'NO_CHANGE';
   late final StreamSubscription<String> _events;
   SessionRun? run;
   final _exposure22 = Playback22Evidence();
@@ -150,9 +156,11 @@ class SessionEngine extends ChangeNotifier {
       if (_disposed) return;
       _busy = true;
       _notify();
+      var failed = false;
       try {
         await action();
       } catch (_) {
+        failed = true;
         error = 'Сессия остановлена из-за ошибки аудио или сохранения. Вернитесь к спокойному дыханию и осмотритесь.';
         await transport.stop();
         if (active) {
@@ -160,6 +168,8 @@ class SessionEngine extends ChangeNotifier {
         }
         rethrow;
       } finally {
+        // Even a transport/checkpoint failure must attempt exact-run cleanup.
+        if (failed || !active) await _releaseSessionProtection();
         _busy = false;
         _notify();
       }
@@ -172,6 +182,8 @@ class SessionEngine extends ChangeNotifier {
     Future<void> Function(SessionRun)? beforePlayback,
   }) => _enqueue(() async {
     if (active) throw const LibraryException('Сессия уже запущена.');
+    await _releaseSessionProtection();
+    if (_protectionRun == null) sessionProtectionState = 'NO_CHANGE';
     await controller.preview?.stop();
     final snapshot = await controller.snapshotForStart();
     run = await controller.repository.startRun(snapshot);
@@ -588,6 +600,74 @@ class SessionEngine extends ChangeNotifier {
     });
   }
 
+
+  // Only an explicit foreground RunScreen action can enable protection.
+  // Never start/restore playback or activate a rule from lifecycle/focus events.
+  Future<String> inspectSessionProtection() async {
+    final id = run?.id;
+    if (!active || id == null) return sessionProtectionState;
+    final value = await _sessionProtection.status(id);
+    if (!_disposed && active && run?.id == id) {
+      sessionProtectionState = value;
+      _notify();
+    }
+    return value;
+  }
+
+  Future<String> enableSessionProtection() async {
+    final id = run?.id;
+    if (!active || id == null || _disposed) return 'NO_CHANGE';
+    var result = 'NO_CHANGE';
+    await _enqueue(() async {
+      if (!active || run?.id != id || _disposed) return;
+      // Track the run before awaiting native creation: a lost reply must
+      // still be followed by terminal cleanup of this exact run.
+      if (_protectionRun != null && _protectionRun != id) {
+        await _releaseSessionProtection();
+        if (_protectionRun != null) {
+          result = 'RESTORE_PENDING';
+          return;
+        }
+      }
+      _protectionRun = id;
+      result = await _sessionProtection.begin(id);
+      sessionProtectionState = result;
+      // These states explicitly mean creation never took place.
+      if (result == 'NO_PERMISSION' || result == 'UNSUPPORTED' || result == 'NO_CHANGE') {
+        _protectionRun = null;
+      }
+    });
+    return result;
+  }
+
+  Future<String> disableSessionProtection() async {
+    final id = run?.id;
+    if (!active || id == null || _disposed) return 'NO_CHANGE';
+    var result = 'NO_CHANGE';
+    await _enqueue(() async {
+      if (!active || run?.id != id || _disposed) return;
+      _protectionRun ??= id;
+      await _releaseSessionProtection();
+      result = sessionProtectionState;
+    });
+    return result;
+  }
+
+  Future<void> openSessionProtectionSettings() async {
+    final id = run?.id;
+    if (!active || id == null || _disposed) return;
+    await _sessionProtection.settings(id);
+  }
+
+  Future<void> _releaseSessionProtection() async {
+    final id = _protectionRun;
+    if (id == null) return;
+    final result = await _sessionProtection.end(id);
+    sessionProtectionState = result;
+    // Keep an unresolved run marker for a retry; never assume restoration.
+    if (result == 'RESTORED' || result == 'NO_CHANGE') _protectionRun = null;
+  }
+
   Future<void> interrupt() {
     _generation++;
     unawaited(transport.stop().catchError((Object _) {}));
@@ -621,12 +701,53 @@ class SessionEngine extends ChangeNotifier {
 
   Future<void> close() async {
     if (_disposed) return;
-    if (active) await interrupt();
-    await flush();
+    try {
+      if (active) await interrupt();
+      await flush();
+    } finally {
+      await _releaseSessionProtection();
+    }
     _disposed = true;
     _timer?.cancel();
     await _events.cancel();
     await transport.close();
     super.dispose();
   }
+}
+
+/// Source-only bridge to the unique Android own-rule channel. An unavailable
+/// platform or uncertain response never prevents normal session execution.
+/// No rule ids, policies, credentials or arbitrary native methods cross it.
+class SessionOwnRule22 {
+  SessionOwnRule22({MethodChannel? channel})
+      : _channel = channel ?? const MethodChannel('ru.sulfi/session_protection');
+  final MethodChannel _channel;
+
+  Future<String> _invoke(String method, String runId, {bool enable = false}) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return 'UNSUPPORTED';
+    try {
+      final result = await _channel.invokeMapMethod<String, dynamic>(
+        'sessionProtection.$method',
+        {'runId': runId, if (enable) 'enabled': true},
+      );
+      const states = {
+        'ACTIVE', 'NO_PERMISSION', 'UNSUPPORTED', 'NO_CHANGE',
+        'RESTORED', 'RESTORE_PENDING',
+      };
+      if (result == null || result['runId'] != runId ||
+          result['state'] is! String || !states.contains(result['state'])) {
+        return 'RESTORE_PENDING';
+      }
+      return result['state'] as String;
+    } on MissingPluginException {
+      return method == 'end' ? 'RESTORE_PENDING' : 'UNSUPPORTED';
+    } catch (_) {
+      return 'RESTORE_PENDING';
+    }
+  }
+
+  Future<String> status(String runId) => _invoke('status', runId);
+  Future<String> begin(String runId) => _invoke('begin', runId, enable: true);
+  Future<String> end(String runId) => _invoke('end', runId);
+  Future<String> settings(String runId) => _invoke('settings', runId);
 }

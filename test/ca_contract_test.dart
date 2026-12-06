@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:sulfi_hypnotherapy/models/ratings22.dart';
 import 'package:sulfi_hypnotherapy/models/content_revision.dart' show contentDigest;
@@ -12,6 +14,9 @@ import 'package:sulfi_hypnotherapy/services/course22_store.dart';
 import 'package:sulfi_hypnotherapy/services/session_audio_handler.dart';
 import 'package:sulfi_hypnotherapy/services/p22_client_events.dart';
 import 'package:sulfi_hypnotherapy/services/alchemist_errors.dart';
+import 'package:sulfi_hypnotherapy/services/session_engine.dart';
+import 'support/task15_fixture.dart';
+import 'support/session_transport_fake.dart';
 
 String hash(String c) => List.filled(64, c).join();
 Map<String, dynamic> ref(String type, String id, String rev, String digest) =>
@@ -382,6 +387,140 @@ void main() {
       expect(await cache.cached(binding,pin),isNull);
       await cache.invalidate(binding,pin);
       expect(await cache.cached(binding,pin,schemaVersion:2),isNull);
+    });
+  });
+
+  group('CA C3 §26.7 session-owned DND source lifecycle', () {
+    const channel = MethodChannel('ru.sulfi/session_protection');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late List<MethodCall> calls;
+    late bool permission, pendingRestore;
+    late String? nativeRun;
+    late Fixture15 fixture;
+    late SessionEngine engine;
+    late TestTransport transport;
+
+    setUp(() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      calls = [];
+      permission = true;
+      pendingRestore = false;
+      nativeRun = null;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        final args = Map<String, dynamic>.from(call.arguments as Map);
+        final id = args['runId'] as String;
+        expect(args.keys.toSet(), call.method == 'sessionProtection.begin'
+            ? {'runId', 'enabled'} : {'runId'});
+        String state;
+        switch (call.method) {
+          case 'sessionProtection.status':
+            state = nativeRun != null && nativeRun != id ? 'RESTORE_PENDING'
+                : !permission ? 'NO_PERMISSION'
+                : nativeRun == id ? 'ACTIVE' : 'NO_CHANGE';
+          case 'sessionProtection.settings':
+            state = 'NO_CHANGE';
+          case 'sessionProtection.begin':
+            expect(args['enabled'], isTrue);
+            state = nativeRun != null && nativeRun != id ? 'RESTORE_PENDING'
+                : !permission ? 'NO_PERMISSION' : 'ACTIVE';
+            if (state == 'ACTIVE') nativeRun = id;
+          case 'sessionProtection.end':
+            state = nativeRun == null ? 'NO_CHANGE'
+                : nativeRun != id || pendingRestore || !permission
+                    ? 'RESTORE_PENDING' : 'RESTORED';
+            if (state == 'RESTORED') nativeRun = null;
+          default:
+            throw StateError('Unexpected DND channel method');
+        }
+        return {'runId': id, 'state': state};
+      });
+      fixture = await Fixture15.open();
+      transport = TestTransport();
+      engine = SessionEngine(controller:fixture.c, transport:transport,
+          nowMs:()=>0, sessionProtection:SessionOwnRule22(channel:channel));
+      final phase = await fixture.c.createPhase('work');
+      await fixture.c.addLoose(phase, const SessionStep(
+          id:'dnd-work',kind:StepKind.silence,title:'Work',durationMs:null));
+    });
+
+    tearDown(() async {
+      await engine.close();
+      await fixture.close();
+      messenger.setMockMethodCallHandler(channel, null);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    test('explicit opt-in only, pause and resume never re-enable, terminal end exact run', () async {
+      await engine.start();
+      final id = engine.run!.id;
+      expect(calls.where((c)=>c.method=='sessionProtection.begin'),isEmpty);
+      expect(await engine.enableSessionProtection(),'ACTIVE');
+      expect(nativeRun,id);
+      await engine.pause();
+      expect(nativeRun,id);
+      await engine.resume();
+      expect(calls.where((c)=>c.method=='sessionProtection.begin'),hasLength(1));
+      await engine.interrupt();
+      expect(engine.active,isFalse);
+      expect(nativeRun,isNull);
+      final end=calls.where((c)=>c.method=='sessionProtection.end').single;
+      expect(end.arguments,{'runId':id});
+      expect(engine.sessionProtectionState,'RESTORED');
+    });
+
+    test('permission denial and settings do not interrupt or automatically enable a session', () async {
+      await engine.start();
+      permission=false;
+      expect(await engine.inspectSessionProtection(),'NO_PERMISSION');
+      expect(await engine.enableSessionProtection(),'NO_PERMISSION');
+      expect(engine.active,isTrue);
+      expect(nativeRun,isNull);
+      await engine.openSessionProtectionSettings();
+      permission=true;
+      expect(calls.where((c)=>c.method=='sessionProtection.begin'),hasLength(1));
+      expect(await engine.inspectSessionProtection(),'NO_CHANGE');
+      expect(nativeRun,isNull);
+    });
+
+    test('failed restoration never permits a new rule over the unresolved old run', () async {
+      await engine.start();
+      final old=engine.run!.id;
+      expect(await engine.enableSessionProtection(),'ACTIVE');
+      pendingRestore=true;
+      await engine.interrupt();
+      expect(engine.sessionProtectionState,'RESTORE_PENDING');
+      expect(nativeRun,old);
+      await engine.start();
+      expect(engine.run!.id,isNot(old));
+      expect(await engine.enableSessionProtection(),'RESTORE_PENDING');
+      expect(engine.active,isTrue);
+      expect(calls.where((c)=>c.method=='sessionProtection.begin'),hasLength(1));
+      expect(nativeRun,old);
+      pendingRestore=false;
+      expect(await engine.disableSessionProtection(),'RESTORED');
+      expect(nativeRun,isNull);
+    });
+
+    test('ordinary natural completion requests restoration, no automatic playback restart', () async {
+      await engine.start();
+      final id=engine.run!.id;
+      await engine.enableSessionProtection();
+      await engine.finishWork();
+      expect(engine.run!.status,RunStatus.completed);
+      expect(nativeRun,isNull);
+      expect(calls.where((c)=>c.method=='sessionProtection.end').single.arguments,{'runId':id});
+      expect(calls.where((c)=>c.method=='sessionProtection.begin'),hasLength(1));
+    });
+
+    test('bridge fails closed for mismatched response and unsupported platform', () async {
+      final bridge=SessionOwnRule22(channel:channel);
+      messenger.setMockMethodCallHandler(channel, (_) async =>
+        {'runId':'other','state':'ACTIVE'});
+      expect(await bridge.begin('run'),'RESTORE_PENDING');
+      expect(await bridge.end('run'),'RESTORE_PENDING');
+      debugDefaultTargetPlatformOverride=TargetPlatform.iOS;
+      expect(await bridge.begin('run'),'UNSUPPORTED');
     });
   });
 }

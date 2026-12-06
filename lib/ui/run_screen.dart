@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 
 import '../models/session_plan.dart';
 import '../models/audio_asset.dart';
@@ -185,6 +186,69 @@ class _RunScreenState extends State<RunScreen> {
       context,
       action == 'extend' ? e.extend : e.finishWork,
     );
+  }
+
+
+  String _protectionDescription(String state) => switch (state) {
+    'ACTIVE' => 'Запрос включения собственного правила отправлен Android. Системные и пользовательские настройки имеют приоритет.',
+    'NO_PERMISSION' => 'Нет разрешения на управление режимом «Не беспокоить». Сессия продолжается без защиты.',
+    'UNSUPPORTED' => 'Этот вариант защиты доступен на Android 10 и новее. Сессия продолжается обычно.',
+    'RESTORE_PENDING' => 'Не удалось подтвердить восстановление собственного правила. Проверьте его в настройках Android. Чужие правила не изменяются.',
+    'RESTORED' => 'Собственное правило сессии удалено.',
+    _ => 'Защита не включена. Можно включить её только вручную для этой сессии.',
+  };
+
+  Future<void> _sessionProtection() async {
+    if (!e.active || e.busy) return;
+    final id = e.run?.id;
+    final state = await e.inspectSessionProtection();
+    if (!mounted || !e.active || e.run?.id != id) return;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Защита от уведомлений'),
+        content: Text(
+          '${_protectionDescription(state)}\n\n'
+          'Правило разрешает медиа, будильники и звонки. '
+          'Другие системные правила не меняются. '
+          'Защита не гарантирует блокировку всех уведомлений.',
+        ),
+        actions: [
+          if (state == 'NO_PERMISSION' || state == 'RESTORE_PENDING')
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'settings'),
+              child: const Text('Настройки Android'),
+            ),
+          if (state == 'ACTIVE' || state == 'RESTORE_PENDING')
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'end'),
+              child: const Text('Восстановить'),
+            ),
+          if (state == 'NO_CHANGE' || state == 'RESTORED')
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'begin'),
+              child: const Text('Включить на время сессии'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || !e.active || e.run?.id != id || action == null) return;
+    if (action == 'settings') {
+      // Opening Settings is explicit; returning never auto-activates DND.
+      await e.openSessionProtectionSettings();
+      return;
+    }
+    final result = action == 'begin'
+        ? await e.enableSessionProtection()
+        : await e.disableSessionProtection();
+    if (!mounted || e.run?.id != id) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(_protectionDescription(result)),
+    ));
   }
 
   void _scrollToCurrent() {
@@ -371,6 +435,18 @@ class _RunScreenState extends State<RunScreen> {
             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
           ),
         ),
+        if (e.active && !kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+          IconButton(
+            key: const Key('session-protection'),
+            tooltip: 'Защита от уведомлений',
+            onPressed: e.busy ? null : _sessionProtection,
+            icon: Icon(
+              e.sessionProtectionState == 'RESTORE_PENDING'
+                  ? Icons.warning_amber_outlined
+                  : Icons.do_not_disturb_on_outlined,
+              color: neonPink,
+            ),
+          ),
         IconButton(
           tooltip: 'Подробности сессии',
           onPressed: _details,
