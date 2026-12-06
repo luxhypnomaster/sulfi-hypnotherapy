@@ -68,6 +68,7 @@ class Course22Drafts extends StatefulWidget {
 class _Course22DraftsState extends State<Course22Drafts> {
   List<Map<String, dynamic>> drafts = [];
   List<String> plan = [];
+  List<PlanEntry> planEntries = [];
   Map<String, int> progress = {};
   bool showPlan = false, busy = true;
   String? error;
@@ -106,6 +107,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
       setState(() {
         drafts = [];
         plan = [];
+        planEntries = [];
         progress = {};
       });
     }
@@ -120,7 +122,8 @@ class _Course22DraftsState extends State<Course22Drafts> {
         where: 'substr(name, 1, ?) = ?',
         whereArgs: [p.length, p],
       );
-      final nextPlan = personal ? await planStore.load() : <String>[];
+      final entries=personal?await planStore.loadEntries():<PlanEntry>[];
+      final nextPlan=[for(final entry in entries)if(entry.kind=='personal')entry.courseId];
       final nextProgress = <String, int>{};
       if (personal) {
         final store = Course22Store(
@@ -143,6 +146,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
                   ))
               .toList();
           plan = nextPlan;
+          planEntries = entries;
           progress = nextProgress;
           error = null;
         });
@@ -205,10 +209,10 @@ class _Course22DraftsState extends State<Course22Drafts> {
   }
 
   void reorder(int a, int b) {
-    final previous = List<String>.of(plan);
-    final next = List<String>.of(plan);
-    next.insert(b, next.removeAt(a));
-    changePlan(() => planStore.reorder(previous, next));
+
+    final previous=List<PlanEntry>.of(planEntries),next=List<PlanEntry>.of(planEntries);
+    next.insert(b,next.removeAt(a));
+    changePlan(()=>planStore.reorderEntries(previous,next));
   }
 
   Map<String, dynamic>? draftFor(String id) =>
@@ -244,23 +248,25 @@ class _Course22DraftsState extends State<Course22Drafts> {
                 child: const Text('Личные курсы'),
               ),
             Expanded(
-              child: plan.isEmpty
+              child: planEntries.isEmpty
                   ? const Center(child: Text('В плане пока нет курсов.'))
                   : ReorderableListView.builder(
                       buildDefaultDragHandles: false,
-                      itemCount: plan.length,
+                      itemCount: planEntries.length,
                       onReorderItem: reorder,
                       itemBuilder: (_, i) {
-                        final id = plan[i];
-                        final d = draftFor(id);
+
+                        final entry=planEntries[i],id=entry.courseId;
+                        final official=entry.kind=='official';
+                        final d=official?null:draftFor(id);
                         return ListTile(
-                          key: ValueKey('course22-plan-$id'),
+                          key: ValueKey(official?'course22-plan-official-$id':'course22-plan-$id'),
                           leading: Row(mainAxisSize: MainAxisSize.min, children: [
                             Text('${i + 1}'),
                             Course22Cover(controller: widget.controller, cover: d?['localCover'], height: 40),
                           ]),
-                          title: Text(d?['title'] ?? 'Курс недоступен'),
-                          subtitle: d == null
+                          title: Text(official?'Официальный курс · $id':d?['title'] ?? 'Курс недоступен'),
+                          subtitle: official?const Text('Ссылка сохранена. Готовность не подтверждена.'):d == null
                               ? null
                               : Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -278,7 +284,7 @@ class _Course22DraftsState extends State<Course22Drafts> {
                                 tooltip: 'Убрать из плана',
                                 onPressed: busy
                                     ? null
-                                    : () => changePlan(() => planStore.remove(id)),
+                                    : () => changePlan(() => planStore.removeEntry(entry)),
                                 icon: const Icon(Icons.remove_circle_outline),
                               ),
                               ReorderableDragStartListener(

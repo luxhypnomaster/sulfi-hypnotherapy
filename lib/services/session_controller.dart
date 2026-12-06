@@ -1201,6 +1201,40 @@ class SessionController extends ChangeNotifier {
     return name;
   }
 
+
+  /// Foreground editor confirms the exact already persisted preview, without
+  /// replacing the frozen download intent or generating a new requestId.
+  Future<void> confirmP22Cascade(String name,Map preview,{
+    required String expectedRevision, required String expectedOwner,required int expectedEpoch,
+  }) async {
+    final client=p22V2?.client;
+    bool current()=>client!=null&&!backgroundWorker&&!isEditor&&policy.isAuthor&&
+      transferOwner==expectedOwner&&client.owner()==expectedOwner&&client.epoch()==expectedEpoch;
+    if(!current())throw AlchemistFailure.server(403,'PUBLISH_DENIED');
+    client!.requireProjectionEffects();
+    await capsules!.database.transaction((tx) async {
+      if(!current())throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+      final rows=await tx.query('app_settings',where:'name=?',whereArgs:[name]);
+      if(rows.length!=1)throw const FormatException('P22_JOB_CHANGED');
+      final row=p22Map(jsonDecode(rows.single['value'] as String));
+      final work=p22Map(row['_work']),intent=p22Map(row['download']),state=p22Map(work['p22V2']);
+      if(row['ownerBinding']!=expectedOwner||work['revision']!=expectedRevision||
+        work['code']!='V2_CASCADE_CONFIRM_REQUIRED'||work['phase']!='waiting_auth'||
+        intent['kind']!='p22FilesV2'||intent['direction']!='upload'||intent['cascade']!=true||
+        state['pending']!=null||state['receipt']!=null||
+        !p22Equal(state['cascadePreview'],preview)||!p22Sha(preview['cascadeHash'])){
+        throw const FormatException('P22_JOB_CHANGED');
+      }
+      state['confirmedCascade']=p22Map(jsonDecode(jsonEncode(preview)));
+      row['_work']={...work,'p22V2':state,'autoResume':false,'code':'WAITING_AUTH',
+        'phase':'waiting_auth','state':'WAITING_AUTH'};
+      await tx.update('app_settings',{'value':jsonEncode(row)},where:'name=?',whereArgs:[name]);
+      if(!current())throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+    });
+    // Existing foreground authentication/resume must be used explicitly.
+    await cloudQueue.refresh();
+  }
+
   Future<String> queueP22V2(Map<String, dynamic> intent) async {
     final v2 = p22V2, account = transferOwner;
     if (v2 == null || account == null || account == 'public') {

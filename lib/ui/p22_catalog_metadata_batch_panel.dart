@@ -31,13 +31,14 @@ class _P22CatalogMetadataBatchPanelState extends State<P22CatalogMetadataBatchPa
   final fields = {for (final key in p22BatchFields) key: TextEditingController()};
   P22MetadataCatalog? catalog;
   P22MetadataBatchIntent? pending;
+  P22ProjectionMetadataIntent? projectionPending;
   bool busy = true, loaded = false;
   String status = 'Получение актуального снимка P22…';
   P22MetadataBatchService get service => widget.service;
   P22StagingClient get client => service.client;
   bool get active => mounted && service.allowed() &&
       identity == (client.owner(), client.epoch());
-  bool get ready => active && loaded && !busy && pending == null && catalog != null;
+  bool get ready => active && loaded && !busy && pending == null && projectionPending == null && catalog != null;
 
   @override
   void initState() {
@@ -52,6 +53,7 @@ class _P22CatalogMetadataBatchPanelState extends State<P22CatalogMetadataBatchPa
         selected.clear();
         catalog = null;
         pending = null;
+        projectionPending = null;
         loaded = false;
       });
     }
@@ -70,6 +72,15 @@ class _P22CatalogMetadataBatchPanelState extends State<P22CatalogMetadataBatchPa
     if (!active) return;
     setState(() { busy = true; loaded = false; catalog = null; });
     try {
+      final v2=await service.pendingProjection();
+      if(!active)return;
+      if(v2!=null){
+        setState((){
+          projectionPending=v2;pending=null;loaded=false;
+          status='Сохранена точная команда метаданных v2. До подтверждения новые правки закрыты.';
+        });
+        return;
+      }
       final saved = await service.pending();
       if (!active) return;
       final single = await client.pendingMetadataEdit();
@@ -198,6 +209,21 @@ class _P22CatalogMetadataBatchPanelState extends State<P22CatalogMetadataBatchPa
     }
   }
 
+  Future<void> recoverProjection() async {
+    final intent=projectionPending;
+    if(!active||busy||intent==null||!P22StagingClient.projectionEffectsEnabled)return;
+    setState(()=>busy=true);
+    try{
+      await service.applyProjection(intent);
+      if(!active)return;
+      setState(()=>projectionPending=null);
+      await load();
+      await widget.onCommitted?.call();
+    }catch(e){
+      if(active)setState(()=>status=AlchemistFailure.from(e).message);
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!active) return const Scaffold(body: Center(child: Text('Доступ или аккаунт изменён')));
@@ -214,6 +240,13 @@ class _P22CatalogMetadataBatchPanelState extends State<P22CatalogMetadataBatchPa
         ),
         if (busy) const LinearProgressIndicator(),
         Expanded(child: ListView(padding: const EdgeInsets.all(16), children: [
+        if(projectionPending case final intent?) ...[
+          Text('Неподтверждённая команда v2: '+intent.requestId),
+          OutlinedButton(onPressed:busy||!P22StagingClient.projectionEffectsEnabled?null:recoverProjection,
+            child:const Text('Сверить сохранённую команду v2')),
+          if(!P22StagingClient.projectionEffectsEnabled)
+            const Text('Применение ожидает допуска projection. Команда сохранена.'),
+        ],
         if (pending case final intent?) ...[
           Text('Неподтверждённый пакет: ${intent.batch.edits.length} материалов'),
           Text('ID запроса: ${intent.requestId}'),

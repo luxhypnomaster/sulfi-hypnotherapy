@@ -499,11 +499,22 @@ class P22StagingClient implements CatalogSnapshotTransport {
     'expectedRevision': expectedRevision,
   });
 
-  Future<Map<String, dynamic>> metadataBatchPreviewRaw(Map<String, dynamic> body) =>
-      _authorized('catalog/metadata-batch-preview', body);
 
-  Future<Map<String, dynamic>> metadataBatchApplyRaw(Map<String, dynamic> body) =>
-      _authorized('catalog/metadata-batch-apply', body);
+  Future<Map<String, dynamic>> metadataBatchPreviewRaw(Map<String, dynamic> body) {
+    if(body['schemaVersion']==2){
+      requireProjectionEffects();
+      if(_r1Product!='MASTER')throw AlchemistFailure.server(403,'PUBLISH_DENIED');
+    }
+    return _authorized('catalog/metadata-batch-preview',body);
+  }
+
+  Future<Map<String, dynamic>> metadataBatchApplyRaw(Map<String, dynamic> body) {
+    if(body['schemaVersion']==2){
+      requireProjectionEffects();
+      if(_r1Product!='MASTER')throw AlchemistFailure.server(403,'PUBLISH_DENIED');
+    }
+    return _authorized('catalog/metadata-batch-apply',body);
+  }
 
   Future<Set<String>> contentCapabilities() async {
     try {

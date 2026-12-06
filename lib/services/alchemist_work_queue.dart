@@ -47,6 +47,7 @@ String alchemistStageLabel(Object? phase) =>
     'Ожидание';
 
 String alchemistWorkLabel(Map work) {
+  if(work['code']=='V2_CASCADE_CONFIRM_REQUIRED')return 'Ожидает подтверждения точного каскада';
   if (work['phase'] == 'retry_scheduled' &&
       work['code'] == 'P22_MAINTENANCE') {
     return 'Технические работы. Данные сохранены; обмен возобновится после проверки.';
@@ -913,7 +914,7 @@ class AlchemistWorkQueue extends ChangeNotifier {
                 ? 'retry_scheduled'
                 : failure.code == 'WAITING_POLICY'
                 ? 'waiting_policy'
-                : failure.status == 401
+                : failure.code == 'V2_CASCADE_CONFIRM_REQUIRED' || failure.status == 401
                 ? 'waiting_auth'
                 : failure.code == 'P22_EVENT_REJECTED'
                 ? 'failed_permanent'

@@ -18,6 +18,8 @@ import '../models/content_revision.dart';
 import '../services/alchemist_catalog.dart';
 import '../services/local_content_catalog.dart';
 import '../services/p22_package_transfer.dart';
+import '../services/p22_staging_client.dart';
+import '../services/p22_capsule_meta.dart';
 import '../services/session_controller.dart';
 import 'design.dart';
 import 'alchemist_sync_screen.dart';
@@ -111,6 +113,34 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
         row['download']?['command']?['operationId'] == command['operationId'] &&
         canonicalContent(row['download']?['publishCapsule']) ==
             canonicalContent(item)).firstOrNull;
+  }
+
+  Future<void> confirmCascadePreview() async {
+    final controller=widget.service.controller,row=p22Work,client=controller.p22V2?.client;
+    if(row==null||client==null||busy||!P22StagingClient.projectionEffectsEnabled)return;
+    final account=controller.transferOwner,epoch=client.epoch(),work=p22Map(row['_work']);
+    final preview=p22Map(p22Map(work['p22V2'])['cascadePreview']);
+    if(account==null||work['code']!='V2_CASCADE_CONFIRM_REQUIRED'||
+        !p22Sha(preview['cascadeHash']))return;
+    final accepted=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Подтвердить каскад публикации'),
+      content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        Text('Hash: '+(preview['cascadeHash'] as String)),
+        for(final a in p22List(preview['affected']).map(p22Map))
+          ListTile(title:Text(a['logicalId'].toString()),
+            subtitle:Text(canonicalContent(a['oldPin'])+' → '+canonicalContent(a['newPin']))),
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Отмена')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Подтвердить точные редакции'))],
+    ));
+    if(accepted!=true||!mounted||controller.transferOwner!=account||client.epoch()!=epoch)return;
+    try{
+      await controller.confirmP22Cascade(row['_name'] as String,preview,
+        expectedRevision:work['revision'] as String,expectedOwner:account,expectedEpoch:epoch);
+      if(mounted)setState((){});
+    }catch(e){
+      if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(AlchemistFailure.from(e).message)));
+    }
   }
 
   String? get p22Status {
@@ -503,6 +533,9 @@ class _CatalogCardEditorState extends State<CatalogCardEditor> {
                 ),
               if (progress.isNotEmpty) Text(progress),
               if (p22Status case final String state) Text(state),
+              if(p22Work?['_work']?['code']=='V2_CASCADE_CONFIRM_REQUIRED')
+                OutlinedButton(onPressed:busy||!P22StagingClient.projectionEffectsEnabled?null:confirmCascadePreview,
+                  child:const Text('Проверить и подтвердить каскад')),
               if (useP22)
                 const Text(
                   'P22: передаётся выбранный материал и его точные зависимости. '

@@ -502,10 +502,15 @@ class P22V2Transfer {
             if(preview['source']!='authoritative-sql'||!p22Sha(preview['cascadeHash'])||
                 preview['baseHead']?['snapshotId']!=headId||!p22Equal(preview['replacementPin'],pin)||
                 preview['affected'] is! List)throw const FormatException('PROJECTION_CASCADE_PREVIEW');
-            state['cascadePreview']=preview;
+
+            if(!p22Equal(state['cascadePreview'],preview)){
+              state.remove('confirmedCascade');
+              state['cascadePreview']=preview;
+            }
             await save();
-            // The approved preview must be supplied by foreground confirmation.
-            if(!p22Equal(intent['confirmedCascade'],preview)){
+            // Confirmation is mutable only in the checkpoint, never in the
+            // immutable queue intent/fingerprint. A changed preview needs a new consent.
+            if(!p22Equal(state['confirmedCascade'],preview)){
               throw AlchemistFailure.server(409,'V2_CASCADE_CONFIRM_REQUIRED');
             }
           }

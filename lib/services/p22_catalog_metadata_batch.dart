@@ -5,6 +5,7 @@ import 'alchemist_errors.dart';
 import 'p22_catalog_metadata.dart';
 import 'p22_metadata_journal.dart';
 import 'p22_staging_client.dart';
+import 'catalog_snapshot_sync.dart';
 
 typedef P22BatchRpc = Future<Map<String, dynamic>> Function(Map<String, dynamic>);
 typedef P22BatchCompletion = ({P22MetadataCatalog catalog, bool matchesReadback});
@@ -149,7 +150,12 @@ class P22MetadataBatchService {
 
   Future<P22MetadataBatchIntent?> pending() async {
     final saved = await _journal(_binding()).read(P22MetadataCommand.batch);
-    return saved == null ? null : P22MetadataBatchIntent.decode(saved);
+    if(saved==null)return null;
+    final value=jsonDecode(saved);
+    if(value is Map && value['schemaVersion']==2){
+      throw const FormatException('P22_PROJECTION_METADATA_PENDING');
+    }
+    return P22MetadataBatchIntent.decode(saved);
   }
 
   Future<Map<String,dynamic>> previewProjection(P22ProjectionMetadataBatch batch) async {
@@ -163,8 +169,45 @@ class P22MetadataBatchService {
     return batch.validatePreview(raw);
   }
 
-  // The apply DTO is ready; effect stays closed until version-aware journal
-  // recovery and authoritative readback have been qualified.
+
+  Future<P22ProjectionMetadataIntent?> pendingProjection() async {
+    final saved=await _journal(_binding()).read(P22MetadataCommand.batch);
+    if(saved==null)return null;
+    final raw=jsonDecode(saved);
+    if(raw is! Map||raw['schemaVersion']!=2)return null;
+    return P22ProjectionMetadataIntent.decode(saved);
+  }
+
+  Future<VerifiedCatalogProjection> projectionReadback() => readCurrentProjection(
+    transport:client,headV2:client.headV2,snapshotV2:client.snapshotV2,
+    owner:client.owner,epoch:client.epoch);
+
+  /// Same existing batch journal key: legacy and v2 cannot overlap.
+  /// Unknown/denied/changed readback retains the exact command, including
+  /// requestId; no automatic mutation retry and no v1 downgrade.
+  Future<VerifiedCatalogProjection> applyProjection(P22ProjectionMetadataIntent intent) async {
+    client.requireProjectionEffects();
+    if(_busy)throw const FormatException('P22_METADATA_BATCH_BUSY');
+    final binding=_binding(),encoded=intent.encode(),journal=_journal(binding);
+    _busy=true;
+    try{
+      await journal.reserve(P22MetadataCommand.batch,encoded);
+      _check(binding);
+      final raw=await applyRpc(intent.body);
+      _check(binding);
+      intent.batch.verifyReceipt(raw,intent.body);
+      final current=await projectionReadback();
+      _check(binding);
+      if(!_same(current.baseHead,raw['head'])||!_same(current.head,raw['projectionHead'])||
+          !intent.matchesReadback(current)){
+        // Later publications cannot prove the original exact readback.
+        throw const FormatException('P22_PROJECTION_READBACK_HOLD');
+      }
+      await journal.remove(P22MetadataCommand.batch,encoded);
+      return current;
+    }finally{_busy=false;}
+  }
+
   Future<String> preview(P22MetadataBatch batch) async {
     final binding = _binding();
     final journal = _journal(binding);
@@ -309,5 +352,41 @@ class P22ProjectionMetadataBatch {
         !_same(raw['coverBindings'],_body['coverBindings'])){
       throw const FormatException('PROJECTION_METADATA_RECEIPT');
     }
+  }
+}
+
+/// Immutable v2 command envelope, not a credential or authorization grant.
+class P22ProjectionMetadataIntent {
+  P22ProjectionMetadataIntent(this.batch,Map preview,String requestId)
+      : _preview=batch.validatePreview(preview),_requestId=requestId {
+    batch.applyBody(_preview,_requestId);
+  }
+  final P22ProjectionMetadataBatch batch;
+  final Map<String,dynamic> _preview;
+  final String _requestId;
+  String get requestId=>_requestId;
+  Map<String,dynamic> get body=>batch.applyBody(_preview,_requestId);
+  String encode()=>canonicalContent({'schemaVersion':2,'body':body,'preview':_preview});
+  factory P22ProjectionMetadataIntent.decode(String encoded){
+    final r=jsonDecode(encoded);
+    if(r is! Map||r.length!=3||r['schemaVersion']!=2||r['body'] is! Map||r['preview'] is! Map){
+      throw const FormatException('P22_PROJECTION_METADATA_INTENT');
+    }
+    final b=Map<String,dynamic>.from(r['body']);
+    final requestId=b.remove('requestId'),previewId=b.remove('previewId');
+    if(requestId is! String||previewId!=r['preview']['previewId']){
+      throw const FormatException('P22_PROJECTION_METADATA_INTENT');
+    }
+    final intent=P22ProjectionMetadataIntent(P22ProjectionMetadataBatch(b),r['preview'],requestId);
+    if(intent.encode()!=encoded)throw const FormatException('P22_PROJECTION_METADATA_INTENT');
+    return intent;
+  }
+  bool matchesReadback(VerifiedCatalogProjection projection){
+    final p=projection.snapshot,preview=_preview['preview'] as Map;
+    final actual={for(final n in p['nodes'] as List)canonicalContent(n['ref']):n['card']};
+    final expected={for(final n in preview['cards'] as List)canonicalContent(n['ref']):n['card']};
+    return _same(actual,expected)&&_same(p['categories'],preview['categories'])&&
+      _same((p['files'] as List).where((f)=>(f['mime'] as String).startsWith('image/')).toList(),
+        preview['coverFiles']);
   }
 }
