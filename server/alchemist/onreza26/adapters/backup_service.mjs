@@ -25,6 +25,19 @@ const sha=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 export const backupActions=new Set(['create','verify','restore-test','maintenance','tick','pin','retention-plan','list','ack','settings']);
 const code=error=>/^[A-Z][A-Z_]{2,64}$/.test(error?.code??'') ? error.code : 'BACKUP_FAILED';
 
+// SQL capture/restore already enforces its aggregate row/byte budget. These
+// indexes reject ambiguous immutable primary identities during both create
+// and independent archive verification; no row is rewritten or discarded.
+function archiveUniqueIndex(rows,key,code) {
+ const result=new Map();
+ for(const row of rows){
+  const k=key(row);
+  if(result.has(k))fail(code,422);
+  result.set(k,row);
+ }
+ return result;
+}
+const mediaKey=(contentId,revisionId)=>JSON.stringify([contentId,revisionId]);
 export function mediaIndex(snapshot) {
  const index=new Map(),refs=new Map();
  for(const json of snapshot.tables.published_media??[]) {
@@ -34,11 +47,14 @@ export function mediaIndex(snapshot) {
   const existing=index.get(object.sha256);
   if(existing && (existing.byteLength!==object.byteLength||existing.mime!==object.mime)) fail('BACKUP_MEDIA_CONFLICT',422);
   index.set(object.sha256,existing??object);
-  refs.set(row.content_id+':'+row.revision_id,object);
+  const key=mediaKey(row.content_id,row.revision_id);
+  if(refs.has(key))fail('BACKUP_MEDIA_REFERENCE_CONFLICT',422);
+  refs.set(key,object);
  }
  const v2Key=row=>JSON.stringify([row.scope,row.content_id,row.revision_id]);
- const metas=new Map((snapshot.tables.v2_meta??[]).map(JSON.parse).map(row=>[v2Key(row),row]));
- const blobs=new Map((snapshot.tables.v2_blobs??[]).map(JSON.parse).map(row=>[row.sha256,row]));
+ const metas=archiveUniqueIndex((snapshot.tables.v2_meta??[]).map(JSON.parse),v2Key,'BACKUP_V2_META_CONFLICT');
+ const blobs=archiveUniqueIndex((snapshot.tables.v2_blobs??[]).map(JSON.parse),
+  row=>row.sha256,'BACKUP_V2_BLOB_CONFLICT');
  const metaRefs=new Map();
  for (const row of (snapshot.tables.v2_blob_refs??[]).map(JSON.parse)) {
   const key=v2Key(row),media=blobs.get(row.sha256);
@@ -53,7 +69,7 @@ export function mediaIndex(snapshot) {
   if (digest(row.payload)!==row.sha256 || row.payload.closureHash!==row.closure_hash ||
       digest(files)!==digest(row.payload.files)) fail('BACKUP_V2_META_HASH',422);
   for (const file of files) {
-   const alias=blobFile(file),stored=refs.get(alias.contentId+':'+alias.revisionId);
+   const alias=blobFile(file),stored=refs.get(mediaKey(alias.contentId,alias.revisionId));
    if (!stored || stored.sha256!==file.sha256 || stored.byteLength!==file.byteLength || stored.mime!==file.mime) {
     fail('BACKUP_V2_REF_MISSING',422);
    }
@@ -61,14 +77,19 @@ export function mediaIndex(snapshot) {
   }
  }
  const snapshotRows=snapshot.tables.snapshots.map(JSON.parse);
- const snapshotIndex=new Map(snapshotRows.map(r=>[r.id,r]));
+ const snapshotIndex=archiveUniqueIndex(snapshotRows,row=>row.id,'BACKUP_CATALOG_CONFLICT');
  const receiptRows=(snapshot.tables.receipts??[]).map(JSON.parse);
+ // Both product receipt namespaces and companions remain inside the full
+ // snapshotDigest. This validates archived integrity, never live authority.
+ // A valid pending origin alone is allowed and is not an accepted fact.
  verifyCompletionReceiptRows(receiptRows);
  const companionRows=new Map();
  for(const row of snapshotRows) {
-  if(digest(row.payload)!==row.sha || row.id!=='sha256-'+row.sha) fail('BACKUP_CATALOG_HASH',422);
+  if(!sha(row.sha)||digest(row.payload)!==row.sha||row.id!=='sha256-'+row.sha)
+   fail('BACKUP_CATALOG_HASH',422);
+  if(typeof row.scope!=='string'||!row.scope||row.payload?.scope!==row.scope||
+     ![1,2].includes(row.payload?.schemaVersion))fail('BACKUP_CATALOG_SCOPE',422);
   if(row.payload.schemaVersion===2){
-   if(companionRows.has(row.id))fail('BACKUP_PROJECTION_CONFLICT',422);
    companionRows.set(row.id,row);continue;
   }
   for(const item of row.payload.items??[]) {
@@ -78,7 +99,7 @@ export function mediaIndex(snapshot) {
         digest(stored.payload.roots)!==digest(item.capsuleV2.roots)) fail('BACKUP_V2_META_HASH',422);
    }
    if(item.mime===undefined) continue;
-   const source=refs.get(item.contentId+':'+item.revisionId);
+   const source=refs.get(mediaKey(item.contentId,item.revisionId));
    if(!source || item.sha256!==source.sha256 || item.byteLength!==source.byteLength || item.mime!==source.mime) {
     fail('BACKUP_MEDIA_REFERENCE_MISSING',422);
    }
@@ -87,6 +108,8 @@ export function mediaIndex(snapshot) {
  const seenCompanions=new Set(),seenKeys=new Set();
  for(const receipt of receiptRows){
   if(!receipt.key.startsWith('catalog-projection-v2:'))continue;
+  // Use the immutable historical base named by the receipt, never the
+  // current heads table. Existing v1-only history needs no companion.
   const h=receipt.payload,baseRow=snapshotIndex.get(h?.baseSnapshotId),row=companionRows.get(h?.snapshotId);
   if(!baseRow||baseRow.payload.schemaVersion!==1||!row||seenCompanions.has(row.id)||seenKeys.has(receipt.key))
    fail('BACKUP_PROJECTION_ORPHAN',422);

@@ -471,3 +471,78 @@ test('CB-P22-2: competing valid runs preserve exactly one first fact under uniqu
  assert.equal(facts.length,1);assert.ok(['e1','e2'].includes(facts[0].payload.firstEventId));
  assert.equal(verifyCompletionReceiptRows([...f.rows.values()]),true);
 });
+
+/* D1-P COMPATIBLE_WITH_REQUIRED_DELTA: focused archive negatives only.
+ * Reuse the existing CB-P22 helpers and fixtures. No live restore, auth or
+ * storage proof is implied by these source assertions. */
+test('CB-P22 D1-P: historical companion uses immutable historical base, not newer HEAD',()=>{
+ const x=cbProjection(),a=cbArchiveFixture(x);
+ const newer={...x.base,catalogRevision:2,createdAt:'2026-12-06T11:00:00.000Z'};
+ const newerHash=digest(newer),newerId='sha256-'+newerHash;
+ const newerRow={id:newerId,scope:newer.scope,sha:newerHash,payload:newer};
+ const newerHead={schemaVersion:1,scope:newer.scope,catalogRevision:2,
+  createdAt:newer.createdAt,snapshotId:newerId,snapshotHash:newerHash};
+ const historical={...a.tables,snapshots:[...a.tables.snapshots,JSON.stringify(newerRow)],
+  heads:[JSON.stringify({scope:newer.scope,version:2,payload:newerHead})]};
+ assert.deepEqual(mediaIndex({tables:historical}).map(f=>f.sha256),[audio.sha256,cover.sha256]);
+ assert.throws(()=>mediaIndex({tables:{...historical,
+  snapshots:[JSON.stringify(x.row),JSON.stringify(newerRow)]}}));
+ assert.throws(()=>mediaIndex({tables:{...historical,
+  snapshots:[...historical.snapshots,JSON.stringify(x.baseRow)]}}));
+ const wrongScope={...x.baseRow,scope:'wrong:scope'};
+ assert.throws(()=>mediaIndex({tables:{...historical,
+  snapshots:[JSON.stringify(wrongScope),JSON.stringify(x.row),JSON.stringify(newerRow)]}}));
+ // Unknown versions are not silently classified as v1.
+ const unknown={...newer,schemaVersion:3},h=digest(unknown);
+ assert.throws(()=>mediaIndex({tables:{...historical,snapshots:[...historical.snapshots,
+  JSON.stringify({id:'sha256-'+h,scope:unknown.scope,sha:h,payload:unknown})]}}));
+});
+test('CB-P22 D1-P: ambiguous immutable media/META/blob identity and descriptor conflicts fail',()=>{
+ const x=cbProjection(),a=cbArchiveFixture(x);
+ for(const name of ['published_media','v2_meta','v2_blobs']){
+  assert.throws(()=>mediaIndex({tables:{...a.tables,[name]:[...a.tables[name],a.tables[name][0]]}}));
+ }
+ const conflicting={...a.published[1],content_id:'another-cover',byte_length:cover.byteLength+1};
+ assert.throws(()=>mediaIndex({tables:{...a.tables,
+  published_media:[...a.tables.published_media,JSON.stringify(conflicting)]}}));
+ // Legitimate distinct registered source of the same immutable bytes is
+ // not an orphan or a reason to purge other registered media.
+ const alias={...a.published[1],content_id:'another-cover'};
+ assert.deepEqual(mediaIndex({tables:{...a.tables,
+  published_media:[...a.tables.published_media,JSON.stringify(alias)]}})
+  .map(f=>f.sha256),[audio.sha256,cover.sha256]);
+});
+test('CB-P22 D1-P: pending origin, accepted first fact and canonical event preimage in one archive',async()=>{
+ const x=completionFixture('r1','e1'),y=completionFixture('r2','e2'),
+  pending=completionFixture('pending','unused'),f=cbReceiptDB();
+ await f.tx(db=>insertCompletionOrigin(db,x.verifiedOrigin));
+ await f.tx(db=>commitCompletion(db,x.verifiedOrigin,x.body,x.receivedAt));
+ await f.tx(db=>insertCompletionOrigin(db,y.verifiedOrigin));
+ await f.tx(db=>commitCompletion(db,y.verifiedOrigin,y.body,y.receivedAt+1));
+ await f.tx(db=>insertCompletionOrigin(db,pending.verifiedOrigin));
+ const rows=[...f.rows.values()];
+ const archiveOf=r=>({tables:{snapshots:[],receipts:r.map(v=>JSON.stringify(v)),v2_plans:[]}});
+ // Pending origin has no completion/run/fact requirement; historical accepted
+ // facts survive independently of the absent or cancelled original plans.
+ assert.deepEqual(mediaIndex(archiveOf(rows)),[]);
+ assert.deepEqual(mediaIndex(archiveOf(rows.filter(r=>r.payload.runId==='pending'))),[]);
+ const fact=rows.find(r=>r.key.startsWith('completion-fact:'));
+ assert.equal(fact.payload.firstEventId,'e1');
+ for(const prefix of ['completion:','completion-run:','completion-fact:']){
+  const missing=rows.find(r=>r.key.startsWith(prefix));
+  assert.throws(()=>mediaIndex(archiveOf(rows.filter(r=>r.key!==missing.key))));
+ }
+ const originRow=rows.find(r=>r.key.startsWith('completion-origin:')&&r.payload.runId==='r1');
+ assert.throws(()=>mediaIndex(archiveOf(rows.filter(r=>r.key!==originRow.key))));
+ for(const field of ['completedAt','outcome']){
+  const bad=structuredClone(rows),event=bad.find(r=>r.key.startsWith('completion:'));
+  event.payload[field]=field==='completedAt'?event.payload.completedAt+1:'INTERRUPTED';
+  assert.throws(()=>mediaIndex(archiveOf(bad)));
+ }
+ const wrongRun=structuredClone(rows),run=wrongRun.find(r=>r.key.startsWith('completion-run:'));
+ run.payload.uid='another-user';
+ assert.throws(()=>mediaIndex(archiveOf(wrongRun)));
+ const wrongFact=structuredClone(rows),ff=wrongFact.find(r=>r.key.startsWith('completion-fact:'));
+ ff.payload.firstEventId='e2';ff.fingerprint=digest(ff.payload);
+ assert.throws(()=>mediaIndex(archiveOf(wrongFact)));
+});
