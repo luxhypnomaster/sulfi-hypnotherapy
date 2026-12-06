@@ -341,7 +341,12 @@ function verifyFinalArchive(snapshot,{snapshotRows,snapshotIndex,receiptRows,ver
  }
  for(const r of receiptRows){
   const x=r.payload;
-  const metadata=r.key.startsWith('catalog-metadata-batch:')&&x?.schemaVersion===2;
+  // A v2-only field is itself a discriminator. Removing/corrupting the
+  // version marker must not turn a projection receipt into legacy history.
+  const metadata=r.key.startsWith('catalog-metadata-batch:')&&
+   (x?.schemaVersion===2||Object.hasOwn(x??{},'projectionHead')||Object.hasOwn(x??{},'coverBindings'));
+  if(metadata&&(!fields(x,'source','schemaVersion','receiptId','requestId','head','projectionHead','coverBindings')||
+    x.schemaVersion!==2))bad('BACKUP_EDITORIAL_RECEIPT');
   const publication=r.key.startsWith('v2-publish:')||r.key.startsWith('course-publication-v2:');
   const enriched=publication&&(Object.hasOwn(x??{},'projectionHead')||
    Object.hasOwn(x??{},'projectionEditorial')||Object.hasOwn(x??{},'cascadeHash')||Object.hasOwn(x??{},'cascade'));

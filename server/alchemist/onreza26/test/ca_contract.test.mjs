@@ -905,32 +905,235 @@ test('FINAL-ARC A: metadata cover binding uses retained upload, not current HEAD
  assert.throws(()=>mediaIndex({tables:{...tables,receipts:tables.receipts.filter(r=>JSON.parse(r).key!==key)}}));
  const wrong=structuredClone(edit);wrong.payload.coverBindings[0].source.revisionId='wrong';
  assert.throws(()=>mediaIndex({tables:{...tables,receipts:[...tables.receipts.slice(0,-1),JSON.stringify(wrong)]}}));
- const old={...edit,payload:{source:'authoritative-sql',receiptId:metadataKey,requestId:'old',head:x.baseHead}};
+ // A-ARC: removing the marker or either v2 field cannot downgrade to legacy.
+ for(const marker of [undefined,null,1,3,'2']){
+  const damaged=structuredClone(edit);
+  if(marker===undefined)delete damaged.payload.schemaVersion;
+  else damaged.payload.schemaVersion=marker;
+  assert.throws(()=>mediaIndex({tables:{...tables,receipts:[...tables.receipts.slice(0,-1),JSON.stringify(damaged)]}}),
+   e=>e.code==='BACKUP_EDITORIAL_RECEIPT');
+ }
+ for(const field of ['projectionHead','coverBindings','head','requestId']){
+  const damaged=structuredClone(edit);delete damaged.payload[field];
+  assert.throws(()=>mediaIndex({tables:{...tables,receipts:[...tables.receipts.slice(0,-1),JSON.stringify(damaged)]}}),
+   e=>e.code==='BACKUP_EDITORIAL_RECEIPT');
+ }
+ const old={...edit,payload:{source:'authoritative-sql',receiptId:metadataKey,requestId:'old',head:x.baseHead,targets:[]}};
  assert.equal(mediaIndex({tables:{...a.tables,receipts:[...a.tables.receipts,JSON.stringify(old)]}}).length,2);
 });
-test('FINAL-ARC B: cascade cannot be verified without retained exact plan and prepare evidence',()=>{
- const x=cbProjection(),a=cbArchiveFixture(x),key='v2-publish:'+hash('f');
- const receipt={key,fingerprint:hash('e'),payload:{source:'authoritative-sql',status:'PUBLISHED',receiptId:key,
-  operationId:'p22-v2-cascade',planHash:hash('b'),pin:{contentId:x.item.contentId,revisionId:x.item.revisionId,
-  sha256:x.item.sha256,closureHash:x.item.capsuleV2.closureHash},transferReceiptId:null,head:x.baseHead,
-  projectionHead:x.next.head,projectionEditorial:{expectedProjectionId:x.next.head.snapshotId,
-   editorial:{cards:[],coverBindings:[]}},cascadeHash:hash('a'),cascade:{baseHead:x.baseHead,affected:[]}}};
- assert.throws(()=>mediaIndex({tables:{...a.tables,receipts:[...a.tables.receipts,JSON.stringify(receipt)]}}));
+// Shared historical fixture builders. Use real immutable META, canonical
+// snapshots and companions, not synthetic model pins or mocked validators.
+function arcManifest(body){
+ const {id:discard,...identity}=body;
+ return {...identity,id:digest(identity)};
+}
+function arcCapsule(contentId,title,manifest){
+ const {pin,payload:meta}=inspectMeta('client:public',contentId,{title,manifest,files:[audio]});
+ const item={contentId,revisionId:pin.revisionId,sha256:pin.sha256,title,dependencies:[],
+  capsuleV2:{closureHash:pin.closureHash,roots:meta.roots}};
+ return {pin,meta,item};
+}
+function arcProjection(edition,items,capsules){
+ const base={schemaVersion:1,scope:'client:public',catalogRevision:edition,
+  createdAt:cbDate,items};
+ const snapshotHash=digest(base),baseHead={schemaVersion:1,scope:base.scope,
+  catalogRevision:edition,createdAt:base.createdAt,snapshotId:'sha256-'+snapshotHash,snapshotHash};
+ const facts=catalogProjectionFacts(base,new Map(capsules.map(c=>[c.pin.contentId,c.meta])));
+ const roots=new Map(facts.items.map(i=>[projectionRefKey(i.node),items.find(x=>x.contentId===i.contentId)]));
+ const models=new Map(capsules.flatMap(c=>capsuleProjectionCardModels(c.meta.manifest,c.meta.files))
+  .map(m=>[projectionRefKey(m.ref),m]));
+ const cards=facts.nodes.map(n=>{
+  const key=projectionRefKey(n.ref),root=roots.get(key),model=models.get(key);
+  return {ref:n.ref,card:{...cbCard(n.ref),title:root?.title??model.title,
+   annotation:root?.course?.annotation??'',description:root?.course?.description??model?.description??'',
+   durationMs:model?.durationMs??null,provenance:root?'P22_PUBLISHED':'P22_PUBLISHED_DEPENDENCY',
+   visibility:root?'public':'closure'}};
+ });
+ const next=buildCatalogProjectionV2(baseHead,base,facts,{cards,categories:[],coverFiles:[]});
+ const baseRow={id:baseHead.snapshotId,scope:base.scope,sha:snapshotHash,payload:base};
+ const row={id:next.head.snapshotId,scope:base.scope,sha:next.head.snapshotHash,payload:next.snapshot};
+ const receipt=catalogProjectionCompanion(baseHead,next.head);
+ return {base,baseHead,facts,next,baseRow,row,receipt};
+}
+function arcTables(projections,capsules,extra={}){
+ const scope='client:public',alias=blobFile(audio);
+ return {
+  published_media:[{content_id:alias.contentId,revision_id:alias.revisionId,sha256:audio.sha256,
+   byte_length:audio.byteLength,mime:audio.mime,drive_file_id:'registered-audio'}].map(JSON.stringify),
+  v2_blobs:[{scope,sha256:audio.sha256,byte_length:audio.byteLength,mime:audio.mime,lease:null}].map(JSON.stringify),
+  v2_meta:capsules.map(c=>JSON.stringify({scope,content_id:c.pin.contentId,revision_id:c.pin.revisionId,
+   sha256:c.pin.sha256,closure_hash:c.pin.closureHash,payload:c.meta})),
+  v2_blob_refs:capsules.map(c=>JSON.stringify({scope,content_id:c.pin.contentId,revision_id:c.pin.revisionId,
+   sha256:audio.sha256,byte_length:audio.byteLength})),
+  snapshots:projections.flatMap(p=>[p.baseRow,p.row]).map(JSON.stringify),
+  receipts:projections.map(p=>JSON.stringify(p.receipt)),...extra
+ };
+}
+function arcAddReceipt(tables,r){
+ return {...tables,receipts:[...tables.receipts,JSON.stringify(r)]};
+}
+function arcRemoveReceipt(tables,key){
+ return {...tables,receipts:tables.receipts.filter(r=>JSON.parse(r).key!==key)};
+}
+function arcReplaceReceipt(tables,r){
+ return arcAddReceipt(arcRemoveReceipt(tables,r.key),r);
+}
+function arcCascadeFixture(){
+ const x=arcCapsule('capsule','P',cbManifest());
+ const manifest=structuredClone(x.meta.manifest),template=JSON.parse(manifest.records.session_templates[0].payload);
+ template.description='Revised immutable program';template.version=2;
+ manifest.records.session_templates[0].payload=JSON.stringify(template);
+ const y=arcCapsule('capsule','P',arcManifest(manifest));
+ const definition={title:'Course',annotation:'',description:'',programs:[{stepId:'one',programId:'p',pin:x.pin}]};
+ const course=cascadeCourseEntry('course',definition,[x.item],1,{v2:true});
+ const prior=arcProjection(1,[x.item,course],[x]);
+ const affected=cascadeAffectedRoots(prior.next.snapshot,x.pin.contentId,
+  capsuleProjectionFacts(x.meta.manifest,x.meta.files),capsuleProjectionFacts(y.meta.manifest,y.meta.files));
+ const rebuilt=rebuildCascadeCourses(prior.base,x.item,y.item,affected,2);
+ const result=arcProjection(2,rebuilt.items,[y]);
+ const pins=affected.map(i=>{
+  const target=result.facts.items.find(n=>n.contentId===i.contentId);
+  return {type:i.node.type,logicalId:i.node.logicalId,oldPin:i.node,newPin:target.node};
+ });
+ const newNode=result.next.snapshot.nodes.find(n=>n.ref.type==='program');
+ const {title,annotation,description,categoryIds,coverSha256}=newNode.card;
+ const editorial={cards:[{ref:newNode.ref,card:{title,annotation,description,categoryIds,coverSha256}}],coverBindings:[]};
+ const projectionEditorial={expectedProjectionId:prior.next.head.snapshotId,editorial};
+ const actor=['u','i',1,1],scope=prior.base.scope,operationId='p22-v2-'+digest([actor,'upload',false,'cascade-op']);
+ const p={capability:'p22.files.v2',operationId,direction:'upload',scope,snapshotId:prior.baseHead.snapshotId,
+  actor,expiresAt:1796551000,pin:y.pin,meta:y.meta,course:null,missing:[],reused:y.meta.files,transfer:null,
+  locators:{},projectionEditorial};
+ const planHash=digest(p),plan={uid:'u',iid:'i',operation_id:operationId,role_version:1,
+  installation_generation:1,fingerprint:digest({scope,requestId:'cascade-op',snapshotId:p.snapshotId,
+   contentId:y.pin.contentId,meta:{title:y.meta.title,manifest:y.meta.manifest,files:y.meta.files},
+   schemaVersion:2,expectedProjectionId:projectionEditorial.expectedProjectionId,editorial}),
+  plan_hash:planHash,payload:p,cancelled:true};
+ const transferReceiptId=null,prepareKey='v2-prepare:'+digest([actor,operationId]);
+ const prepare={key:prepareKey,fingerprint:digest({scope,operationId,planHash,transferReceiptId}),
+  payload:{source:'authoritative-sql',status:'VERIFIED',receiptId:prepareKey,operationId,planHash,
+   pin:y.pin,transferReceiptId}};
+ const preview={source:'authoritative-sql',baseHead:prior.baseHead,replacementPin:y.pin,affected:pins};
+ const s=result.next.snapshot,cascadeHash=digest({preview,planHash,actor,projectionId:prior.next.head.snapshotId,
+  items:result.base.items,nodes:s.nodes,files:s.files,categories:s.categories,
+  vitrineConfig:s.vitrineConfig,configRevision:s.configRevision});
+ const requestId='cascade-publish',key='v2-publish:'+digest([actor,requestId]);
+ const q={schemaVersion:2,scope,operationId,planHash,transferReceiptId,requestId,expectedRevision:1,
+  expectedSnapshotId:prior.baseHead.snapshotId,cascadeHash};
+ const publication={key,fingerprint:digest(q),payload:{source:'authoritative-sql',status:'PUBLISHED',
+  receiptId:key,operationId,planHash,pin:y.pin,transferReceiptId,head:result.baseHead,
+  projectionHead:result.next.head,projectionEditorial,cascadeHash,
+  cascade:{baseHead:prior.baseHead,affected:pins}}};
+ let tables=arcTables([prior,result],[x,y],{v2_plans:[JSON.stringify(plan)]});
+ tables=arcAddReceipt(arcAddReceipt(tables,prepare),publication);
+ return {tables,prior,result,plan,prepare,publication,pins};
+}
+test('FINAL-ARC B: valid historical cascade with retained plan, prepare and rebuilt course',()=>{
+ const a=arcCascadeFixture();
+ assert.equal(a.pins.length,2);
+ assert.deepEqual(a.pins.map(i=>i.type),['program','course']);
+ assert.deepEqual(mediaIndex({tables:a.tables}).map(f=>f.sha256),[audio.sha256]);
+ // Same verified base/affected data; remove only the required evidence.
+ assert.throws(()=>mediaIndex({tables:{...a.tables,v2_plans:[]}}),e=>e.code==='BACKUP_ARCHIVE_PLAN');
+ assert.throws(()=>mediaIndex({tables:arcRemoveReceipt(a.tables,a.prepare.key)}),e=>e.code==='BACKUP_CASCADE_PREPARE');
+ const wrong=structuredClone(a.prepare);wrong.fingerprint=hash('f');
+ assert.throws(()=>mediaIndex({tables:arcReplaceReceipt(a.tables,wrong)}),e=>e.code==='BACKUP_CASCADE_PREPARE');
+ const affected=structuredClone(a.publication);affected.payload.cascade.affected.reverse();
+ assert.throws(()=>mediaIndex({tables:arcReplaceReceipt(a.tables,affected)}),e=>e.code==='BACKUP_CASCADE_AFFECTED');
+ const wrongHash=structuredClone(a.publication);wrongHash.payload.cascadeHash=hash('e');
+ assert.throws(()=>mediaIndex({tables:arcReplaceReceipt(a.tables,wrongHash)}),e=>e.code==='BACKUP_CASCADE_HASH');
 });
-test('FINAL-ARC V1: missing legacy lineage permitted, orphan or tampered lineage rejected',()=>{
- const x=cbProjection(),a=cbArchiveFixture(x);
- assert.equal(mediaIndex({tables:a.tables}).length,2);
- const p={schemaVersion:1,scope:x.base.scope,courseId:'absent',courseRevisionId:hash('a'),
-  baseSnapshotId:x.baseHead.snapshotId,courseSha256:hash('b'),previousCourseRevisionId:null,
-  previousLineageRef:null,programs:[{stepId:'step',programId:'program',pin:{}}]};
- const r={key:'course-lineage-v1:'+digest([p.scope,p.courseId,p.courseRevisionId]),fingerprint:digest(p),payload:p};
- assert.throws(()=>mediaIndex({tables:{...a.tables,receipts:[...a.tables.receipts,JSON.stringify(r)]}}));
+test('FINAL-ARC V1: two exact historical lineage receipts, legacy missing chain and broken link',()=>{
+ const a=arcCascadeFixture(),history=[a.prior.baseRow,a.result.baseRow];
+ const chain=courseLineageHistory(history,a.result.baseHead,'course');
+ assert.equal(chain.length,2);
+ const lineage=chain.map(p=>({key:'course-lineage-v1:'+digest([p.scope,p.courseId,p.courseRevisionId]),
+  fingerprint:digest(p),payload:p}));
+ assert.equal(lineage[1].payload.previousLineageRef,lineage[0].key);
+ assert.deepEqual(mediaIndex({tables:a.tables}).map(f=>f.sha256),[audio.sha256]); // old history, progress not admitted
+ const tables=lineage.reduce(arcAddReceipt,a.tables);
+ assert.deepEqual(mediaIndex({tables}).map(f=>f.sha256),[audio.sha256]);
+ assert.throws(()=>mediaIndex({tables:arcRemoveReceipt(tables,lineage[0].key)}),e=>e.code==='BACKUP_LINEAGE_LINK');
+ const wrong=structuredClone(lineage[1]);wrong.payload.previousLineageRef=null;wrong.fingerprint=digest(wrong.payload);
+ assert.throws(()=>mediaIndex({tables:arcReplaceReceipt(tables,wrong)}),e=>e.code==='BACKUP_LINEAGE_HISTORY');
+ const tampered={...lineage[1],fingerprint:hash('d')};
+ assert.throws(()=>mediaIndex({tables:arcReplaceReceipt(tables,tampered)}),e=>e.code==='BACKUP_LINEAGE_RECEIPT');
 });
-test('FINAL-ARC V3: child receipt cannot survive without historical plan or masquerade as parent',()=>{
- const x=cbProjection(),a=cbArchiveFixture(x),key='v2-child-install:'+hash('a');
- const receipt={key,fingerprint:hash('b'),payload:{source:'authoritative-sql',status:'CHILD_INSTALLED',
-  receiptId:key,operationId:'p22-v2-child',planHash:hash('c'),transferReceiptId:null}};
- assert.throws(()=>mediaIndex({tables:{...a.tables,receipts:[...a.tables.receipts,JSON.stringify(receipt)]}}));
- const r={...receipt,key:'v2-install:'+hash('a')};
- assert.throws(()=>mediaIndex({tables:{...a.tables,receipts:[...a.tables.receipts,JSON.stringify(r)]}}));
+function arcChildFixture({reuse=false}={}){
+ // A track-only selective manifest currently has an unresolved dependency
+ // issue in the producer. Use an actual module child containing the track,
+ // with separate canonical roots for every node required by deny mapping.
+ const m=cbManifest(),step={id:'audio-step',kind:'audio',title:'A',audioAssetId:'a'};
+ m.records.module_definitions=[{id:'m',payload:JSON.stringify({id:'m',title:'M',
+  description:'',version:1,updatedAt:cbDate,items:[step]})}];
+ const template=JSON.parse(m.records.session_templates[0].payload);
+ template.plan={steps:[step],phases:[{id:'phase',typeId:'preparation',title:'Phase',children:[
+  {id:'child',title:'M',definitionId:'m',definitionVersion:1,items:[step]}]}]};
+ m.records.session_templates[0].payload=JSON.stringify(template);
+ const parent=arcCapsule('capsule','P',arcManifest(m));
+ const moduleManifest=structuredClone(m);moduleManifest.scope='module';moduleManifest.records.session_templates=[];
+ const module=arcCapsule('module-root','M',arcManifest(moduleManifest));
+ const trackManifest=structuredClone(moduleManifest);trackManifest.scope='track';
+ trackManifest.records.module_definitions=[];trackManifest.dependencies=[];
+ const track=arcCapsule('track-root','A',arcManifest(trackManifest));
+ const v=arcProjection(1,[parent.item,module.item,track.item],[parent,module,track]);
+ const target=v.next.snapshot.nodes.find(n=>n.ref.type==='module'),scope=v.base.scope;
+ const requestId='child-one',request={scope,requestId,snapshotId:v.baseHead.snapshotId,
+  projectionId:v.next.head.snapshotId,parentPin:parent.pin,node:target.ref,subgraphHash:target.subgraphHash,
+  present:reuse?[audio]:[]};
+ const {child,denyBinding}=childProjectionBinding(v.baseHead,v.base,v.next,parent.meta,request);
+ const actor=['u','i',1,1],operationId='p22-v2-'+digest([['u','i',1],'child-download',requestId]);
+ const missing=reuse?[]:child.files,reused=reuse?child.files:[];
+ const manifest={schemaVersion:1,root:{contentId:parent.pin.contentId,revisionId:parent.pin.revisionId,sha256:parent.pin.sha256},
+  files:missing.map(blobFile)};
+ const transfer=reuse?null:{operationId,direction:'download',snapshotId:request.snapshotId,manifestHash:digest(manifest),manifest};
+ const p={capability:'p22.children.v1',operationId,direction:'download',scope,snapshotId:request.snapshotId,
+  projectionId:request.projectionId,actor,expiresAt:1796551000,pin:parent.pin,meta:parent.meta,course:null,
+  child,denyBinding,missing,reused,transfer,locators:{[audio.sha256]:'old-provider-locator'}};
+ const planHash=digest(p),plan={uid:'u',iid:'i',operation_id:operationId,role_version:1,installation_generation:1,
+  fingerprint:digest(request),plan_hash:planHash,payload:p,cancelled:true};
+ const binding={uid:'u',iid:'i',operation_id:operationId,package_operation_id:transfer?operationId:null,
+  plan_operation_id:operationId,snapshot_id:p.snapshotId,manifest_hash:transfer?.manifestHash??null,
+  plan_hash:planHash,trust_revision:1,user_generation:1,installation_generation:1,key_version:1,admitted_at:1796550000};
+ const transferReceiptId=transfer?'package-media:'+digest(['u','i',operationId]):null;
+ const key='v2-child-install:'+digest([['u','i',1],operationId]);
+ const receipt={key,fingerprint:digest({scope,operationId,planHash,transferReceiptId,
+  localCommit:{parentPin:parent.pin,node:child.node,subgraphHash:child.subgraphHash,files:child.files,atomicCommit:true}}),
+  payload:{source:'authoritative-sql',status:'CHILD_INSTALLED',receiptId:key,operationId,planHash,
+   parentPin:parent.pin,node:child.node,subgraphHash:child.subgraphHash,transferReceiptId,
+   localEvidence:'client-reported-atomic-commit'}};
+ const packet=transfer?{uid:'u',iid:'i',operation_id:operationId,role_version:1,installation_generation:1,
+  direction:'download',manifest_hash:transfer.manifestHash,fingerprint:digest(transfer),manifest:transfer,
+  expires_at:1796551000,cancelled:true}:null;
+ let tables=arcTables([v],[parent,module,track],{v2_plans:[JSON.stringify(plan)],
+  iam_download_bindings:[JSON.stringify(binding)],package_admissions:packet?[JSON.stringify(packet)]:[]});
+ if(transfer)tables=arcAddReceipt(tables,{key:transferReceiptId,fingerprint:transfer.manifestHash,
+  payload:{receiptId:transferReceiptId,operationId,manifestHash:transfer.manifestHash,direction:'download',
+   files:missing.length,verified:true}});
+ tables=arcAddReceipt(tables,receipt);
+ return {tables,plan,receipt,binding,parent,transferReceiptId};
+}
+test('FINAL-ARC V3: verified child plan with transfer and all-reuse; cancelled historical binding is not authority',()=>{
+ for(const reuse of [false,true]){
+  const a=arcChildFixture({reuse});
+  assert.equal(a.plan.payload.child.node.type,'module');
+  assert.equal(a.plan.payload.denyBinding.rootPins.length,3);
+  assert.deepEqual(mediaIndex({tables:a.tables}).map(f=>f.sha256),[audio.sha256]);
+  assert.deepEqual(mediaIndex({tables:arcRemoveReceipt(a.tables,a.receipt.key)}).map(f=>f.sha256),[audio.sha256]);
+  assert.throws(()=>mediaIndex({tables:{...a.tables,v2_plans:[]}}),e=>e.code==='BACKUP_CHILD_RECEIPT_ORPHAN');
+  assert.throws(()=>mediaIndex({tables:{...a.tables,iam_download_bindings:[]}}),e=>e.code==='BACKUP_CHILD_IAM_BINDING');
+  const bad={...a.receipt,fingerprint:hash('d')};
+  assert.throws(()=>mediaIndex({tables:arcReplaceReceipt(a.tables,bad)}),e=>e.code==='BACKUP_CHILD_RECEIPT');
+  if(!reuse)assert.throws(()=>mediaIndex({tables:arcRemoveReceipt(a.tables,a.transferReceiptId)}),
+   e=>e.code==='BACKUP_ARCHIVE_TRANSFER');
+  // Real valid plan remains stored. Forge an otherwise full-shaped parent
+  // receipt using this child's operation/hash: it must hit promotion guard.
+  const p=a.plan.payload,fullKey='v2-install:'+digest([['u','i',1],p.operationId]);
+  const full={key:fullKey,fingerprint:digest({scope:p.scope,operationId:p.operationId,
+   planHash:a.plan.plan_hash,transferReceiptId:a.transferReceiptId,localCommit:{pin:p.pin,files:p.meta.files,atomicCommit:true}}),
+   payload:{source:'authoritative-sql',status:'INSTALLED',receiptId:fullKey,operationId:p.operationId,
+    planHash:a.plan.plan_hash,pin:p.pin,transferReceiptId:a.transferReceiptId,localEvidence:'client-reported-atomic-commit'}};
+  assert.throws(()=>mediaIndex({tables:arcAddReceipt(a.tables,full)}),e=>e.code==='BACKUP_CHILD_PARENT_PROMOTION');
+  const alias={...full,key:'v2-course-installed:'+hash('a')};
+  assert.throws(()=>mediaIndex({tables:arcAddReceipt(a.tables,alias)}),e=>e.code==='BACKUP_CHILD_PARENT_PROMOTION');
+ }
 });
