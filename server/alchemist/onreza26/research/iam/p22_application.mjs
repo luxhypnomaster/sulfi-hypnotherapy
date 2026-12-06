@@ -28,6 +28,7 @@ for(const a of ['capabilities','upload-plan','download-plan','course-admit','pre
  const write=['upload-plan','prepare','publish'].includes(a);
  add('content/v2/'+a,'content',a,write?'admin':'ordinary',write,a==='upload-plan'?2*1024*1024:32768);
 }
+add('content/v2/child-admit','content','child-admit','ordinary',false,32768,true);
 add('content/v2/cascade-preview','content','cascade-preview','admin',false,32768);
 for(const a of ['admit','ingest','read'])add('completion/v1/'+a,'completion',a,'ordinary',false,32768,true);
 for(const a of ['submit','status','run'])add('capsules/v2/'+a,'capsule',a,'admin');
@@ -94,6 +95,8 @@ export function createP22Application({repository,catalog,rolePublication,stepUp,
   // Routes requiring a proof are single-transaction effects.
   const scoped={
    clock,googleAudience,ownerSubjects:new Set(ownerSubjects),adminV1:true,iamLookupKey:null,
+   // Explicitly closed until B03, exact denial writer and archive acceptance.
+   childEffectsEnabled:false,
    async transaction(fn){
     if(consume&&consumed)fail('IAM_STEP_UP_REUSE_DENIED',403);
     const out=await repository.transaction(async c=>{
@@ -137,7 +140,7 @@ export function createP22Application({repository,catalog,rolePublication,stepUp,
    event(c,key,version,payload){return PostgresRepository.prototype.event.call(this,c,key,version,payload);},
    inject(){}, // no failure injection in application composition
   };
-  scoped.r1=createR1Operations({claims,clock,guardUpload:async(c,a)=>{
+  scoped.r1=createR1Operations({claims,clock,resolveChild:(c,p)=>content.resolveChildBinding(c,p),guardUpload:async(c,a)=>{
    if(!active.has(c)||a.product!=='MASTER'||!['OWNER','ADMIN'].includes(a.role))denied();
    if(route.proof==='upload'&&!consume)proofRequired();
    // Only admin/mixed routes can obtain upload authority. Ordinary download

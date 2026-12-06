@@ -11,7 +11,7 @@ const key=(a,op)=>[a.uid,a.iid,op];
 
 // Internal request-bound adapter. Initial binding is called only by the
 // existing package/plan creator AFTER its original ACL/graph/storage checks.
-export function createR1Operations({claims,clock,guardUpload}){
+export function createR1Operations({claims,clock,guardUpload,resolveChild=null}){
  if(typeof guardUpload!=='function')throw Error('IAM_OPERATION_GUARD_REQUIRED');
  function actor(a){if(a?.uid!==claims.sub||a.iid!==claims.iid||a.sid!==claims.sid||a.roleVersion!==claims.rv||a.product!==claims.product)deny();}
  async function packet(c,a,op){
@@ -48,12 +48,12 @@ export function createR1Operations({claims,clock,guardUpload}){
   if(digest(actual)!==digest(b))deny();
   return b;
  }
- async function bindDownload(c,a,op){actor(a);return bindOrdinaryDownload(c,claims,op,clock(),async()=>true);}
+ async function bindDownload(c,a,op){actor(a);return bindOrdinaryDownload(c,claims,op,clock(),async()=>true,resolveChild);}
  async function assertDownload(c,a,op,pins={}){
   actor(a);
   const b=await one(c,'SELECT manifest_hash,plan_hash FROM '+S+'iam_download_bindings WHERE (uid,iid,operation_id)=($1,$2,$3) FOR SHARE',key(a,op));
   if(!b||pins.manifestHash!==undefined&&pins.manifestHash!==b.manifest_hash||pins.planHash!==undefined&&pins.planHash!==b.plan_hash)deny();
-  return assertOrdinaryDownload(c,claims,{operationId:op,manifestHash:b.manifest_hash,planHash:b.plan_hash},clock());
+  return assertOrdinaryDownload(c,claims,{operationId:op,manifestHash:b.manifest_hash,planHash:b.plan_hash},clock(),resolveChild);
  }
  async function archivedDownload(c,a,op,manifestHash){
   const pin=await assertDownload(c,a,op,{manifestHash});

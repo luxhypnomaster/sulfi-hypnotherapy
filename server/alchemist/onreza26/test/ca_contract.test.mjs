@@ -860,3 +860,26 @@ test('C-B/V1 incomplete history or missing receipt cannot release an authoritati
  assert.equal(courseLineageHistory([{id:h.snapshotId,scope:s.scope,sha:h.snapshotHash,payload:s}],
   {...h,catalogRevision:2},'course'),null);
 });
+
+import {selectiveCapsuleManifest} from '../core/capsule_models.mjs';
+import {childProjectionBinding,childRequest} from '../core/capsule_meta_v2.mjs';
+test('C-B V3 selective child: exact track identity and no private or parent records',()=>{
+ const x=cbProjection(),target=x.facts.nodes.find(n=>n.ref.type==='track').ref;
+ const child=selectiveCapsuleManifest(x.meta.manifest,x.meta.files,target);
+ assert.equal(child.manifest.scope,'catalog-selection');
+ assert.equal(child.manifest.records.session_templates.length,0);
+ assert.equal(child.manifest.records.content_revisions.length,0);
+ assert.equal(child.manifest.records.audio_assets.length,1);
+ assert.deepEqual(child.facts.nodes.map(n=>n.ref),[target]);
+ assert.deepEqual(child.files,x.meta.files);
+ assert.throws(()=>selectiveCapsuleManifest(x.meta.manifest,x.meta.files,{...target,sha256:hash('e')}));
+});
+test('C-B V3 nested-only node cannot acquire a synthetic ROOT authorization',()=>{
+ const x=cbProjection(),target=x.next.snapshot.nodes.find(n=>n.ref.type==='track');
+ const pin={contentId:x.item.contentId,revisionId:x.item.revisionId,sha256:x.item.sha256,closureHash:x.item.capsuleV2.closureHash};
+ const q={scope:x.base.scope,requestId:'child-one',snapshotId:x.baseHead.snapshotId,
+  projectionId:x.next.head.snapshotId,parentPin:pin,node:target.ref,subgraphHash:target.subgraphHash,present:[]};
+ assert.equal(childRequest(q),q);
+ assert.throws(()=>childProjectionBinding(x.baseHead,x.base,x.next,x.meta,q),e=>e.code==='V2_CHILD_MAPPING_REQUIRED');
+ assert.throws(()=>childRequest({...q,node:{...target.ref,type:'course'}}));
+});

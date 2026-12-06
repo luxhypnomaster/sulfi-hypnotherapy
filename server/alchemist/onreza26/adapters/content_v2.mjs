@@ -1,6 +1,6 @@
 import {digest,validateSnapshot,buildCatalogProjectionV2} from '../core/contracts.mjs';
 import {courseEntry} from '../core/course.mjs';
-import {blobFile,capability,descriptorFields,descriptorValid,exactPin,fields,inspectMeta,same,sha} from '../core/capsule_meta_v2.mjs';
+import {blobFile,capability,descriptorFields,descriptorValid,exactPin,fields,inspectMeta,same,sha,childCapability,childRequest,childProjectionBinding} from '../core/capsule_meta_v2.mjs';
 import {identifier,packageMediaReceiptKey,packageScope,revisionId} from '../core/package_manifest.mjs';
 import {metadataProjection,metadataRevision,parseProjectionEditorial,assertEditorialRefs,projectionRefKey,qualifiedProjectionSource} from '../core/catalog_metadata.mjs';
 import {capsuleProjectionFacts,cascadeAffectedRoots} from '../core/capsule_models.mjs';
@@ -275,6 +275,12 @@ export class ContentV2 {
   });
  }
  #view(row) {
+  if(row.payload.child){
+   const p=row.payload;
+   return {capability:childCapability,operationId:p.operationId,direction:p.direction,scope:p.scope,
+    snapshotId:p.snapshotId,projectionId:p.projectionId,expiresAt:p.expiresAt*1000,
+    planHash:row.plan_hash,durable:true,child:p.child,missing:p.missing,reused:p.reused,transfer:p.transfer};
+  }
   const {actor,expiresAt,course,versions,locators,...view}=row.payload;
   const {previous,...courseView}=course??{};
   return {...view,expiresAt:expiresAt*1000,course:course?courseView:null,planHash:row.plan_hash,...(this.repository.r1&&row.payload.direction==='download'?{durable:true}:{})};
@@ -301,6 +307,98 @@ export class ContentV2 {
   await this.#saveBinding(db,p.scope,file,driveId,version);
  }
 
+ async #childContext(db,q){
+  // Child effects are not enabled in the production composition until
+  // independent current deny/effect and archive gates have been accepted.
+  if(this.repository.childEffectsEnabled!==true||!this.repository.r1)fail('V2_CHILD_EFFECT_HOLD',409);
+  const head=await this.#head(db,q.scope,{expected:q.snapshotId});
+  if(!head)fail('V2_CHILD_MAPPING_REQUIRED',409);
+  const snapshot=await this.#snapshot(db,head);
+  const projection=await this.repository.readCatalogProjectionCompanion(db,head);
+  if(!projection)fail('V2_CHILD_MAPPING_REQUIRED',409);
+  const meta=await this.#meta(db,q.scope,q.parentPin);
+  return {...childProjectionBinding(head,snapshot,projection,meta,q),meta};
+ }
+ // Called inside every existing R1 binding/lookup/transfer transaction.
+ // Re-resolve the exact current projection, rather than trusting saved hints.
+ async resolveChildBinding(db,p){
+  if(!p?.child||!same(p.pin,p.child.parentPin)||p.direction!=='download'||p.course!==null)
+   fail('V2_CHILD_MAPPING_REQUIRED',409);
+  const q={scope:p.scope,snapshotId:p.snapshotId,projectionId:p.projectionId,
+   parentPin:p.pin,node:p.child.node,subgraphHash:p.child.subgraphHash};
+  const verified=await this.#childContext(db,q);
+  if(!same(verified.meta,p.meta)||!same(verified.child,p.child)||
+     !same(verified.denyBinding,p.denyBinding))fail('V2_CHILD_MAPPING_REQUIRED',409);
+  const partition=[...p.missing,...p.reused].sort((a,b)=>a.sha256.localeCompare(b.sha256));
+  if(!same(partition,p.child.files)||
+     !same(Object.keys(p.locators).sort(),p.child.files.map(f=>f.sha256).sort()))fail('V2_PLAN_INTEGRITY',409);
+  const manifest={schemaVersion:1,root:ref(p.pin),files:p.missing.map(blobFile)};
+  const transfer=p.missing.length?{operationId:p.operationId,direction:'download',
+   snapshotId:p.snapshotId,manifestHash:digest(manifest),manifest}:null;
+  if(!same(p.transfer,transfer))fail('V2_PLAN_INTEGRITY',409);
+  return verified.denyBinding;
+ }
+ async #childAdmit(claims,body){
+  const q=childRequest(body);
+  return this.repository.transaction(async db=>{
+   const actor=await this.#actor(db,claims,false);
+   if(actor.product!=='CLIENT'||actor.role!=='CLIENT'||!actor.durableR1||
+      this.repository.childEffectsEnabled!==true)fail('V2_CHILD_EFFECT_HOLD',409);
+   const operationId='p22-v2-'+digest([installOwner(actor),'child-download',q.requestId]);
+   const old=(await db.query('SELECT fingerprint FROM p22_stage26.v2_plans WHERE (uid,iid,operation_id)=($1,$2,$3)',keyOf(actor,operationId))).rows[0];
+   if(old){
+    if(old.fingerprint!==digest(q))fail('IDEMPOTENCY_CONFLICT',409);
+    const row=await this.#load(db,actor,operationId);
+    if(!row.payload.child)fail('V2_PLAN_INTEGRITY',409);
+    await this.#stillCurrent(db,row);return this.#view(row);
+   }
+   const {meta,child,denyBinding}=await this.#childContext(db,q);
+   const locators={},missing=[],reused=[],expiresAt=this.repository.clock()+packageTtlSec;
+   const present=new Map(q.present.map(f=>[f.sha256,f]));
+   for(const f of child.files){
+    locators[f.sha256]=await this.#available(db,q.scope,f,{checkStorage:!same(present.get(f.sha256),f)});
+    (same(present.get(f.sha256),f)?reused:missing).push(f);
+   }
+   let transfer=null;
+   if(missing.length){
+    const manifest={schemaVersion:1,root:ref(q.parentPin),files:missing.map(blobFile)};
+    transfer={operationId,direction:'download',snapshotId:q.snapshotId,manifestHash:digest(manifest),manifest};
+    await this.admission.admitV2(db,actor,transfer,expiresAt);
+   }
+   const payload={capability:childCapability,operationId,direction:'download',scope:q.scope,snapshotId:q.snapshotId,
+    projectionId:q.projectionId,actor:owner(actor),expiresAt,pin:q.parentPin,meta,course:null,
+    child,denyBinding,missing,reused,transfer,locators};
+   const planHash=digest(payload);
+   await db.query('INSERT INTO p22_stage26.v2_plans(uid,iid,operation_id,fingerprint,plan_hash,payload,role_version,installation_generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
+    [...keyOf(actor,operationId),digest(q),planHash,payload,actor.roleVersion,actor.installationGeneration]);
+   await this.repository.r1.bindDownload(db,actor,operationId);
+   return this.#view({plan_hash:planHash,payload});
+  });
+ }
+ async #finishChild(db,actor,row,q,action){
+  const p=row.payload,ch=p.child;
+  if(action!=='install'||actor.product!=='CLIENT'||actor.role!=='CLIENT'||!actor.durableR1||
+     !same(q.localCommit,{parentPin:ch.parentPin,node:ch.node,subgraphHash:ch.subgraphHash,files:ch.files,atomicCommit:true}))
+   fail('V2_CHILD_COMMIT_MISMATCH',409);
+  await this.#stillCurrent(db,row);
+  const transferReceiptId=p.transfer?packageMediaReceiptKey(actor,p.operationId):null;
+  if(q.transferReceiptId!==transferReceiptId)fail('V2_TRANSFER_RECEIPT_REQUIRED',409);
+  if(p.transfer){
+   const closed=await receipt(db,transferReceiptId);
+   if(closed?.fingerprint!==p.transfer.manifestHash||!same(closed.payload,
+    {receiptId:transferReceiptId,operationId:p.operationId,manifestHash:p.transfer.manifestHash,
+     direction:'download',files:p.missing.length,verified:true}))fail('V2_TRANSFER_RECEIPT_REQUIRED',409);
+  }
+  for(const f of ch.files)await this.#assertPlanBinding(db,p,f);
+  const key='v2-child-install:'+digest([installOwner(actor),p.operationId]);
+  const payload={source:'authoritative-sql',status:'CHILD_INSTALLED',receiptId:key,operationId:p.operationId,
+   planHash:row.plan_hash,parentPin:ch.parentPin,node:ch.node,subgraphHash:ch.subgraphHash,
+   transferReceiptId,localEvidence:'client-reported-atomic-commit'};
+  const old=await receipt(db,key);
+  if(old){if(old.fingerprint!==digest(q)||!same(old.payload,payload))fail('IDEMPOTENCY_CONFLICT',409);return old.payload;}
+  await insertReceipt(db,key,digest(q),payload);
+  return payload;
+ }
  async #finish(claims,q,action) {
   const install=action==='install', publish=action==='publish',cascade=publish&&q.schemaVersion===2;
   if (!fields(q,'scope','operationId','planHash','transferReceiptId',...(install?['localCommit']:publish?['requestId','expectedRevision',...(cascade?['schemaVersion','expectedSnapshotId','cascadeHash']:[])]:[])) ||
@@ -311,6 +409,7 @@ export class ContentV2 {
   return this.repository.transaction(async db=>{
    const actor=await this.#actor(db,claims,!install),row=await this.#load(db,actor,q.operationId),p=row.payload;
    if (row.plan_hash!==q.planHash || (install?'download':'upload')!==p.direction || q.scope!==p.scope) fail('V2_PLAN_MISMATCH',409);
+   if(p.child)return this.#finishChild(db,actor,row,q,action);
    const key=publish?'v2-publish:'+digest([owner(actor),q.requestId]) : `v2-${action}:`+digest([install?installOwner(actor):owner(actor),p.operationId]);
    const prior=await receipt(db,key);
    if (prior) {
@@ -664,6 +763,7 @@ export class ContentV2 {
   try {
    if (['upload-plan','download-plan','course-admit'].includes(action)) return await this.#plan(claims,q,action==='upload-plan'?'upload':'download',action==='course-admit');
    if(action==='cascade-preview')return await this.#cascadePreview(claims,q);
+   if(action==='child-admit')return await this.#childAdmit(claims,q);
    return await this.#finish(claims,q,action);
   } catch (error) {if (serial(error)) fail('V2_CONCURRENT_WRITE',409);throw error;}
  }

@@ -55,7 +55,7 @@ async function notDenied(c,pins){
 // the exact package/plan and its full entitlement/closure/storage checks.
 // authorizeInitial is a mandatory server-owned authorization callback, not a
 // client assertion. Never invoke this to silently upgrade a legacy admission.
-export async function bindOrdinaryDownload(c,claims,operationId,now,authorizeInitial){
+export async function bindOrdinaryDownload(c,claims,operationId,now,authorizeInitial,resolveChild=null){
  if(!identifier(operationId)||typeof authorizeInitial!=='function')deny();
  await assertBoundSession(c,claims,now);
  const p=await rows(c,claims,operationId);
@@ -70,6 +70,7 @@ export async function bindOrdinaryDownload(c,claims,operationId,now,authorizeIni
     digest(snapshot.payload)!==snapshot.sha||head.payload.snapshotHash!==snapshot.sha)deny();
  if(await authorizeInitial(c,{claims,operationId,snapshotId:p.snapshotId})!==true)deny();
  await notDenied(c,p);
+ await notDeniedChild(c,claims,p,resolveChild);
  await c.query(`INSERT INTO p22_stage26.iam_download_bindings
  (uid,iid,operation_id,package_operation_id,plan_operation_id,snapshot_id,manifest_hash,plan_hash,trust_revision,
  user_generation,installation_generation,key_version,admitted_at)
@@ -82,7 +83,7 @@ export async function bindOrdinaryDownload(c,claims,operationId,now,authorizeIni
 // ordinary download. Current security fences and exact file/range are mandatory.
 // Use inside the byte-delivery transaction; actual transport and storage
 // locator/hash verification remain required. Not a portable URL or bearer.
-export async function assertOrdinaryDownload(c,claims,{operationId,manifestHash=null,planHash=null,file=null},now){
+export async function assertOrdinaryDownload(c,claims,{operationId,manifestHash=null,planHash=null,file=null},now,resolveChild=null){
  if(!identifier(operationId))deny();
  await assertBoundSession(c,claims,now);
  const b=await one(c,'SELECT * FROM '+S+'iam_download_bindings WHERE (uid,iid,operation_id)=($1,$2,$3) FOR SHARE',[claims.sub,claims.iid,operationId]);
@@ -92,6 +93,7 @@ export async function assertOrdinaryDownload(c,claims,{operationId,manifestHash=
  const x=await security(c,claims);
  if(!['trust_revision','user_generation','installation_generation','key_version'].every(k=>equal(b[k],x[k])))deny();
  await notDenied(c,p);
+ await notDeniedChild(c,claims,p,resolveChild);
  if(file!==null){
   const {contentId,revisionId:revision,sha256,byteLength,offset,length}=file;
   const descriptor=p.packet?.manifest.manifest.files.find(f=>f.contentId===contentId&&f.revisionId===revision&&f.sha256===sha256&&f.byteLength===byteLength);
@@ -139,4 +141,22 @@ export async function assertCompletionReadPins(c,claims,pinSets,now){
      p.files.some(f=>!sha(f)))deny('COMPLETION_PROOF_REQUIRED');
   await notDenied(c,p);
  }
+}
+
+async function notDeniedChild(c,claims,p,resolveChild){
+ if(!p.plan?.payload?.child)return;
+ if(claims.product!=='CLIENT'||typeof resolveChild!=='function')deny('V2_CHILD_AUTHORITY_REQUIRED');
+ const fence=await one(c,"SELECT recovery_status FROM "+S+"iam_security_state WHERE scope='global' FOR SHARE",[]);
+ if(fence?.recovery_status!=='READY')deny('IAM_RECOVERY_CLOSED');
+ const payload=p.plan.payload;
+ const binding=await resolveChild(c,payload);
+ if(!binding||digest(binding)!==digest(payload.denyBinding)||
+    !Array.isArray(binding.snapshotHashes)||!binding.snapshotHashes.includes(p.snapshotId.slice(7))||
+    !Array.isArray(binding.rootPins)||!binding.rootPins.some(r=>r.sha256===p.rootHash)||
+    !Array.isArray(binding.blobHashes)||
+    [...binding.snapshotHashes,...binding.rootPins.map(r=>r.sha256),...binding.blobHashes].some(h=>!sha(h)))
+  deny('V2_CHILD_MAPPING_REQUIRED');
+ const row=await one(c,"SELECT 1 FROM "+S+"iam_content_denials WHERE (pin_kind='SNAPSHOT' AND pin_hash=ANY($1::text[])) OR (pin_kind='ROOT' AND pin_hash=ANY($2::text[])) OR (pin_kind='BLOB' AND pin_hash=ANY($3::text[])) LIMIT 1",
+  [binding.snapshotHashes,binding.rootPins.map(r=>r.sha256),binding.blobHashes]);
+ if(row)deny('IAM_CONTENT_SECURITY_DENIED');
 }

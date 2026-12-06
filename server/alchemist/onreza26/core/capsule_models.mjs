@@ -468,3 +468,44 @@ export function cascadeAffectedRoots(current,contentId,oldFacts,newFacts){
  if(!affected.some(i=>i.contentId===contentId))hold();
  return affected;
 }
+
+// Select only immutable models reachable in the already verified parent META.
+ // Rebuild and compare exact identities before exporting a child manifest.
+ // No retained history, unrelated rows, private tables or original origins.
+export function selectiveCapsuleManifest(manifest,descriptors,node){
+ const full=capsuleProjectionFacts(manifest,descriptors);
+ const byRef=new Map(full.nodes.map(n=>[projectionKey(n.ref),n]));
+ const selected=new Set();
+ const walk=ref=>{
+  const k=projectionKey(ref),n=byRef.get(k);
+  if(!n)projectionHold();
+  if(selected.has(k))return;
+  selected.add(k);
+  for(const d of n.dependencies)walk(d);
+ };
+ walk(node);
+ const {projectionRecords}=buildCapsuleGraph(manifest,
+  new Map(descriptors.map(f=>[f.sha256,f.byteLength])),{projection:true});
+ const records=Object.fromEntries(tables.map(t=>[t,[]])),hashes=new Set();
+ for(const r of projectionRecords){
+  if(!selected.has(projectionKey(projectionRef(r.key))))continue;
+  const {key,payload}=r;
+  // Do not export a lineage reference whose disclosure is unqualified.
+  if(payload.parentRevision||payload.parent)projectionHold();
+  if(key.type==='track'){
+   records.audio_assets.push(payload);hashes.add(payload.contentHash);
+  }else records[key.type==='module'?'module_definitions':'session_templates']
+   .push({id:key.logicalId,payload:JSON.stringify(payload)});
+ }
+ const files=descriptors.filter(f=>hashes.has(f.sha256));
+ const body={format:'sulfi-capsule',schema:1,databaseSchema:9,scope:'catalog-selection',
+  records,files:files.map(f=>({path:'blobs/'+f.sha256,sha256:f.sha256,bytes:f.byteLength})),
+  dependencies:records.audio_assets.map(r=>r.id).sort()};
+ const projected={...body,id:digest(body)};
+ const facts=capsuleProjectionFacts(projected,files);
+ const original=full.nodes.filter(n=>selected.has(projectionKey(n.ref)));
+ if(facts.roots.length!==1||projectionKey(projectionRef(facts.roots[0]))!==projectionKey(node)||
+    digest(facts.nodes.toSorted((a,b)=>lexical(projectionKey(a.ref),projectionKey(b.ref))))!==
+    digest(original.toSorted((a,b)=>lexical(projectionKey(a.ref),projectionKey(b.ref)))))projectionHold();
+ return {manifest:projected,files,facts};
+}
