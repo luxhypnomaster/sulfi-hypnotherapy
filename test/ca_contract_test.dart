@@ -236,7 +236,7 @@ void main() {
     };
     final verified = ProgramOverallRatingV2.verify(rating,digest22(rating),
         expectedProgramId:'p', expectedEpoch:'epoch');
-    expect(publicOverallLabelV2(verified),'5,0 · N=1');
+    expect(publicOverallLabelV2(verified),'5,0 · N=1 · предварительно');
     expect(publicOverallLabelV2(null),'Нет данных');
     expect(publicOverallLabel22({'n':1,'mean':5}),'Недостаточно оценок');
     expect(() => ProgramOverallRatingV2.verify(rating,digest22(rating),

@@ -152,7 +152,8 @@ class ProgramOverallRatingV2 {
   double? get mean => count == 0 ? null : scoreSum / count;
   String get label => count == 0
       ? 'Нет оценок'
-      : "${mean!.toStringAsFixed(1).replaceAll('.', ',')} · N=$count";
+      : "${mean!.toStringAsFixed(1).replaceAll('.', ',')} · N=$count"
+          "${count == 1 ? ' · предварительно' : ''}";
 }
 
 /// Unknown is distinct from a verified zero-vote aggregate.
