@@ -144,8 +144,6 @@ class DiaryHomeBoard extends StatelessWidget {
           child: ListenableBuilder(
             listenable: diary!,
             builder: (context, _) {
-              final workspace = diary!.authorWorkspace;
-              final current = workspace ? null : diary!.currentEntry;
               return Semantics(
                 label: 'Дневник',
                 button: true,
@@ -154,6 +152,11 @@ class DiaryHomeBoard extends StatelessWidget {
                   key: const Key('home-diary'),
                   behavior: HitTestBehavior.translucent,
                   onTap: () async {
+                    // Evaluate at tap time: the active publication/account may
+                    // have changed since the last frame. Do not advance rotation.
+                    final current = diary!.authorWorkspace
+                        ? null
+                        : diary!.relevantHomeEntry;
                     await Navigator.push<void>(
                       context,
                       MaterialPageRoute(
@@ -162,7 +165,6 @@ class DiaryHomeBoard extends StatelessWidget {
                             : DiaryReader(entry: current, diary: diary!),
                       ),
                     );
-                    if (!workspace) diary!.rotateHome();
                   },
                   child: const SizedBox.expand(),
                 ),

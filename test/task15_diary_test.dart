@@ -177,11 +177,33 @@ void main() {
       expect(d.currentEntry?.id, 'h1');
       d.rotateHome();
       expect(d.currentEntry?.id, 'n1');
+      expect(d.relevantHomeEntry?.id, 'h1');
+      expect(d.currentEntry?.id, 'n1');
     } finally {
       d.dispose();
       await f.close();
     }
   });
+  test('APP home diary sticker ranks active unread publications independently', () {
+    final now = DateTime.utc(2026, 11, 9);
+    final normal = entry15('normal', day: 8);
+    final high = entry15('high', high: true, day: 7);
+    final urgent = DiaryPublication.of(entry15('urgent', day: 3))
+        .changed(urgent: true)
+        .apply(entry15('urgent', day: 3));
+    final expired = DiaryPublication.of(entry15('expired', high: true, day: 8))
+        .changed(urgent: true, validUntil: now)
+        .apply(entry15('expired', high: true, day: 8));
+    final closed = DiaryPublication.of(entry15('closed', high: true, day: 8))
+        .changed(urgent: true, authorClosed: true)
+        .apply(entry15('closed', high: true, day: 8));
+    final entries = [normal, high, urgent, expired, closed];
+    expect(diaryRelevantEntry(entries, now, (_) => false)?.id, 'urgent');
+    expect(diaryRelevantEntry(entries, now, (e) => e.id == 'urgent')?.id, 'high');
+    expect(diaryRelevantEntry(entries, now, (_) => true), isNull);
+    expect(diaryRotation(entries, now, (_) => false).first.id, 'normal');
+  });
+
   test('LEGACY DAY real heard intervals need EOF, seek jump not completion; persisted partial and mixed both media', () async {
     final f = await Fixture15.open();
     final r = DiaryReadStore(f.db, readerId: 'reader', localOnly: false);

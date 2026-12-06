@@ -88,6 +88,28 @@ class DiaryPublication {
   );
 }
 
+/// Selection for the home diary sticker, independent of carousel position.
+/// Keep the existing active/unread eligibility; priority is urgency, then
+/// high priority, then latest activation. ID is only a deterministic tie break.
+DiaryEntry? diaryRelevantEntry(
+  Iterable<DiaryEntry> entries,
+  DateTime now,
+  bool Function(DiaryEntry) isRead,
+) {
+  final eligible = entries
+      .where((e) => DiaryPublication.of(e).active(e, now) && !isRead(e))
+      .toList();
+  eligible.sort((a, b) {
+    final pa = DiaryPublication.of(a);
+    final pb = DiaryPublication.of(b);
+    if (pa.urgent != pb.urgent) return pa.urgent ? -1 : 1;
+    if (pa.highPriority != pb.highPriority) return pa.highPriority ? -1 : 1;
+    final n = pb.activatedAt.compareTo(pa.activatedAt);
+    return n != 0 ? n : a.id.compareTo(b.id);
+  });
+  return eligible.isEmpty ? null : eligible.first;
+}
+
 /// Stable order: newest activation first, then high/normal alternation; ties by ID.
 /// Cursor advances explicitly, never during widget build.
 List<DiaryEntry> diaryRotation(
