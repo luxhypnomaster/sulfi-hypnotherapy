@@ -155,7 +155,9 @@ class _Course22DraftsState extends State<Course22Drafts> {
   }
 
   Future<void> open([String? id]) async {
-    if (busy || !sameAccount) return;
+    // CLIENT may keep existing personal courses, but cannot create new ones
+    // through this navigation. MASTER's course editor remains unchanged.
+    if (busy || !sameAccount || (personal && id == null)) return;
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -236,6 +238,11 @@ class _Course22DraftsState extends State<Course22Drafts> {
               },
               child: const Text('Добавить курс'),
             ),
+            if (personal && drafts.isNotEmpty && widget.onAddCourse != null)
+              TextButton(
+                onPressed: busy ? null : () => setState(() => showPlan = false),
+                child: const Text('Личные курсы'),
+              ),
             Expanded(
               child: plan.isEmpty
                   ? const Center(child: Text('В плане пока нет курсов.'))
@@ -283,10 +290,15 @@ class _Course22DraftsState extends State<Course22Drafts> {
               child: ListView(
                 children: [
                   if (widget.libraryHeader != null) widget.libraryHeader!,
-                  if (!widget.libraryView)
+                  if (personal && widget.libraryView)
+                    TextButton(
+                      onPressed: busy ? null : () => setState(() => showPlan = true),
+                      child: const Text('Мои курсы'),
+                    ),
+                  if (!widget.libraryView && !personal)
                     FilledButton(
                       onPressed: busy ? null : () => open(),
-                      child: Text(personal ? 'Создать свой курс' : 'Создать курс'),
+                      child: const Text('Создать курс'),
                     ),
                   if (widget.libraryView && drafts.isEmpty && !busy)
                     const ListTile(title: Text('Личных курсов пока нет')),
