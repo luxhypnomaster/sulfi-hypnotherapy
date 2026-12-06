@@ -157,6 +157,70 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     await c.reload();
   });
+  Future<void> _activePrograms() {
+    // Preserve MASTER and legacy navigation. No new official READY state.
+    if (!c.policy.clientEdition || c.capsules == null) return _templates();
+    return _run(() async {
+      final owner = c.transferOwner;
+      final generation = c.diary?.api?.identityGeneration ?? 0;
+      bool current() => mounted && owner == c.transferOwner &&
+          generation == (c.diary?.api?.identityGeneration ?? 0);
+      await c.flush();
+      if (!current()) return;
+      final available = <SessionTemplate>[];
+      for (final template in c.templates.toList()) {
+        if (!current()) return;
+        if (await localHomeProgramAvailable(c, template)) available.add(template);
+      }
+      if (!current()) return;
+      if (available.isEmpty) {
+        // Existing ordinary library, not the personal plan or a new picker
+        // that could falsely admit unqualified official content.
+        await Navigator.push<void>(context, MaterialPageRoute(
+          builder: (_) => ProductLibraryScreen(
+            controller: c, player: widget.player, initialProgramTab: true),
+        ));
+        if (current()) await c.reload();
+        return;
+      }
+      final selected = await showDialog<SessionTemplate>(
+        context: context,
+        builder: (dialogContext) => SimpleDialog(
+          title: const Text('Локальные программы'),
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+              child: Text('Проверка аудио перед запуском.'),
+            ),
+            for (final template in available)
+              SimpleDialogOption(
+                key: ValueKey('home-local-program-${template.id}'),
+                onPressed: () => Navigator.pop(dialogContext, template),
+                child: Text(template.name),
+              ),
+          ],
+        ),
+      );
+      if (selected == null || !current()) return;
+      Future<bool> validate() async {
+        if (!current()) return false;
+        final actual = c.templates.where((t) => t.id == selected.id).firstOrNull;
+        if (actual == null ||
+            actual.version != selected.version ||
+            actual.plan.fingerprint != selected.plan.fingerprint) return false;
+        final eligible = await localHomeProgramAvailable(c, actual);
+        return eligible && current() &&
+            c.templates.any((t) => t.id == actual.id &&
+                t.version == actual.version &&
+                t.plan.fingerprint == actual.plan.fingerprint &&
+                t.origin == actual.origin &&
+                t.parentRevision == null) &&
+            !c.policy.isCatalogOriginal('template', actual.id);
+      }
+      await loadTemplateSafely(context, c, selected, validateSelection: validate);
+    });
+  }
+
   Future<void> _history({String? selectedId}) async {
     SessionRun? repeat;
     await _run(() async {
@@ -268,6 +332,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       busy: _busy,
       onStructure: () => _run(_structure),
       onTemplates: _templates,
+      onActiveProgram: _activePrograms,
       onLibrary: _library,
       onHistory: _history,
       onNotes: _notes,

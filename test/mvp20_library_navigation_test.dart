@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sulfi_hypnotherapy/models/session_plan.dart';
 import 'package:sulfi_hypnotherapy/models/ratings22.dart';
 import 'package:sulfi_hypnotherapy/services/course22_plan_store.dart';
 import 'package:sulfi_hypnotherapy/ui/alchemist_store_screen.dart';
@@ -60,6 +61,7 @@ void main() {
       await io15(t);
       expect(find.text('Личный тестовый курс'), findsOneWidget);
       expect(find.text('0 из 1 завершено'), findsOneWidget);
+      expect(find.text('Аннотация курса'), findsOneWidget);
 
       await t.tap(find.text('Добавить курс'));
       await io15(t);
@@ -84,6 +86,52 @@ void main() {
       expect(find.byType(LibraryScreen), findsOneWidget);
       expect(f.c.templates.map((p) => p.id), [program.id]);
       expect(await t.runAsync(plan.load), ['library-course']);
+      expect(t.takeException(), isNull);
+    } finally {
+      await t.pumpWidget(const SizedBox());
+      await t.runAsync(f.close);
+    }
+  });
+
+  testWidgets('CA W01 active program is separate from personal plan; absent local candidates open programs showcase', (t) async {
+    final f = (await t.runAsync(() => Fixture15.open(client: true)))!;
+    try {
+      await show15(t, f, HomeScreen(controller: f.c, player: f.player));
+      await t.tap(find.byKey(const Key('active-template')));
+      await io15(t);
+      expect(find.byType(ProductLibraryScreen), findsOneWidget);
+      expect(find.text('Официальные программы'), findsOneWidget);
+      expect(find.byType(PersonalLibraryScreen), findsNothing);
+      Navigator.of(t.element(find.byType(ProductLibraryScreen))).pop();
+      await io15(t);
+
+      final good = (await t.runAsync(() => f.c.saveAsTemplate('Локальная пауза', '',
+        plan: SessionPlan(steps: const [
+          SessionStep(id: 'pause', kind: StepKind.silence, title: 'Пауза', durationMs: 1000),
+        ]))))!;
+      final missing = (await t.runAsync(() => f.c.saveAsTemplate('Нет аудио', '',
+        plan: SessionPlan(steps: const [
+          SessionStep(id: 'missing', kind: StepKind.audio, title: 'Нет файла',
+              audioAssetId: 'absent', durationMs: 1000),
+        ]))))!;
+      await io15(t);
+      await t.tap(find.byKey(const Key('active-template')));
+      await io15(t);
+      expect(find.text('Локальные программы'), findsOneWidget);
+      expect(find.byKey(ValueKey('home-local-program-${good.id}')), findsOneWidget);
+      expect(find.byKey(ValueKey('home-local-program-${missing.id}')), findsNothing);
+      await t.tap(find.byKey(ValueKey('home-local-program-${good.id}')));
+      await io15(t);
+      // A modified existing draft must still use the existing confirmation.
+      if (find.text('Переключить без сохранения').evaluate().isNotEmpty) {
+        await t.tap(find.text('Переключить без сохранения'));
+        await io15(t);
+      }
+      expect(f.c.draft.baseTemplateId, good.id);
+      final nav = find.byKey(const Key('home-navigation'));
+      await t.tap(find.descendant(of: nav, matching: find.text('Моё')));
+      await io15(t);
+      expect(find.byType(PersonalLibraryScreen), findsOneWidget);
       expect(t.takeException(), isNull);
     } finally {
       await t.pumpWidget(const SizedBox());

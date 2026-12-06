@@ -33,6 +33,7 @@ Future<SessionTemplate?> saveTemplateDialog(
   SessionController c, {
   SessionPlan? plan,
   String? initialName,
+  Future<bool> Function()? validateSelection,
 }) async {
   final result = await askDetails(
     context,
@@ -47,6 +48,8 @@ Future<SessionTemplate?> saveTemplateDialog(
       !await warnMissingPlanAudio(context, c, plan ?? c.draft.plan)) {
     return null;
   }
+  if (validateSelection != null && !await validateSelection()) return null;
+  if (!context.mounted) return null;
   return c.saveAsTemplate(result.name, result.description, plan: plan);
 }
 
@@ -73,11 +76,44 @@ Future<bool> warnMissingPlanAudio(
   );
 }
 
-Future<bool> loadTemplateSafely(
-  BuildContext context,
+/// Independent local HOME selection only. This is a conservative availability
+/// filter, not an official receipt, entitlement or verified playback state.
+/// The existing snapshotForStart still verifies the actual audio bytes.
+Future<bool> localHomeProgramAvailable(
   SessionController c,
   SessionTemplate template,
 ) async {
+  if (template.origin != 'personal' ||
+      template.parentRevision != null ||
+      c.policy.isCatalogOriginal('template', template.id) ||
+      template.plan.steps.isEmpty) return false;
+  try {
+    for (final step in template.plan.steps) {
+      if (step.kind == StepKind.voiceRecording) return false;
+      if (step.kind != StepKind.audio) continue;
+      final asset = c.asset(step.audioAssetId);
+      if (asset == null ||
+          !asset.isPersonal ||
+          c.policy.isCatalogOriginal('track', asset.id)) return false;
+      final file = c.library.fileFor(asset);
+      if (!await file.exists() ||
+          asset.fileSizeBytes <= 0 ||
+          await file.length() != asset.fileSizeBytes) return false;
+    }
+  } catch (_) {
+    return false;
+  }
+  return true;
+}
+
+Future<bool> loadTemplateSafely(
+  BuildContext context,
+  SessionController c,
+  SessionTemplate template, {
+  Future<bool> Function()? validateSelection,
+}) async {
+  if (validateSelection != null && !await validateSelection()) return false;
+  if (!context.mounted) return false;
   if (c.draft.modified) {
     final action = await showDialog<String>(
       context: context,
@@ -105,13 +141,18 @@ Future<bool> loadTemplateSafely(
     if (action == null || action == 'cancel') return false;
     if (action == 'save') {
       if (!context.mounted) return false;
-      if (await saveTemplateDialog(context, c) == null) return false;
+      if (validateSelection != null && !await validateSelection()) return false;
+      if (!context.mounted ||
+          await saveTemplateDialog(context, c,
+              validateSelection: validateSelection) == null) return false;
     }
   }
   if (!context.mounted ||
       !await warnMissingPlanAudio(context, c, template.plan)) {
     return false;
   }
+  if (validateSelection != null && !await validateSelection()) return false;
+  if (!context.mounted) return false;
   await c.loadTemplate(template);
   return true;
 }

@@ -15,9 +15,11 @@ class ProductLibraryScreen extends StatelessWidget {
     super.key,
     required this.controller,
     required this.player,
+    this.initialProgramTab = false,
   });
   final SessionController controller;
   final PreviewPlayer player;
+  final bool initialProgramTab;
 
   Future<void> open(BuildContext context, String kind) async {
     await Navigator.push<void>(
@@ -33,6 +35,7 @@ class ProductLibraryScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) => DefaultTabController(
     length: 2,
+    initialIndex: initialProgramTab ? 1 : 0,
     child: LeatherScaffold(
       title: 'Библиотека',
       child: Column(

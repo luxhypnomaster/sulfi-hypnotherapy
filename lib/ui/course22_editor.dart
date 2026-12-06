@@ -262,7 +262,14 @@ class _Course22DraftsState extends State<Course22Drafts> {
                           title: Text(d?['title'] ?? 'Курс недоступен'),
                           subtitle: d == null
                               ? null
-                              : Text('${progress[id] ?? 0} из ${(d['programRefs'] as List).length} завершено'),
+                              : Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if ((d['annotation'] as String? ?? '').isNotEmpty)
+                                      Text(d['annotation'] as String),
+                                    Text('${progress[id] ?? 0} из ${(d['programRefs'] as List).length} завершено'),
+                                  ],
+                                ),
                           onTap: busy || d == null ? null : () => runCourse(id),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,

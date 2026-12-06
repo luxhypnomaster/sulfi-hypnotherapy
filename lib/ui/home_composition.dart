@@ -120,6 +120,7 @@ class HomeComposition extends StatelessWidget {
     required this.busy,
     required this.onStructure,
     required this.onTemplates,
+    this.onActiveProgram,
     required this.onLibrary,
     required this.onHistory,
     required this.onNotes,
@@ -134,6 +135,7 @@ class HomeComposition extends StatelessWidget {
   final PreviewPlayer? player;
   final bool busy;
   final VoidCallback onStructure, onTemplates, onLibrary, onHistory, onNotes;
+  final VoidCallback? onActiveProgram;
   final VoidCallback? onStart;
   final Future<void> Function(SessionStep) onPreview;
   final Widget clock;
@@ -394,7 +396,7 @@ class HomeComposition extends StatelessWidget {
                           );
                           final template = _TemplateStrip(
                             controller: controller,
-                            onPressed: busy ? null : onTemplates,
+                            onPressed: busy ? null : (onActiveProgram ?? onTemplates),
                           );
                           if (compact) {
                             return SingleChildScrollView(
