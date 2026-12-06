@@ -501,11 +501,20 @@ class AlchemistCatalog {
     final title = (card['title'] as String).trim(), item = draft['catalogItemId'] as String;
     final root = ContentRevision.fromMap(p22Map(draft['root'])).key;
     final staged = draft['p22V2Publication'];
+    final editorial=draft['projectionEditorial'];
+    if(editorial!=null){
+      v2.client.requireProjectionEffects();
+      if(editorial is! Map||editorial.length!=3||editorial['editorial'] is! Map||
+          editorial['expectedSnapshotId'] is! String||editorial['expectedProjectionId'] is! String){
+        throw const FormatException('PROJECTION_EDITORIAL_REQUIRED');
+      }
+    }
     if (staged != null) {
       final frozen = p22Map(staged);
       final meta = p22Map(frozen['meta']);
       if (meta['title'] != title || frozen['pin']?['contentId'] != item ||
-          frozen['pin']?['revisionId'] != root.revision) {
+          frozen['pin']?['revisionId'] != root.revision ||
+          !p22Equal(frozen['projectionEditorial'],editorial)) {
         throw const FormatException('V2_DRAFT_CHANGED');
       }
       return frozen;
@@ -523,7 +532,9 @@ class AlchemistCatalog {
       final meta = P22CapsuleMeta(manifest);
       if (!p22Equal(meta.root.key.toMap(), root.toMap())) throw const FormatException('V2_DRAFT_REVISION_CHANGED');
       final frozen = {'direction':'upload','stageId':id,'title':title,
-        'pin':meta.pin(item,title),'meta':meta.requestMeta(title)};
+        'pin':meta.pin(item,title),'meta':meta.requestMeta(title),
+        if(editorial!=null)'projectionEditorial':jsonDecode(jsonEncode(editorial)),
+        if(editorial!=null&&draft['cascade']==true)'cascade':true};
       draft['p22V2Publication'] = frozen;
       await save(draft);
       return frozen;

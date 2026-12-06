@@ -263,6 +263,14 @@ class P22V2Transfer {
     }
     final pin = p22Map(intent['pin']);
     final uploadMeta = intent['meta'] as Map<String, dynamic>?;
+    final editorial=intent['projectionEditorial'];
+    if(editorial!=null){
+      client.requireProjectionEffects();
+      if(!upload||editorial is! Map||editorial.length!=3||
+          !editorial.containsKey('expectedSnapshotId')||
+          !editorial.containsKey('expectedProjectionId')||
+          editorial['editorial'] is! Map)throw const FormatException('PROJECTION_EDITORIAL_INTENT');
+    }
     final savedFiles = (state['verifiedFiles'] ??= <String, dynamic>{}) as Map;
     final authorized = upload
         ? <Map<String, dynamic>>[]
@@ -282,6 +290,9 @@ class P22V2Transfer {
           }
           check();
           headId = head?['snapshotId'];
+          if(editorial!=null&&headId!=editorial['expectedSnapshotId']){
+            throw const FormatException('PROJECTION_BASE_CHANGED');
+          }
           final discovered = state['descriptors'];
           final allowed = {
             ...authorized.map((file) => file['sha256']),
@@ -310,6 +321,10 @@ class P22V2Transfer {
             if (upload) ...{
               'contentId': pin['contentId'],
               'meta': uploadMeta,
+              if(editorial!=null)...{
+                'schemaVersion':2,'expectedProjectionId':editorial['expectedProjectionId'],
+                'editorial':editorial['editorial'],
+              },
             } else ...{
               'present': present,
               if (course == null)
@@ -354,6 +369,10 @@ class P22V2Transfer {
           course: course,
           offered: offered,
         );
+        if(editorial!=null&&!p22Equal(plan.raw['projectionEditorial'],{
+          'expectedProjectionId':editorial['expectedProjectionId'],'editorial':editorial['editorial']})){
+          throw const FormatException('PROJECTION_EDITORIAL_PLAN');
+        }
         stage(upload ? 'publishing' : 'installing');
         final pending = state['pending'] as Map<String, dynamic>?;
         if (pending != null) {
@@ -437,8 +456,27 @@ class P22V2Transfer {
           stage('publishing');
           final ready = await client.contentV2(P22ContentAction.prepare, body);
           _validateReceipt(ready, plan, body, 'VERIFIED');
+          if(editorial!=null&&intent['cascade']==true){
+            final preview=await client.contentV2(P22ContentAction.cascadePreview,{
+              'operationId':plan.operationId,'planHash':plan.raw['planHash'],
+              'expectedSnapshotId':headId,'expectedRevision':state['expectedRevision']});
+            check();
+            if(preview['source']!='authoritative-sql'||!p22Sha(preview['cascadeHash'])||
+                preview['baseHead']?['snapshotId']!=headId||!p22Equal(preview['replacementPin'],pin)||
+                preview['affected'] is! List)throw const FormatException('PROJECTION_CASCADE_PREVIEW');
+            state['cascadePreview']=preview;
+            await save();
+            // The approved preview must be supplied by foreground confirmation.
+            if(!p22Equal(intent['confirmedCascade'],preview)){
+              throw AlchemistFailure.server(409,'V2_CASCADE_CONFIRM_REQUIRED');
+            }
+          }
           state['pending'] = {
             ...body,
+            if(editorial!=null&&intent['cascade']==true)...{
+              'schemaVersion':2,'expectedSnapshotId':headId,
+              'cascadeHash':state['cascadePreview']['cascadeHash'],
+            },
             'requestId': requestId,
             'expectedRevision': state['expectedRevision'],
           };
@@ -522,6 +560,7 @@ class P22V2Transfer {
         }.contains(failure.code)) {
           rethrow;
         }
+        if(editorial!=null)rethrow; // no implicit replan or downgrade of a frozen editorial intent
         check();
         final previous = state['plan'] as Map?;
         if (previous != null) {
@@ -740,6 +779,15 @@ class P22V2Transfer {
         receipt['transferReceiptId'] != body['transferReceiptId'] ||
         !p22Equal(receipt['pin'], plan.pin)) {
       throw const FormatException('V2_FINAL_RECEIPT');
+    }
+    if(status=='PUBLISHED'&&plan.raw['projectionEditorial']!=null){
+      final projection=p22Map(receipt['projectionHead']),h=p22Map(receipt['head']);
+      if(projection['schemaVersion']!=2||projection['baseSnapshotId']!=h['snapshotId']||
+          projection['catalogRevision']!=h['catalogRevision']||
+          !p22Equal(receipt['projectionEditorial'],plan.raw['projectionEditorial'])||
+          (body['schemaVersion']==2&&receipt['cascadeHash']!=body['cascadeHash'])){
+        throw const FormatException('PROJECTION_PUBLICATION_RECEIPT');
+      }
     }
     if (status == 'PUBLISHED') {
       final head = p22Map(receipt['head']);

@@ -85,7 +85,7 @@ enum P22TransferAction {
 
 enum P22ContentAction {
   uploadPlan('upload-plan'), downloadPlan('download-plan'), courseAdmit('course-admit'),
-  childAdmit('child-admit'),
+  childAdmit('child-admit'), cascadePreview('cascade-preview'),
   prepare('prepare'), publish('publish'), install('install');
   const P22ContentAction(this.path);
   final String path;
@@ -116,6 +116,42 @@ class P22StagingClient implements CatalogSnapshotTransport {
     _ => throw const FormatException('IAM_R1_PRODUCT_REQUIRED'),
   };
   final P22R1Credentials? r1Credentials;
+
+  // B4 source-only: joint runtime/authority admission remains separate.
+  static const projectionEffectsEnabled = false;
+  void requireProjectionEffects() {
+    if (!projectionEffectsEnabled || !r1Enabled) {
+      throw AlchemistFailure.server(409,'V2_PROJECTION_EFFECT_HOLD');
+    }
+  }
+
+  Future<Map<String,dynamic>> headV2(String requestedScope) async {
+    requireProjectionEffects();
+    _requireScope(requestedScope);
+    final raw=await _authorized('catalog/sql-head',{'scope':scope,'acceptSchemaVersion':2});
+    final head=raw['head'];
+    if(raw['source']!='authoritative-sql'||head is! Map<String,dynamic>||
+        head['schemaVersion']!=2||head['scope']!=scope) {
+      throw const FormatException('V2_PROJECTION_HEAD');
+    }
+    return head;
+  }
+
+  Future<Map<String,dynamic>> snapshotV2(String requestedScope,String projectionId) async {
+    requireProjectionEffects();
+    _requireScope(requestedScope);
+    if(!RegExp(r'^sha256-[a-f0-9]{64}$').hasMatch(projectionId)){
+      throw const FormatException('V2_PROJECTION_ID');
+    }
+    final raw=await _authorized('catalog/snapshot',{
+      'scope':scope,'snapshotId':projectionId,'acceptSchemaVersion':2});
+    final snapshot=raw['snapshot'];
+    if(raw['source']!='authoritative-sql'||snapshot is! Map<String,dynamic>||
+        snapshot['schemaVersion']!=2||snapshot['scope']!=scope) {
+      throw const FormatException('V2_PROJECTION_SNAPSHOT');
+    }
+    return snapshot;
+  }
 
   static const filesV2Enabled = bool.fromEnvironment('SULFI_P22_FILES_V2');
   static const enabled = bool.fromEnvironment('SULFI_P22_CATALOG_READ');
@@ -484,6 +520,10 @@ class P22StagingClient implements CatalogSnapshotTransport {
   }
 
   Future<Map<String, dynamic>> contentV2(P22ContentAction action, Map<String, dynamic> body) {
+    if(action==P22ContentAction.cascadePreview || body['schemaVersion']==2){
+      requireProjectionEffects();
+      if(_r1Product!='MASTER')throw AlchemistFailure.server(403,'PUBLISH_DENIED');
+    }
     final child = action==P22ContentAction.childAdmit ||
         action==P22ContentAction.install && body['localCommit'] is Map &&
           (body['localCommit'] as Map).containsKey('parentPin');

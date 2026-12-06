@@ -110,6 +110,11 @@ class P22V2Course {
     if (!(await _client.contentCapabilities()).contains(p22CoursesCapability)) {
       throw AlchemistFailure.server(409, 'V2_CAPABILITY_REQUIRED');
     }
+    if(body['schemaVersion']==2){
+      _client.requireProjectionEffects();
+      if(body['expectedSnapshotId'] is! String||body['expectedProjectionId'] is! String||
+          body['editorial'] is! Map)throw const FormatException('PROJECTION_COURSE_REQUEST');
+    }
     final result = await _client.courseV2Publish(body);
     final head = p22Map(result['head']), version = head['catalogRevision'];
     final revision = body['expectedCatalogRevision'] as int;
@@ -128,6 +133,18 @@ class P22V2Course {
         version > revision + 1) {
       throw const FormatException('V2_COURSE_RECEIPT');
     }
+    if(body['schemaVersion']==2){
+      final p=p22Map(result['projectionHead']);
+      if(p['schemaVersion']!=2||p['baseSnapshotId']!=head['snapshotId']||
+          p['catalogRevision']!=head['catalogRevision']||
+          !p22Equal(result['projectionEditorial'],body['editorial'])){
+        throw const FormatException('PROJECTION_COURSE_RECEIPT');
+      }
+    }
     return result;
   }
+
+  Future<VerifiedCatalogProjection> projection() => readCurrentProjection(
+    transport:_client,headV2:_client.headV2,snapshotV2:_client.snapshotV2,
+    owner:_client.owner,epoch:_client.epoch);
 }

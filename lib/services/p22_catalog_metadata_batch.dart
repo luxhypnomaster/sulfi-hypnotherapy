@@ -152,6 +152,19 @@ class P22MetadataBatchService {
     return saved == null ? null : P22MetadataBatchIntent.decode(saved);
   }
 
+  Future<Map<String,dynamic>> previewProjection(P22ProjectionMetadataBatch batch) async {
+    client.requireProjectionEffects();
+    final binding=_binding(),journal=_journal(binding);
+    if(await journal.read(P22MetadataCommand.batch)!=null||
+        await journal.read(P22MetadataCommand.single)!=null)throw const FormatException('P22_METADATA_PENDING');
+    _check(binding);
+    final raw=await previewRpc(batch.body);
+    _check(binding);
+    return batch.validatePreview(raw);
+  }
+
+  // The apply DTO is ready; effect stays closed until version-aware journal
+  // recovery and authoritative readback have been qualified.
   Future<String> preview(P22MetadataBatch batch) async {
     final binding = _binding();
     final journal = _journal(binding);
@@ -201,6 +214,100 @@ class P22MetadataBatchService {
       return (catalog: current, matchesReadback: matches);
     } finally {
       _busy = false;
+    }
+  }
+}
+
+/// Frozen projection editorial request, distinct from legacy metadata edits.
+class P22ProjectionMetadataBatch {
+  P22ProjectionMetadataBatch(Map<String,dynamic> value)
+      : _body=Map<String,dynamic>.from(jsonDecode(canonicalContent(value)) as Map) {
+    final b=_body;
+    if(!_keys(b,{'schemaVersion','scope','expectedCatalogRevision','expectedSnapshotId',
+      'expectedProjectionId','categories','cards','coverBindings'})||
+      b['schemaVersion']!=2||b['scope']!=P22MetadataEdit.scope||
+      b['expectedCatalogRevision'] is! int||(b['expectedCatalogRevision'] as int)<1||
+      !_snapshot(b['expectedSnapshotId'])||
+      !(b['expectedProjectionId']==null||_snapshot(b['expectedProjectionId']))){
+      throw const FormatException('PROJECTION_METADATA_REQUEST');
+    }
+    final cats=b['categories'],cards=b['cards'],covers=b['coverBindings'];
+    if(cats is! List||cats.length>256||cards is! List||cards.length>4096||
+      covers is! List||covers.length>4096)throw const FormatException('PROJECTION_METADATA_REQUEST');
+    final ids=<String>{},refs=<String>{};
+    for(final x in cats){
+      if(x is! Map||!_keys(x,{'id','name','order'})||x['id'] is! String||!_id.hasMatch(x['id'])||
+        !ids.add(x['id'] as String)||x['name'] is! String||(x['name'] as String).trim().isEmpty||
+        x['order'] is! int)throw const FormatException('PROJECTION_CATEGORY');
+    }
+    for(final x in cards){
+      if(x is! Map||!_keys(x,{'ref','card'})||!_node(x['ref'])||!refs.add(canonicalContent(x['ref'])))
+        throw const FormatException('PROJECTION_CARD');
+      final card=x['card'];
+      final seed=b['expectedProjectionId']==null;
+      if(card is! Map||!_keys(card,{'title','annotation','description','categoryIds','coverSha256',
+        if(!seed)...{'type','durationMs','durationEstimate','provenance','visibility'}})||
+        card['title'] is! String||(card['title'] as String).trim().isEmpty||
+        card['annotation'] is! String||card['description'] is! String||
+        card['categoryIds'] is! List||!(card['categoryIds'] as List).every(ids.contains)||
+        !(card['coverSha256']==null||_validSha(card['coverSha256'])))throw const FormatException('PROJECTION_CARD');
+    }
+    final bound=<String>{};
+    for(final x in covers){
+      if(x is! Map||!_keys(x,{'ref','source','operationId','receiptId'})||
+        !refs.contains(canonicalContent(x['ref']))||!bound.add(canonicalContent(x['ref']))||
+        x['operationId'] is! String||!_id.hasMatch(x['operationId'])||
+        x['receiptId'] is! String||!RegExp(r'^package-media:[a-f0-9]{64}$').hasMatch(x['receiptId'])||
+        x['source'] is! Map||!_keys(x['source'],{'contentId','revisionId','sha256','byteLength','mime'})||
+        !_validSha(x['source']['sha256'])||x['source']['byteLength'] is! int||
+        (x['source']['byteLength'] as int)<1||
+        !const ['image/png','image/jpeg','image/webp'].contains(x['source']['mime']))
+        throw const FormatException('PROJECTION_COVER_PROOF_REQUIRED');
+    }
+  }
+  final Map<String,dynamic> _body;
+  Map<String,dynamic> get body=>Map<String,dynamic>.from(jsonDecode(canonicalContent(_body)) as Map);
+  static bool _keys(Map x,Set<String> keys)=>x.length==keys.length&&keys.every(x.containsKey);
+  static bool _snapshot(Object? x)=>x is String&&RegExp(r'^sha256-[a-f0-9]{64}$').hasMatch(x);
+  static bool _node(Object? x)=>x is Map&&_keys(x,{'type','logicalId','revisionId','sha256'})&&
+    const ['track','module','program','course'].contains(x['type'])&&x['logicalId'] is String&&
+    _id.hasMatch(x['logicalId'])&&_validSha(x['revisionId'])&&_validSha(x['sha256']);
+  Map<String,dynamic> validatePreview(Map raw){
+    final p=raw['preview'];
+    if(raw['source']!='authoritative-sql'||!_validSha(raw['previewId'])||p is! Map||
+        p['schemaVersion']!=2||p['scope']!=_body['scope']||
+        p['baseSnapshotId']!=_body['expectedSnapshotId']||p['projectionId']!=_body['expectedProjectionId']||
+        !_same(p['categories'],_body['categories'])||!_same(p['coverBindings'],_body['coverBindings'])||
+        p['cards'] is! List||p['coverFiles'] is! List){
+      throw const FormatException('PROJECTION_METADATA_PREVIEW');
+    }
+    final returned={for(final x in p['cards'] as List) canonicalContent(x['ref']):x['card']};
+    if(returned.length!=(_body['cards'] as List).length)throw const FormatException('PROJECTION_METADATA_PREVIEW');
+    for(final x in _body['cards'] as List){
+      final card=returned[canonicalContent(x['ref'])];
+      if(card is! Map||(x['card'] as Map).entries.any((e)=>!_same(card[e.key],e.value))){
+        throw const FormatException('PROJECTION_METADATA_PREVIEW');
+      }
+    }
+    return Map<String,dynamic>.from(jsonDecode(canonicalContent(raw)) as Map);
+  }
+  Map<String,dynamic> applyBody(Map preview,String requestId){
+    final p=validatePreview(preview);
+    if(!_id.hasMatch(requestId))throw const FormatException('PROJECTION_METADATA_REQUEST');
+    return {...body,'previewId':p['previewId'],'requestId':requestId};
+  }
+  void verifyReceipt(Map raw,Map exactRequest){
+    final h=raw['head'],p=raw['projectionHead'];
+    if(raw['source']!='authoritative-sql'||raw['schemaVersion']!=2||
+        raw['requestId']!=exactRequest['requestId']||
+        raw['receiptId'] is! String||!RegExp(r'^catalog-metadata-batch:[a-f0-9]{64}$').hasMatch(raw['receiptId'])||
+        h is! Map||p is! Map||h['scope']!=_body['scope']||p['scope']!=h['scope']||
+        p['schemaVersion']!=2||p['baseSnapshotId']!=h['snapshotId']||
+        p['catalogRevision']!=h['catalogRevision']||
+        ![ _body['expectedCatalogRevision'],(_body['expectedCatalogRevision'] as int)+1].contains(h['catalogRevision'])||
+        !_snapshot(h['snapshotId'])||!_snapshot(p['snapshotId'])||
+        !_same(raw['coverBindings'],_body['coverBindings'])){
+      throw const FormatException('PROJECTION_METADATA_RECEIPT');
     }
   }
 }

@@ -581,3 +581,67 @@ Map<String,dynamic> catalogProjectionAudioUnion(List<List> closures){
   return {'files':files,'requiredBytes':files.fold<int>(0,(sum,f)=>sum+(f['byteLength'] as int)),
     'logicalBytes':logicalBytes};
 }
+
+/// Verified projection data, not a local entitlement or install proof.
+/// The live reader is separate from the existing v1 cache.
+class VerifiedCatalogProjection {
+  VerifiedCatalogProjection(Map baseHead, Map baseSnapshot, Map head, Map snapshot)
+      : _data=Map<String,dynamic>.from(jsonDecode(canonicalContent({
+          'baseHead':baseHead,'baseSnapshot':baseSnapshot,'head':head,'snapshot':snapshot})) as Map) {
+    verifyCatalogProjectionBindingV2(this.baseHead,this.baseSnapshot,this.head,this.snapshot);
+    final nodes=this.snapshot['nodes'] as List, files=this.snapshot['files'] as List;
+    final byRef={for(final n in nodes) _caRefKey(n['ref']):n};
+    final visited=<String>{};
+    void walk(Object? ref){
+      final k=_caRefKey(ref);
+      if(!visited.add(k))return;
+      final n=byRef[k];
+      if(n==null)throw const FormatException('MISSING_EXACT_DEPENDENCY');
+      for(final d in n['dependencies'] as List)walk(d);
+    }
+    for(final n in nodes){
+      final card=n['card'] as Map;
+      final isRoot=(this.snapshot['items'] as List).any((i)=>_caRefKey(i['node'])==_caRefKey(n['ref']));
+      if(card['provenance']!=(isRoot?'P22_PUBLISHED':'P22_PUBLISHED_DEPENDENCY')||
+          card['visibility']!=(isRoot?'public':'closure')){
+        throw const FormatException('PROJECTION_CARD_AUTHORITY');
+      }
+      verifyCatalogProjectionAudioClosure(n['ref'],nodes,files,n['subgraphHash'] as String);
+    }
+    for(final i in this.snapshot['items'] as List)walk(i['node']);
+    if(visited.length!=nodes.length)throw const FormatException('PROJECTION_ORPHAN');
+  }
+  final Map<String,dynamic> _data;
+  Map<String,dynamic> _get(String key)=>Map<String,dynamic>.from(jsonDecode(canonicalContent(_data[key])) as Map);
+  Map<String,dynamic> get baseHead=>_get('baseHead');
+  Map<String,dynamic> get baseSnapshot=>_get('baseSnapshot');
+  Map<String,dynamic> get head=>_get('head');
+  Map<String,dynamic> get snapshot=>_get('snapshot');
+}
+
+/// Fresh R1 read of both exact versions; no cached v2 fallback and no implicit
+/// retry into legacy. Caller supplies the authorized transport.
+Future<VerifiedCatalogProjection> readCurrentProjection({
+  required CatalogSnapshotTransport transport,
+  required Future<Map<String,dynamic>> Function(String) headV2,
+  required Future<Map<String,dynamic>> Function(String,String) snapshotV2,
+  required String? Function() owner, required int Function() epoch,
+}) async {
+  const scope='client:public';
+  final a=owner(),g=epoch();
+  void check(){
+    if(a==null||a=='public'||a!=owner()||g!=epoch()){
+      throw const FormatException('ACCOUNT_CHANGED');
+    }
+  }
+  check();
+  final base=await transport.head(scope);check();
+  final projection=await headV2(scope);check();
+  if(projection['baseSnapshotId']!=base['snapshotId'])throw const FormatException('PROJECTION_BASE_CHANGED');
+  final b=await transport.snapshot(scope,base['snapshotId'] as String);check();
+  final p=await snapshotV2(scope,projection['snapshotId'] as String);check();
+  final result=VerifiedCatalogProjection(base,b,projection,p);
+  final current=await headV2(scope);check();
+  if(canonicalContent(current)!=canonicalContent(projection))throw const FormatException('PROJECTION_BASE_CHANGED');
+  return result;
+}
