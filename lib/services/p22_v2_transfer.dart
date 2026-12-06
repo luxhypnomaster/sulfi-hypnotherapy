@@ -244,6 +244,14 @@ class P22V2Transfer {
 
     check();
     final capabilities = await client.contentCapabilities();
+    check();
+    if(intent.containsKey('child')){
+      if(!P22StagingClient.r1Enabled || !capabilities.contains(p22ChildCapability)) {
+        throw AlchemistFailure.server(409,'V2_CHILD_EFFECT_HOLD');
+      }
+      return _executeChild(intent,state,owner!,check:check,stopped:stopped,
+        save:save,stage:stage,progress:progress);
+    }
     final upload = intent['direction'] == 'upload';
     final course = intent['course'] as Map<String, dynamic>?;
     if (!capabilities.contains(p22FilesCapability) ||
@@ -538,6 +546,143 @@ class P22V2Transfer {
       }
     }
     throw AlchemistFailure.server(503, 'V2_REPLAN_WAIT');
+  }
+
+  // Child intent is an explicit variant of the existing queue executor.
+  // No queue producer/automatic course installation or parent-ready update.
+  static String childEvidenceKey(String owner, Map request) =>
+    'p22-v2-child-evidence:' + contentDigest([completionDeployment,owner,request]);
+
+  Future<Map<String,dynamic>> _executeChild(
+    Map<String,dynamic> intent, Map<String,dynamic> state, String owner, {
+    required void Function() check, required bool Function() stopped,
+    required Future<void> Function() save, required void Function(String) stage,
+    required void Function(int,int) progress,
+  }) async {
+    final target=p22Map(intent['child']);
+    if(intent['direction']!='download' || intent['course']!=null || intent['meta']!=null ||
+        !p22Id(intent['requestId']) || target.length!=4 ||
+        !const ['snapshotId','projectionId','node','subgraphHash'].every(target.containsKey)) {
+      throw const FormatException('V2_CHILD_INTENT');
+    }
+    final context=<String,dynamic>{'scope':P22StagingClient.scope,
+      'requestId': 'child-'+contentDigest([intent['requestId'],target,intent['pin']]),
+      ...target,'parentPin':p22Map(intent['pin'])};
+    final authorized=await _authorizedLocal(owner);
+    final savedFiles=(state['childVerifiedFiles']??=<String,dynamic>{}) as Map;
+    check();
+    if(state['childRequest']==null){
+      final offered=authorized.take(64).toList();
+      final paths=await _remainingFiles(owner,offered,await _candidates(offered,savedFiles));
+      check();
+      state['childRequest']={...context,'present':[for(final f in offered) if(paths.containsKey(f['sha256'])) f]};
+      await save();
+    }
+    final request=p22Map(state['childRequest']);
+    if(!p22Equal({...request}..remove('present'),context)) {
+      throw const FormatException('V2_CHILD_REQUEST_CHANGED');
+    }
+    Future<P22VerifiedChildPlan> current() async {
+      check();
+      final raw=await client.contentV2(P22ContentAction.childAdmit,request);
+      check();
+      final plan=P22VerifiedChildPlan(raw,request:request);
+      if(state['childPlan']!=null && !p22Equal(state['childPlan'],plan.raw)){
+        throw const FormatException('V2_CHILD_PLAN_CHANGED');
+      }
+      state['childPlan']=plan.raw;
+      return plan;
+    }
+    stage('catalog_checking');
+    final plan=await current();
+    await save();
+    Object? transferId=state['childTransferReceipt'];
+    if(state['childPending']==null){
+      final allowed={...authorized.map((f)=>f['sha256']),...savedFiles.keys};
+      final files=plan.meta.files;
+      final local=await _remainingFiles(owner,files,await _candidates(
+        files.where((f)=>allowed.contains(f['sha256'])).toList(),savedFiles));
+      check();
+      if(p22List(plan.raw['reused']).any((f)=>!local.containsKey(f['sha256']))){
+        throw AlchemistFailure.server(409,'V2_REPLAN_LOCAL');
+      }
+      if(plan.transfer!=null && transferId==null){
+        stage('transferring');
+        final result=await transfer.execute(plan.transfer!,serverAdmitted:true,localFiles:const {},
+          interrupted:stopped,progress:progress,onDownloaded:(hash,path) async {
+            savedFiles[hash]=path; await save();
+          });
+        transferId=result.receipt['receiptId'];
+        local.addAll(result.downloaded);
+        state['childTransferReceipt']=transferId;
+        await save();
+      }
+      final verified=await _remainingFiles(owner,files,local);
+      if(verified.length!=files.length) throw AlchemistFailure.server(409,'V2_REPLAN_LOCAL');
+      final body=plan.finish(transferId);
+      await current();
+      stage('installing');
+      final preview=await capsules.inspectDetached(plan.importManifest(),verified,cancelled:stopped);
+      try {
+        // Default conflict=cancel; no repair/overwrite of local or active revisions.
+        // Avoid a network RPC while the local importer owns its database.
+        // Current server authority is checked immediately before import
+        // and again before finish/use; imported bytes alone grant nothing.
+        await capsules.restore(preview,cancelled:stopped,beforeCommit:() async {check();});
+      } finally {await preview.close();}
+      check();
+      if(!await LocalCatalogSource.installedRevision(capsules,plan.meta.root,
+          allowRetainedModels:false)) throw const FormatException('V2_CHILD_LOCAL_NOT_READY');
+      state['childPending']=body;
+      await save();
+    }
+    final body=plan.finish(transferId);
+    if(!p22Equal(state['childPending'],body)){
+      throw const FormatException('V2_CHILD_FINISH_CHANGED');
+    }
+    if(!await LocalCatalogSource.installedRevision(capsules,plan.meta.root,
+        allowRetainedModels:false)) throw AlchemistFailure.server(409,'V2_REPLAN_LOCAL');
+    await current();
+    final receipt=await client.contentV2(P22ContentAction.install,body);
+    check();plan.verifyReceipt(receipt,body);
+    final value={'ownerBinding':owner,'request':request,'plan':plan.raw,'finish':body,'receipt':receipt};
+    await _db.transaction((tx) async {
+      check();
+      final key=childEvidenceKey(owner,request);
+      final old=await tx.query('app_settings',where:'name=?',whereArgs:[key]);
+      if(old.isNotEmpty && !p22Equal(jsonDecode(old.single['value'] as String),value)) {
+        throw const FormatException('V2_CHILD_EVIDENCE_CONFLICT');
+      }
+      if(old.isEmpty)await tx.insert('app_settings',{'name':key,'value':jsonEncode(value)});
+      check();
+    });
+    check();
+    return receipt;
+  }
+
+  /// A local receipt is not an entitlement. The use port requires current
+  /// authorized plan/receipt replay and physical verification, never cached ready.
+  Future<bool> installedChild(Map<String,dynamic> request) async {
+    final owner=client.owner(),generation=client.epoch();
+    if(owner==null || owner=='public' || !P22StagingClient.r1Enabled)return false;
+    bool current()=>client.owner()==owner&&client.epoch()==generation;
+    try{
+      if(!(await client.contentCapabilities()).contains(p22ChildCapability)||!current())return false;
+      final rows=await _db.query('app_settings',where:'name=?',whereArgs:[childEvidenceKey(owner,request)]);
+      if(rows.length!=1||!current())return false;
+      final e=p22Map(jsonDecode(rows.single['value'] as String));
+      if(e['ownerBinding']!=owner||!p22Equal(e['request'],request))return false;
+      final saved=P22VerifiedChildPlan(p22Map(e['plan']),request:request);
+      final fresh=P22VerifiedChildPlan(await client.contentV2(P22ContentAction.childAdmit,request),request:request);
+      if(!current()||!p22Equal(saved.raw,fresh.raw))return false;
+      final body=p22Map(e['finish']);
+      saved.verifyReceipt(p22Map(e['receipt']),body);
+      if(!await LocalCatalogSource.installedRevision(capsules,saved.meta.root,
+          allowRetainedModels:false)||!current())return false;
+      final receipt=await client.contentV2(P22ContentAction.install,body);
+      fresh.verifyReceipt(receipt,body);
+      return current()&&p22Equal(receipt,e['receipt']);
+    }catch(_){return false;}
   }
 
   Future<Map<String, String>> _uploadPaths(

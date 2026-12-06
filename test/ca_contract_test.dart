@@ -14,6 +14,8 @@ import 'package:sulfi_hypnotherapy/services/course22_store.dart';
 import 'package:sulfi_hypnotherapy/services/session_audio_handler.dart';
 import 'package:sulfi_hypnotherapy/services/p22_client_events.dart';
 import 'package:sulfi_hypnotherapy/services/p22_v2_transfer.dart';
+import 'package:sulfi_hypnotherapy/services/p22_capsule_meta.dart';
+import 'package:sulfi_hypnotherapy/services/p22_r1_wire.dart';
 import 'package:sulfi_hypnotherapy/services/alchemist_errors.dart';
 import 'package:sulfi_hypnotherapy/services/session_engine.dart';
 import 'support/task15_fixture.dart';
@@ -25,6 +27,18 @@ Map<String, dynamic> ref(String type, String id, String rev, String digest) =>
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('CB V3 child wire is ordinary and never aliases a full parent install',(){
+    final request=<String,dynamic>{'scope':'client:public','requestId':'child-1',
+      'snapshotId':'sha256-'+hash('a'),'projectionId':'sha256-'+hash('b'),
+      'parentPin':{'contentId':'p','revisionId':hash('c'),'sha256':hash('d'),'closureHash':hash('e')},
+      'node':ref('track','a',hash('f'),hash('f')),'subgraphHash':hash('1'),'present':[]};
+    final wire=P22R1Wire.resolve('content/v2/child-admit',request);
+    expect(wire.path,'/_iam/r1/p22/content/v2/child-admit');
+    expect(wire.action,isNull);
+    expect(()=>P22VerifiedChildPlan({'capability':p22FilesCapability,'meta':{}},request:request),throwsFormatException);
+    expect(P22V2Transfer.childEvidenceKey('a',request),isNot(P22V2Transfer.installedKey('a',request['parentPin'] as Map)));
+    expect(P22V2Transfer.childEvidenceKey('a',request),isNot(P22V2Transfer.childEvidenceKey('b',request)));
+  });
   sqfliteFfiInit();
 
   final root = ref('program', 'p', 'rp', hash('f'));

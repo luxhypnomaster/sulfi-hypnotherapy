@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../models/content_revision.dart';
 import 'capsule_service.dart';
+import 'catalog_snapshot_sync.dart';
 import 'local_content_catalog.dart';
 import 'p22_staging_client.dart';
 
@@ -319,4 +320,184 @@ class P22VerifiedPlan {
     'planHash': raw['planHash'],
     'transferReceiptId': id,
   };
+}
+
+const p22ChildCapability = 'p22.children.v1';
+bool _childFields(Map value, Set<String> keys) =>
+    value.length == keys.length && keys.every(value.containsKey);
+bool _childSnapshot(Object? v) => v is String &&
+    RegExp(r'^sha256-[a-f0-9]{64}$').hasMatch(v);
+Map<String,dynamic> _childRef(RevisionKey k) => {
+  'type': k.content.type == ContentType.template ? 'program' : k.content.type.name,
+  'logicalId': k.content.id, 'revisionId': k.revision, 'sha256': k.digest,
+};
+bool _childNode(Map n) => _childFields(n,{'type','logicalId','revisionId','sha256'}) &&
+    const ['track','module','program'].contains(n['type']) &&
+    p22Id(n['logicalId']) && p22Sha(n['revisionId']) && p22Sha(n['sha256']);
+bool _childPin(Map n) => _childFields(n,{'contentId','revisionId','sha256','closureHash'}) &&
+    p22Id(n['contentId']) && p22Sha(n['revisionId']) &&
+    p22Sha(n['sha256']) && p22Sha(n['closureHash']);
+bool _childDescriptor(Map f) => _childFields(f,{'sha256','byteLength','mime'}) &&
+    p22Sha(f['sha256']) && f['byteLength'] is int &&
+    (f['byteLength'] as int) > 0 && (f['byteLength'] as int) <= 512*1024*1024 &&
+    p22AudioMimes.containsValue(f['mime']);
+
+/// Reproduce the ordered projection graph from exact immutable revisions.
+/// Cards and cover data are not inputs to the audio subgraph preimage.
+List<Map<String,dynamic>> _childProjectionNodes(P22CapsuleMeta meta) {
+  final byToken = {for(final r in meta.revisions) r.key.token:r};
+  final result = <Map<String,dynamic>>[];
+  for(final r in meta.revisions) {
+    final ordered = <RevisionKey>[];
+    RevisionKey? find(ContentType type, Object? id) {
+      final keys = r.dependencies.where((k)=>k.content.type==type && k.content.id==id).toList();
+      if(keys.length>1) throw const FormatException('V2_CHILD_GRAPH');
+      return keys.firstOrNull;
+    }
+    void steps(Object? raw) {
+      for(final step in p22List(raw).map(p22Map)) {
+        final id=step['audioAssetId'];
+        if(id==null) continue;
+        final k=find(ContentType.track,id);
+        if(k==null) throw const FormatException('V2_CHILD_GRAPH');
+        ordered.add(k);
+      }
+    }
+    if(r.parent!=null || r.payload['parentRevision']!=null ||
+        r.payload['parent']!=null) throw const FormatException('V2_CHILD_GRAPH');
+    if(r.key.content.type==ContentType.module) steps(r.payload['items']);
+    if(r.key.content.type==ContentType.template) {
+      final plan=p22Map(r.payload['plan']);
+      if(plan['phases']==null) {
+        steps(plan['steps']);
+      } else {
+        for(final phase in p22List(plan['phases']).map(p22Map)) {
+          for(final child in p22List(phase['children']).map(p22Map)) {
+            final module=find(ContentType.module,child['definitionId']);
+            if(module!=null && byToken[module.token]?.declaredVersion==child['definitionVersion']) {
+              ordered.add(module);
+            } else if(child['sourceRevision']!=null ||
+                child['definitionId']!=null && child['detached']!=true) {
+              throw const FormatException('V2_CHILD_GRAPH');
+            }
+            steps(child['items']);
+          }
+        }
+      }
+    }
+    final actual=ordered.map((k)=>k.token).toSet().toList()..sort();
+    final expected=r.dependencies.map((k)=>k.token).toSet().toList()..sort();
+    if(!p22Equal(actual,expected)) throw const FormatException('V2_CHILD_GRAPH');
+    result.add({
+      'ref':_childRef(r.key),'dependencies':ordered.map(_childRef).toList(),
+      'fileSha256':r.key.content.type==ContentType.track?r.payload['contentHash']:null,
+      'subgraphHash':List.filled(64,'0').join(),'card':{'coverSha256':null},
+    });
+  }
+  return result;
+}
+
+/// Separate wire type. The internal R1 full-plan hash is an opaque server pin;
+/// compare it on every authorized replay, never reconstruct it from this view.
+class P22VerifiedChildPlan {
+  P22VerifiedChildPlan(Map<String,dynamic> response, {required Map<String,dynamic> request})
+      : raw=p22Map(jsonDecode(jsonEncode(response))) {
+    if(!_childFields(request,{'scope','requestId','snapshotId','projectionId','parentPin','node','subgraphHash','present'}) ||
+        request['scope']!=P22StagingClient.scope || !p22Id(request['requestId']) ||
+        !_childSnapshot(request['snapshotId']) || !_childSnapshot(request['projectionId']) ||
+        !_childPin(p22Map(request['parentPin'])) || !_childNode(p22Map(request['node'])) ||
+        !p22Sha(request['subgraphHash'])) throw const FormatException('V2_CHILD_REQUEST');
+    final present=p22List(request['present']).map(p22Map).toList();
+    if(present.length>64 || present.any((f)=>!_childDescriptor(f)) ||
+        present.map((f)=>f['sha256']).toSet().length!=present.length) {
+      throw const FormatException('V2_CHILD_REQUEST');
+    }
+    if(!_childFields(raw,{'capability','operationId','direction','scope','snapshotId','projectionId','expiresAt',
+      'planHash','durable','child','missing','reused','transfer'}) ||
+        raw['capability']!=p22ChildCapability || raw['direction']!='download' ||
+        raw['scope']!=request['scope'] || raw['snapshotId']!=request['snapshotId'] ||
+        raw['projectionId']!=request['projectionId'] || raw['durable']!=true ||
+        raw['expiresAt'] is! int || (raw['expiresAt'] as int)<=0 || !p22Sha(raw['planHash']) ||
+        !p22Id(raw['operationId']) || !(raw['operationId'] as String).startsWith('p22-v2-')) {
+      throw const FormatException('V2_CHILD_PLAN');
+    }
+    final c=child;
+    if(!_childFields(c,{'schemaVersion','parentPin','node','subgraphHash','files','manifest'}) ||
+        c['schemaVersion']!=1 || !p22Equal(c['parentPin'],request['parentPin']) ||
+        !p22Equal(c['node'],request['node']) || c['subgraphHash']!=request['subgraphHash']) {
+      throw const FormatException('V2_CHILD_PLAN');
+    }
+    final manifest=p22Map(c['manifest']);
+    if(!_childFields(manifest,{'format','schema','databaseSchema','scope','records','files','dependencies','id'}) ||
+        manifest['databaseSchema']!=9 || manifest['scope']!='catalog-selection' ||
+        p22List(p22Map(manifest['records'])['content_revisions']).isNotEmpty) {
+      throw const FormatException('V2_CHILD_PRIVATE_RECORDS');
+    }
+    meta=P22CapsuleMeta(manifest);
+    if(!p22Equal(c['files'],meta.files) || !p22Equal(_childRef(meta.root.key),c['node']) ||
+        meta.root.key.revision==p22Map(c['parentPin'])['revisionId']) {
+      throw const FormatException('V2_CHILD_GRAPH');
+    }
+    final nodes=_childProjectionNodes(meta);
+    final closure=catalogProjectionAudioClosure(c['node'],nodes,meta.files);
+    if(closure['subgraphHash']!=c['subgraphHash'] || !p22Equal(closure['files'],meta.files)) {
+      throw const FormatException('V2_CHILD_GRAPH');
+    }
+    final offered={for(final f in present) f['sha256']:f};
+    final remaining={for(final f in meta.files) f['sha256']:f};
+    final missing=p22List(raw['missing']).map(p22Map).toList(),
+        reused=p22List(raw['reused']).map(p22Map).toList();
+    for(final f in [...missing,...reused]){
+      if(!p22Equal(remaining.remove(f['sha256']),f)) throw const FormatException('V2_CHILD_PARTITION');
+    }
+    if(remaining.isNotEmpty || reused.any((f)=>!p22Equal(offered[f['sha256']],f))) {
+      throw const FormatException('V2_CHILD_PARTITION');
+    }
+    if(missing.isEmpty) {
+      if(transfer!=null) throw const FormatException('V2_CHILD_TRANSFER');
+    } else {
+      final manifest={'schemaVersion':1,'root':{...p22Map(c['parentPin'])}..remove('closureHash'),
+        'files':[for(final f in missing) {...f,'contentId':'p22-v2-blob-'+(f['sha256'] as String),
+          'revisionId':f['sha256']}]};
+      if(!p22Equal(transfer,{'operationId':operationId,'direction':'download',
+        'snapshotId':raw['snapshotId'],'manifest':manifest,'manifestHash':contentDigest(manifest)})){
+        throw const FormatException('V2_CHILD_TRANSFER');
+      }
+    }
+  }
+  final Map<String,dynamic> raw;
+  late final P22CapsuleMeta meta;
+  Map<String,dynamic> get child=>p22Map(raw['child']);
+  String get operationId=>raw['operationId'] as String;
+  Map<String,dynamic>? get transfer=>raw['transfer']==null?null:p22Map(raw['transfer']);
+  Map<String,dynamic> finish(Object? transferId) {
+    if(transfer==null?transferId!=null:transferId is! String ||
+        !RegExp(r'^package-media:[a-f0-9]{64}$').hasMatch(transferId)){
+      throw const FormatException('V2_CHILD_TRANSFER_RECEIPT');
+    }
+    return {'operationId':operationId,'planHash':raw['planHash'],'transferReceiptId':transferId,
+      'localCommit':{'parentPin':child['parentPin'],'node':child['node'],
+        'subgraphHash':child['subgraphHash'],'files':meta.files,'atomicCommit':true}};
+  }
+  void verifyReceipt(Map receipt, Map body) {
+    final key=receipt['receiptId'];
+    if(!_childFields(receipt,{'source','status','receiptId','operationId','planHash','parentPin','node',
+      'subgraphHash','transferReceiptId','localEvidence'}) ||
+        receipt['source']!='authoritative-sql' || receipt['status']!='CHILD_INSTALLED' ||
+        key is! String || !RegExp(r'^v2-child-install:[a-f0-9]{64}$').hasMatch(key) ||
+        receipt['operationId']!=operationId || receipt['planHash']!=raw['planHash'] ||
+        !p22Equal(receipt['parentPin'],child['parentPin']) || !p22Equal(receipt['node'],child['node']) ||
+        receipt['subgraphHash']!=child['subgraphHash'] ||
+        receipt['transferReceiptId']!=body['transferReceiptId'] ||
+        receipt['localEvidence']!='client-reported-atomic-commit' ||
+        !p22Equal(body,finish(body['transferReceiptId']))) {
+      throw const FormatException('V2_CHILD_RECEIPT');
+    }
+  }
+  /// No generic official catalog origin is installed from this partial view.
+  Map<String,dynamic> importManifest() {
+    final selected=meta.importManifest(p22Map(child['parentPin'])['contentId'] as String)
+      ..remove('catalogOrigins')..remove('id');
+    return selected..['id']=contentDigest(selected);
+  }
 }

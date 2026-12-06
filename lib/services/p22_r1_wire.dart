@@ -40,7 +40,7 @@ class P22R1Wire {
     'catalog/metadata-preview', 'catalog/metadata-batch-preview',
     'course/get', 'course/admit', 'course/install',
     'content/v2/capabilities', 'content/v2/download-plan',
-    'content/v2/course-admit', 'content/v2/install',
+    'content/v2/course-admit', 'content/v2/install', 'content/v2/child-admit',
     'capsules/v2/submit', 'capsules/v2/status', 'capsules/v2/run',
     'transfer/status', 'transfer/cancel', 'transfer/file',
     'transfer/open-upload', 'transfer/upload-offset', 'transfer/upload-chunk',

@@ -85,6 +85,7 @@ enum P22TransferAction {
 
 enum P22ContentAction {
   uploadPlan('upload-plan'), downloadPlan('download-plan'), courseAdmit('course-admit'),
+  childAdmit('child-admit'),
   prepare('prepare'), publish('publish'), install('install');
   const P22ContentAction(this.path);
   final String path;
@@ -482,8 +483,15 @@ class P22StagingClient implements CatalogSnapshotTransport {
     }
   }
 
-  Future<Map<String, dynamic>> contentV2(P22ContentAction action, Map<String, dynamic> body) =>
-      _authorized('content/v2/${action.path}', {...body, 'scope': scope});
+  Future<Map<String, dynamic>> contentV2(P22ContentAction action, Map<String, dynamic> body) {
+    final child = action==P22ContentAction.childAdmit ||
+        action==P22ContentAction.install && body['localCommit'] is Map &&
+          (body['localCommit'] as Map).containsKey('parentPin');
+    if(child && (!r1Enabled || _r1Product!='CLIENT')) {
+      throw AlchemistFailure.server(409,'V2_CHILD_EFFECT_HOLD');
+    }
+    return _authorized('content/v2/${action.path}', {...body,'scope':scope});
+  }
 
   Future<Map<String, dynamic>> capsuleProof(P22ProofAction action, Map<String, dynamic> body) =>
       _authorized('capsules/v2/${action.name}', body);
