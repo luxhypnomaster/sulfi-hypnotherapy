@@ -6,7 +6,7 @@ import {metadataProjection,metadataRevision,parseProjectionEditorial,assertEdito
 import {capsuleProjectionFacts,cascadeAffectedRoots} from '../core/capsule_models.mjs';
 import {checkSession,fail} from '../core/security.mjs';
 import {packageTtlSec,v2Operation} from './package_admission.mjs';
-import {recordProgramInstall,recordProgramRelease,completionRequest,completionOriginMatches,insertCompletionOrigin,readCompletionOrigin,commitCompletion,readCompletionFacts} from './admin_facts.mjs';
+import {recordProgramInstall,recordProgramRelease,completionRequest,completionOriginMatches,insertCompletionOrigin,readCompletionOrigin,commitCompletion,readCompletionFacts,readCourseLineage} from './admin_facts.mjs';
 
 const publisher=role=>['OWNER','ADMIN'].includes(role);
 const receipt=async(db,key)=>(await db.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[key])).rows[0];
@@ -633,10 +633,9 @@ export class ContentV2 {
    for(const step of course.course.programs)
     pins.push((await this.#completionPin(db,snapshot,head.snapshotId,step)).pins);
    await this.repository.r1.completionRead(db,actor,pins);
-   // No complete publication lineage is qualified yet. Facts can be read
-   // across installations, but no authoritative next step is released.
+   const priorProgramOrders=await readCourseLineage(db,head,course);
    return readCompletionFacts(db,{uid:actor.uid,courseId:q.courseId,courseRevisionId:q.courseRevisionId,
-    programs:course.course.programs,priorProgramOrders:null});
+    programs:course.course.programs,priorProgramOrders});
   });
  }
  async courseStatus(db,actor,head,entry) {

@@ -1,5 +1,6 @@
 import {createHmac} from 'node:crypto';
-import {digest} from '../core/contracts.mjs';
+import {digest,validateSnapshot} from '../core/contracts.mjs';
+import {courseEntry} from '../core/course.mjs';
 import {identifier} from '../core/package_manifest.mjs';
 import {fail} from '../core/security.mjs';
 
@@ -358,4 +359,91 @@ export function completionRequest(action,body){
 export function completionOriginMatches(origin,body){
  return digest(pick(origin,[...contextFields,'contextDigest']))===
   digest(pick(body,[...contextFields,'contextDigest']));
+}
+
+// C-B residual V1. Bounded canonical history, never infer genesis from
+// current HEAD alone. Missing/ambiguous history is not a publication error;
+// it holds official progress. No retention/cleanup or archive authorization.
+const lineageKey=(scope,courseId,revision)=>'course-lineage-v1:'+digest([scope,courseId,revision]);
+const lineageLimit=512, lineageBytes=32*1024*1024;
+export function courseLineageHistory(rows,head,courseId){
+ if(!Array.isArray(rows)||rows.length!==head.catalogRevision||rows.length>lineageLimit)return null;
+ const chain=[],seen=new Set();let absent=false,last=null;
+ for(let i=0;i<rows.length;i++){
+  const row=rows[i],s=row?.payload;
+  if(!s||s.schemaVersion!==1||s.scope!==head.scope||row.scope!==head.scope||
+     s.catalogRevision!==i+1||row.id!=='sha256-'+row.sha||digest(s)!==row.sha)return null;
+  try{validateSnapshot(s);}catch{return null;}
+  if(i===rows.length-1&&(row.id!==head.snapshotId||row.sha!==head.snapshotHash))return null;
+  const entry=s.items.find(x=>x.contentId===courseId);
+  if(!entry){if(last)absent=true;continue;}
+  if(absent||entry.course?.schemaVersion!==2)return null;
+  const {schemaVersion,...definition}=entry.course;
+  let rebuilt;
+  try{rebuilt=courseEntry(courseId,definition,s.items,i+1,{v2:true});}catch{return null;}
+  if(rebuilt.sha256!==entry.sha256||digest(rebuilt.dependencies)!==digest(entry.dependencies))return null;
+  if(last?.courseRevisionId===entry.revisionId){
+   if(last.courseSha256!==entry.sha256||digest(last.programs)!==digest(entry.course.programs))return null;
+   continue;
+  }
+  if(seen.has(entry.revisionId)||rebuilt.revisionId!==entry.revisionId)return null;
+  const record={schemaVersion:1,scope:head.scope,courseId,courseRevisionId:entry.revisionId,
+   baseSnapshotId:row.id,courseSha256:entry.sha256,
+   previousCourseRevisionId:last?.courseRevisionId??null,
+   previousLineageRef:last?lineageKey(head.scope,courseId,last.courseRevisionId):null,
+   programs:entry.course.programs};
+  seen.add(entry.revisionId);chain.push(record);last=record;
+ }
+ if(absent)return null;
+ return chain;
+}
+async function loadLineageHistory(db,head,courseId){
+ if(!Number.isSafeInteger(head?.catalogRevision)||head.catalogRevision<1||head.catalogRevision>lineageLimit)return null;
+ // Bound both row count and serialized bytes before reading bodies. HEAD
+ // lock is owned by the caller; snapshots are immutable.
+ const filter="scope=$1 AND payload->>'schemaVersion'='1'";
+ const size=await first(db,'SELECT count(*) AS n,coalesce(sum(octet_length(payload::text)),0) AS bytes FROM p22_stage26.snapshots WHERE '+filter,[head.scope]);
+ if(Number(size?.n)!==head.catalogRevision||!Number.isSafeInteger(Number(size?.bytes))||Number(size.bytes)>lineageBytes)return null;
+ const rows=(await db.query('SELECT id,scope,sha,payload FROM p22_stage26.snapshots WHERE '+filter+
+  " ORDER BY (payload->>'catalogRevision')::bigint LIMIT "+(lineageLimit+1),[head.scope])).rows;
+ return courseLineageHistory(rows,head,courseId);
+}
+async function exactLineageRow(db,p){
+ const key=lineageKey(p.scope,p.courseId,p.courseRevisionId);
+ const r=await completionRow(db,key);
+ if(!r)return false;
+ if(r.fingerprint!==digest(p)||digest(r.payload)!==digest(p))completionConflict();
+ return true;
+}
+export async function recordCourseLineage(db,head,snapshot,previous){
+ for(const course of snapshot.items.filter(x=>x.course?.schemaVersion===2)){
+  const old=previous?.items.find(x=>x.contentId===course.contentId);
+  if(old?.revisionId===course.revisionId)continue;
+  const chain=await loadLineageHistory(db,head,course.contentId);
+  if(!chain?.length||chain.at(-1).courseRevisionId!==course.revisionId)continue;
+  const last=chain.at(-1);
+  // No retroactive receipt creation for old revisions. Only the exact new
+  // revision and a proven genesis/previous immutable lineage may be bound.
+  if(last.baseSnapshotId!==head.snapshotId)continue;
+  let complete=true;
+  for(const record of chain.slice(0,-1))if(!await exactLineageRow(db,record)){complete=false;break;}
+  if(!complete)continue;
+  const key=lineageKey(last.scope,last.courseId,last.courseRevisionId);
+  const saved=await insertCompletionRow(db,key,digest(last),last);
+  if(saved.fingerprint!==digest(last)||digest(saved.payload)!==digest(last))completionConflict();
+ }
+}
+export async function readCourseLineage(db,head,course){
+ const chain=await loadLineageHistory(db,head,course.contentId);
+ if(!chain?.length||chain.at(-1).courseRevisionId!==course.revisionId||
+    chain.at(-1).courseSha256!==course.sha256||
+    digest(chain.at(-1).programs)!==digest(course.course.programs))return null;
+ for(const p of chain)if(!await exactLineageRow(db,p))return null;
+ // Every adjacent transition must be an unchanged logical prefix. A
+ // removal followed by re-addition cannot be concealed by final equality.
+ for(let i=1;i<chain.length;i++){
+  const before=chain[i-1].programs,after=chain[i].programs;
+  if(before.length>after.length||before.some((s,j)=>s.programId!==after[j]?.programId||s.stepId!==after[j]?.stepId))return null;
+ }
+ return chain.slice(0,-1).map(p=>p.programs.map(s=>s.programId));
 }

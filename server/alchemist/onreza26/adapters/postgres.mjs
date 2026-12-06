@@ -8,7 +8,7 @@ import {inspectMeta,blobFile} from '../core/capsule_meta_v2.mjs';
 import {fail,checkSession} from '../core/security.mjs';
 import {identifier,transferDescriptor,packageManifest,packageMediaReceiptKey} from '../core/package_manifest.mjs';
 import {catalogMetadataFields,matchesMetadataPreview,metadataProjection,parseMetadataEdit,projectMetadataEdit,projectionMetadataSource,qualifiedProjectionSource,projectionRefKey} from '../core/catalog_metadata.mjs';
-import {recordAccount} from './admin_facts.mjs';
+import {recordAccount,recordCourseLineage} from './admin_facts.mjs';
 const number=v=>Number(v);
 const catalogContentHash=({schemaVersion,scope,items})=>digest({schemaVersion,scope,items});
 export class PostgresRepository {
@@ -261,13 +261,20 @@ export class PostgresRepository {
      old&&Number(old.version)!==old.payload.catalogRevision||
      snapshot.catalogRevision!==Number(old?.version??0)+1)fail('REVISION_CONFLICT',409);
   const prior=old?await this.readCatalogProjectionCompanion(c,old.payload):null;
+  const finishLineage=async head=>{
+   if(this.r1){
+    const previous=old?await this.catalogSnapshot(c,old.payload):null;
+    await recordCourseLineage(c,head,snapshot,previous);
+   }
+   return head;
+  };
   if(!prior){
    if(editorial&&!edit)fail('PROJECTION_INITIAL_SOURCE_REQUIRED',409);
    // Immutable v2 history is a fence: a missing current companion is not
    // permission to downgrade to v1 after a previous companion publication.
    const history=(await c.query("SELECT 1 FROM p22_stage26.snapshots WHERE scope=$1 AND payload->>'schemaVersion'='2' LIMIT 1",[snapshot.scope])).rows[0];
    if(history)fail('PROJECTION_COMPANION_REQUIRED',409);
-   if(!edit)return this.commitCatalogSnapshot(c,snapshot);
+   if(!edit)return finishLineage(await this.commitCatalogSnapshot(c,snapshot));
    if(edit.expectedProjectionId!==null||!old)fail('PROJECTION_BASE_CHANGED',409);
   }
   if(edit&&edit.expectedProjectionId!==(prior?.head.snapshotId??null)||
@@ -288,7 +295,7 @@ export class PostgresRepository {
    await this.assertProjectionPublicationPins(c,snapshot,expectedBaseHead,prior?.head??null,facts,source);
   else if(qualified)fail('PROJECTION_WRITER_REQUIRED',403);
   const result=await this.commitCatalogSnapshotWithProjection(c,snapshot,{expectedBaseHead,...source});
-  return result.baseHead;
+  return finishLineage(result.baseHead);
  }
  async assertProjectionPublicationPins(c,snapshot,baseHead,projectionHead,facts,source){
   const snapshots=[baseHead?.snapshotHash,projectionHead?.snapshotHash,digest(snapshot)].filter(Boolean);

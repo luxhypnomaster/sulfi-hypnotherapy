@@ -847,3 +847,16 @@ test('C-B/V admission requires exact install + course receipt + plan + binding; 
  assert.equal(accepted.eventId,'event');assert.equal(downloads,calls);
  assert.deepEqual(await content.completion(claims,'ingest',event),accepted);
 });
+
+import {courseLineageHistory,readCourseLineage} from '../adapters/admin_facts.mjs';
+test('C-B/V1 incomplete history or missing receipt cannot release an authoritative prefix',async()=>{
+ const x=cbProjection(),s=x.base,h=x.baseHead;
+ assert.equal(courseLineageHistory([],h,'course'),null);
+ const db={async query(sql){
+  if(sql.includes('count(*)'))return {rows:[{n:0,bytes:0}]};
+  throw Error('unbounded history read');
+ }};
+ assert.equal(await readCourseLineage(db,h,{contentId:'course',revisionId:hash('e')}),null);
+ assert.equal(courseLineageHistory([{id:h.snapshotId,scope:s.scope,sha:h.snapshotHash,payload:s}],
+  {...h,catalogRevision:2},'course'),null);
+});
