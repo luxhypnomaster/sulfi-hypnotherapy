@@ -867,6 +867,8 @@ test('C-B V3 selective child: exact track identity and no private or parent reco
  const x=cbProjection(),target=x.facts.nodes.find(n=>n.ref.type==='track').ref;
  const child=selectiveCapsuleManifest(x.meta.manifest,x.meta.files,target);
  assert.equal(child.manifest.scope,'catalog-selection');
+ assert.deepEqual(child.manifest.dependencies,[]);
+ assert.equal(child.manifest.records.module_definitions.length,0);
  assert.equal(child.manifest.records.session_templates.length,0);
  assert.equal(child.manifest.records.content_revisions.length,0);
  assert.equal(child.manifest.records.audio_assets.length,1);
@@ -1135,5 +1137,29 @@ test('FINAL-ARC V3: verified child plan with transfer and all-reuse; cancelled h
   assert.throws(()=>mediaIndex({tables:arcAddReceipt(a.tables,full)}),e=>e.code==='BACKUP_CHILD_PARENT_PROMOTION');
   const alias={...full,key:'v2-course-installed:'+hash('a')};
   assert.throws(()=>mediaIndex({tables:arcAddReceipt(a.tables,alias)}),e=>e.code==='BACKUP_CHILD_PARENT_PROMOTION');
+ }
+});
+
+test('C-B V3-TRACK: standalone child keeps exact root, module and program dependencies unchanged',()=>{
+ const m=cbManifest(),step={id:'audio-step',kind:'audio',title:'A',audioAssetId:'a'};
+ m.records.module_definitions=[{id:'m',payload:JSON.stringify({id:'m',title:'M',
+  description:'',version:1,updatedAt:cbDate,items:[step]})}];
+ const template=JSON.parse(m.records.session_templates[0].payload);
+ template.plan={steps:[step],phases:[{id:'phase',typeId:'preparation',title:'Phase',children:[
+  {id:'child',title:'M',definitionId:'m',definitionVersion:1,items:[step]}]}]};
+ m.records.session_templates[0].payload=JSON.stringify(template);
+ const parent=arcCapsule('capsule','P',arcManifest(m));
+ const facts=capsuleProjectionFacts(parent.meta.manifest,parent.meta.files);
+ for(const type of ['track','module','program']){
+  const target=facts.nodes.find(n=>n.ref.type===type).ref;
+  const child=selectiveCapsuleManifest(parent.meta.manifest,parent.meta.files,target);
+  assert.deepEqual(child.manifest.dependencies,type==='track'?[]:['a']);
+  assert.deepEqual(child.files,parent.meta.files);
+  const checked=inspectMeta('client:public',parent.pin.contentId,{title:parent.meta.title,
+   manifest:child.manifest,files:child.files});
+  assert.equal(checked.payload.roots.length,1);
+  assert.equal(checked.payload.roots[0].digest,target.sha256);
+  assert.equal(checked.pin.revisionId,target.revisionId);
+  assert.equal(child.facts.nodes.some(n=>digest(n.ref)===digest(target)),true);
  }
 });

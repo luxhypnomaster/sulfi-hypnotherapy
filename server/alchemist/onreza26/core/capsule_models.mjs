@@ -500,7 +500,8 @@ export function selectiveCapsuleManifest(manifest,descriptors,node){
  const files=descriptors.filter(f=>hashes.has(f.sha256));
  const body={format:'sulfi-capsule',schema:1,databaseSchema:9,scope:'catalog-selection',
   records,files:files.map(f=>({path:'blobs/'+f.sha256,sha256:f.sha256,bytes:f.byteLength})),
-  dependencies:records.audio_assets.map(r=>r.id).sort()};
+  // A standalone track is a root, not an audio reference from a model.
+  dependencies:node.type==='track'?[]:records.audio_assets.map(r=>r.id).sort()};
  const projected={...body,id:digest(body)};
  const facts=capsuleProjectionFacts(projected,files);
  const original=full.nodes.filter(n=>selected.has(projectionKey(n.ref)));
