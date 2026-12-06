@@ -182,6 +182,44 @@ class P22V2Transfer {
               .toList();
   }
 
+  /// Read-only estimate of reuse in the existing owner's authorized file index.
+  /// No index (or unqualified descriptor) means unknown, not zero.
+  Future<List<Map<String,dynamic>>?> verifiedLocalAudioIndex(
+      List<Map<String,dynamic>> requested) async {
+    final account=client.owner(),generation=client.epoch();
+    if(account==null||account=='public')return null;
+    bool current()=>account==client.owner()&&generation==client.epoch();
+    try{
+      final rows=await _db.query('app_settings',where:'name=?',
+        whereArgs:['p22-v2-local-files:'+contentDigest(account)]);
+      if(rows.length!=1||!current())return null;
+      final indexed=p22List(jsonDecode(rows.single['value'] as String)).map(p22Map).toList();
+      final byHash=<String,Map<String,dynamic>>{};
+      for(final f in indexed){
+        if(!p22Sha(f['sha256'])||f['byteLength'] is! int||
+          (f['byteLength'] as int)<=0||!p22AudioMimes.containsValue(f['mime']))return null;
+        final key=f['sha256'] as String;
+        if(byHash.containsKey(key)&&!p22Equal(byHash[key],f))return null;
+        byHash[key]=f;
+      }
+      final candidates=<Map<String,dynamic>>[];
+      final seen=<String>{};
+      for(final f in requested){
+        final hash=f['sha256'];
+        if(!p22Sha(hash)||!p22AudioMimes.containsValue(f['mime'])||
+          f['byteLength'] is! int||(f['byteLength'] as int)<=0)return null;
+        if(!seen.add(hash as String))return null;
+        if(byHash.containsKey(hash)){
+          if(!p22Equal(byHash[hash],f))return null;
+          candidates.add(f);
+        }
+      }
+      final available=await _remainingFiles(account,candidates,await _candidates(candidates,{}));
+      if(!current())return null;
+      return [for(final f in candidates)if(available.containsKey(f['sha256']))f];
+    }catch(_){return null;}
+  }
+
   String _modelKey(String owner) =>
       'p22-v2-local-models:${contentDigest(owner)}';
 

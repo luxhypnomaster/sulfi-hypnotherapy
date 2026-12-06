@@ -67,8 +67,70 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
     }
   }
 
+  // The new projection view is a separate qualified mode. No fallback to v1
+  // on a denied/missing v2 response; no guessed cover URL or ready state.
+  Future<void> showP22ProjectionCatalogue() async {
+    final c=widget.controller,api=c.p22CoursesV2;
+    if(api==null)throw const FormatException('V2_CAPABILITY_REQUIRED');
+    final account=c.transferOwner,epoch=api.files.client.epoch();
+    bool current()=>mounted&&account!=null&&account!='public'&&
+        account==c.transferOwner&&epoch==api.files.client.epoch();
+    final projection=await api.projection();
+    if(!current())return;
+    final initial=projectionCards(projection);
+    final totals=projectionLibraryTotals(initial);
+    final local=await api.files.verifiedLocalAudioIndex(
+      List<Map<String,dynamic>>.from(totals['files'] as List));
+    if(!current())return;
+    // Recheck the authorized current pin after local I/O before disclosure.
+    final latest=await api.files.client.headV2(P22StagingClient.scope);
+    if(!current())return;
+    if(!p22Equal(latest,projection.head))throw const FormatException('PROJECTION_BASE_CHANGED');
+    final entries=projectionCards(projection,verifiedOwnerFiles:local);
+    final categories=(projection.snapshot['categories'] as List).toList()
+      ..sort((a,b)=>(a['order'] as int).compareTo(b['order'] as int));
+    final selected=<String>{};
+    await showDialog<void>(context:context,builder:(dialog)=>StatefulBuilder(
+      builder:(context,refresh)=>ListenableBuilder(listenable:c,builder:(_,__)=>SimpleDialog(
+        title:const Text('Каталог P22'),
+        children:!current()?const [ListTile(title:Text('Аккаунт изменён'))]:[
+          if(c.policy.isAuthor)ListTile(
+            title:Text('Уникальный объём аудио: '+projectionBytesLabel(totals['requiredBytes'] as int)),
+            subtitle:Text('Сумма по карточкам: '+projectionBytesLabel(totals['logicalBytes'] as int))),
+          if(categories.isNotEmpty)ExpansionTile(title:const Text('Категории'),children:[
+            for(final category in categories)CheckboxListTile(
+              title:Text(category['name'] as String),value:selected.contains(category['id']),
+              onChanged:(v)=>refresh((){
+                if(v==true){selected.add(category['id'] as String);}
+                else{selected.remove(category['id']);}
+              })),
+          ]),
+          for(final entry in entries.where((e)=>e.matches(query:query.text,categoryIds:selected,
+              type:widget.productKind=='template'?'program':widget.productKind)))
+            ListTile(
+              // A cover descriptor alone is not a qualified local image.
+              leading:entry.coverDescriptor==null?null:const Icon(Icons.image_outlined),
+              title:Text(entry.card['title'] as String),
+              subtitle:Text([
+                entry.card['annotation'] as String,entry.card['description'] as String,
+                projectionDurationLabel(entry.card['durationMs'],entry.card['durationEstimate'] as bool),
+                entry.categoryNames.join(' · '),
+                'Объём аудио: '+projectionBytesLabel(entry.sizes['requiredBytes']),
+                'Локально проверено: '+projectionBytesLabel(entry.sizes['localBytes']),
+                'Осталось скачать: '+projectionBytesLabel(entry.sizes['missingBytes']),
+              ].where((s)=>s.isNotEmpty).join('\n')),
+            ),
+        ],
+      )),
+    ));
+  }
+
   Future<void> chooseP22Package() async {
     try {
+      if(P22StagingClient.projectionEffectsEnabled){
+        await showP22ProjectionCatalogue();
+        return;
+      }
       final owner = widget.controller.transferOwner;
       final diary = widget.controller.diary;
       final generation = diary?.api?.identityGeneration;

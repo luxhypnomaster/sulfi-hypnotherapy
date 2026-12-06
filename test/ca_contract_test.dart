@@ -27,6 +27,35 @@ Map<String, dynamic> ref(String type, String id, String rev, String digest) =>
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('B4 new readiness cannot promote full install without qualified prefix',(){
+    expect(unqualifiedOfficialReadiness(authenticated:true,pending:false,fullInstall:true,partialInstall:true),
+      OfficialReadiness.blocked);
+    expect(unqualifiedOfficialReadiness(authenticated:true,pending:true,fullInstall:true,partialInstall:false),
+      OfficialReadiness.waitSync);
+    expect(unqualifiedOfficialReadiness(authenticated:false,pending:false,fullInstall:true,partialInstall:false),
+      OfficialReadiness.waitAuth);
+  });
+  test('B4 completion read accepts exact prefix, never HOLD as a next step',(){
+    final entry={'contentId':'course','revisionId':hash('a'),'course':{
+      'schemaVersion':2,'programs':[{'programId':'a','stepId':'s1'},{'programId':'b','stepId':'s2'}]}};
+    final raw={'source':'authoritative-sql','schemaVersion':1,'courseId':'course',
+      'courseRevisionId':hash('a'),'completedProgramIds':['a'],'completedCount':1,'totalCount':2,
+      'firstUncompletedStepId':'s2','state':'CURRENT'};
+    expect(OfficialCourseProgress(raw,entry).firstUncompletedStepId,'s2');
+    expect(()=>OfficialCourseProgress({...raw,'state':'HOLD'},entry),throwsFormatException);
+    expect(()=>OfficialCourseProgress({...raw,'completedProgramIds':['b'],'firstUncompletedStepId':'s1'},entry),throwsFormatException);
+  });
+  test('B4 duration and unknown local bytes are truthful',(){
+    expect(projectionBytesLabel(null),'неизвестно');
+    expect(projectionBytesLabel(0),'0 Б');
+    expect(projectionDurationLabel(null,false),'Длительность неизвестна');
+    expect(projectionDurationLabel(60000,true),'≈ 1 мин 0 с');
+  });
+  test('B4 versioned cascade preview keeps exact existing ordinary wire',(){
+    final w=P22R1Wire.resolve('content/v2/cascade-preview',{'scope':'client:public'});
+    expect(w.path,'/_iam/r1/p22/content/v2/cascade-preview');
+    expect(w.action,isNull);
+  });
   test('CB V3 child wire is ordinary and never aliases a full parent install',(){
     final request=<String,dynamic>{'scope':'client:public','requestId':'child-1',
       'snapshotId':'sha256-'+hash('a'),'projectionId':'sha256-'+hash('b'),

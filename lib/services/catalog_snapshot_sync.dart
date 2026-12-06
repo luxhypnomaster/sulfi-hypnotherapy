@@ -645,3 +645,72 @@ Future<VerifiedCatalogProjection> readCurrentProjection({
   if(canonicalContent(current)!=canonicalContent(projection))throw const FormatException('PROJECTION_BASE_CHANGED');
   return result;
 }
+
+/// Product projection card. A displayed descriptor is not a storage locator,
+/// entitlement, install receipt or verified local cover.
+class ProjectionCardView {
+  ProjectionCardView(Map root,Map node,List nodes,List files,List categories,
+      {List? verifiedOwnerFiles})
+      : item=Map<String,dynamic>.from(root),
+        card=Map<String,dynamic>.from(node['card'] as Map),
+        audioFiles=List<Map<String,dynamic>>.from(
+          verifyCatalogProjectionAudioClosure(root['node'],nodes,files,
+            node['subgraphHash'] as String)['files'] as List) {
+    final ids=card['categoryIds'] as List;
+    categoryNames=List<String>.unmodifiable(
+      categories.where((c)=>ids.contains(c['id'])).map((c)=>c['name'] as String));
+    if(categoryNames.length!=ids.length)throw const FormatException('PROJECTION_CATEGORY_REQUIRED');
+    final cover=card['coverSha256'];
+    if(cover!=null){
+      final d=files.where((f)=>f['sha256']==cover).single as Map;
+      if(!_caMatches(d['mime'],_caCover))throw const FormatException('PROJECTION_COVER_DESCRIPTOR');
+      coverDescriptor=Map<String,dynamic>.from(d);
+    }
+    sizes=Map<String,int?>.unmodifiable(catalogProjectionBytes(audioFiles,
+      verifiedOwnerFiles:verifiedOwnerFiles));
+  }
+  final Map<String,dynamic> item,card;
+  final List<Map<String,dynamic>> audioFiles;
+  late final List<String> categoryNames;
+  late final Map<String,int?> sizes;
+  Map<String,dynamic>? coverDescriptor;
+  bool matches({String query='',Set<String> categoryIds=const {},String? type}){
+    final q=query.trim().toLowerCase();
+    return (type==null||card['type']==type)&&
+      (categoryIds.isEmpty||(card['categoryIds'] as List).any(categoryIds.contains))&&
+      (q.isEmpty||['title','annotation','description'].any((k)=>(card[k] as String).toLowerCase().contains(q)));
+  }
+}
+
+List<ProjectionCardView> projectionCards(VerifiedCatalogProjection projection,
+    {List? verifiedOwnerFiles}){
+  final p=projection.snapshot,nodes=p['nodes'] as List,files=p['files'] as List,
+      categories=(p['categories'] as List).toList();
+  categories.sort((a,b){
+    final n=(a['order'] as int).compareTo(b['order'] as int);
+    return n==0?(a['id'] as String).compareTo(b['id'] as String):n;
+  });
+  final index={for(final n in nodes)_caRefKey(n['ref']):n};
+  return List.unmodifiable([
+    for(final i in p['items'] as List)
+      ProjectionCardView(i as Map,index[_caRefKey(i['node'])] as Map,nodes,files,categories,
+        verifiedOwnerFiles:verifiedOwnerFiles)
+  ]);
+}
+Map<String,dynamic> projectionLibraryTotals(List<ProjectionCardView> cards)=>
+    catalogProjectionAudioUnion(cards.map((c)=>c.audioFiles).toList());
+
+String projectionDurationLabel(Object? ms,bool estimate) {
+  if(ms is! int||ms<0)return 'Длительность неизвестна';
+  final seconds=ms~/1000,minutes=seconds~/60,remainder=seconds%60;
+  return (estimate?'≈ ':'')+minutes.toString()+' мин '+remainder.toString()+' с';
+}
+
+String projectionBytesLabel(int? bytes) {
+  if(bytes==null)return 'неизвестно';
+  if(bytes<0)throw const FormatException('PROJECTION_BYTES');
+  if(bytes<1024)return bytes.toString()+' Б';
+  if(bytes<1024*1024)return (bytes/1024).toStringAsFixed(1)+' КиБ';
+  if(bytes<1024*1024*1024)return (bytes/(1024*1024)).toStringAsFixed(1)+' МиБ';
+  return (bytes/(1024*1024*1024)).toStringAsFixed(2)+' ГиБ';
+}
