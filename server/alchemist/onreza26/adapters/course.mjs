@@ -5,7 +5,7 @@ import {packageMediaReceiptKey} from '../core/package_manifest.mjs';
 import {checkSession,fail} from '../core/security.mjs';
 import {recordProgramInstall} from './admin_facts.mjs';
 
-const authorityKey=actor=>[actor.uid,actor.iid,actor.roleVersion,actor.installationGeneration];
+const authorityKey=actor=>actor.durableR1?[actor.uid,actor.iid,actor.installationGeneration]:[actor.uid,actor.iid,actor.roleVersion,actor.installationGeneration];
 const programKey=step=>({
  programId:step.programId,programRevisionId:step.programRevisionId,
  catalogItemId:step.catalogItemId,zipSha256:step.zipSha256,
@@ -73,7 +73,8 @@ export class CourseApi {
    if (action==='admit') return await this.#admit(claims,q);
    return await this.repository.transaction(async db=>{
     const actor=await this.#authority(db,claims);
-    const {head,snapshot}=await this.#current(db,q.scope,{lock:action==='install'});
+    const {head,snapshot}=action==='install'&&this.repository.r1?
+     await this.repository.r1.archivedDownload(db,actor,q.operationId,q.manifestHash):await this.#current(db,q.scope,{lock:action==='install'});
     const entry=this.#course(snapshot,q.courseId,q.courseRevisionId);
     if (entry.course.schemaVersion===2) {
      if (action!=='get' || !this.contentV2) fail('V2_COURSE_REQUIRED',409);
@@ -174,8 +175,8 @@ export class CourseApi {
   const {root,files} = packet?.manifest??{};
   const previousTransfer=lastTransfer(installed[index]);
   if (!saved || saved.cancelled || saved.direction!=='download' ||
-      Number(saved.role_version)!==actor.roleVersion ||
-      Number(saved.installation_generation)!==actor.installationGeneration ||
+      (!this.repository.r1&&(Number(saved.role_version)!==actor.roleVersion ||
+      Number(saved.installation_generation)!==actor.installationGeneration)) ||
       saved.manifest_hash!==q.manifestHash || !packet?.manifest ||
       digest(packet.manifest)!==q.manifestHash ||
       (q.transferReceiptId!==previousTransfer &&

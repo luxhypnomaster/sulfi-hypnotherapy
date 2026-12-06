@@ -20,6 +20,7 @@ import 'metadata_runtime.dart';
 import 'metadata_gateway.dart';
 import 'project22_runtime.dart';
 import 'p22_staging_client.dart';
+import 'p22_native_credentials.dart';
 import 'p22_admin_signals.dart';
 import 'p22_package_transfer.dart';
 import 'p22_capsule_meta.dart';
@@ -64,6 +65,7 @@ class SessionController extends ChangeNotifier {
     this.historyAttachments,
     this.preview,
     this.backgroundWorker = false,
+    this.backgroundR1Client = false,
     this.snapshotTransport,
     this.metadataRpc,
     this.project22Rpc,
@@ -111,6 +113,9 @@ class SessionController extends ChangeNotifier {
     }
   }
   final bool backgroundWorker;
+  // Set only by the headless worker after native R1 session verification.
+  // This is a local event-queue hint, not a GAS or server authorization.
+  final bool backgroundR1Client;
   final bool metadataEnabled;
   final MetadataRpc? metadataRpc;
   final bool project22Enabled;
@@ -193,6 +198,8 @@ class SessionController extends ChangeNotifier {
       owner: () => transferOwner,
       epoch: () => api.identityGeneration,
       googleCredential: api.verifiedIdentityToken,
+      r1Credentials: P22StagingClient.r1Enabled && NativeTransferBridge.available
+          ? P22NativeCredentials(api.base.toString()) : null,
       requireNetworkLease: requireP22NetworkLease,
       request: p22Request,
       clock: p22Clock,
@@ -242,7 +249,8 @@ class SessionController extends ChangeNotifier {
 
   bool get _verifiedClient =>
       policy.clientEdition &&
-      diary?.api?.verifiedRole == 'CLIENT' &&
+      (diary?.api?.verifiedRole == 'CLIENT' ||
+          (P22StagingClient.r1Enabled && backgroundWorker && backgroundR1Client)) &&
       transferOwner != null &&
       transferOwner != 'public';
 
@@ -492,7 +500,10 @@ class SessionController extends ChangeNotifier {
   }
 
   bool get nativeTransfers =>
-      !backgroundWorker && NativeTransferBridge.available;
+      !backgroundWorker && NativeTransferBridge.available &&
+      // R1 MASTER requires interactive exact-action step-up. Reuse the
+      // foreground queue executor instead of trying to open UI headlessly.
+      (!P22StagingClient.r1Enabled || policy.clientEdition);
   AccessPolicy get policy => library.policy;
   SessionController? _editorSource;
   String? _editorBaseline;

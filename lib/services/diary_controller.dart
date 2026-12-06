@@ -227,6 +227,9 @@ class DiaryController extends ChangeNotifier {
     return list.isEmpty ? null : list[_rotation % list.length];
   }
 
+  DiaryEntry? get relevantHomeEntry =>
+      diaryRelevantEntry(published, clock(), reads.isRead);
+
   Future<void> deleteEntry(DiaryEntry entry) async {
     if (!authorWorkspace) {
       throw const DiaryApiException('Авторский режим недоступен');

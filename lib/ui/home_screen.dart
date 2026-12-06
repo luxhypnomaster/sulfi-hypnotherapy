@@ -17,7 +17,6 @@ import 'modular_structure_screen.dart';
 import '../services/session_audio_handler.dart';
 import 'templates_modules_screen.dart';
 import 'product_library_screen.dart';
-import 'course22_editor.dart';
 import 'home_composition.dart';
 import 'program_rating_screen.dart';
 import '../services/library_service.dart';
@@ -149,14 +148,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       context,
       MaterialPageRoute(
         builder: (_) => c.policy.clientEdition && c.capsules != null
-            ? Course22Drafts(
+            ? PersonalLibraryScreen(
                 controller: c,
-                initialPlan: true,
-                onAddCourse: (context) => Navigator.push<void>(
-                  context,
-                  MaterialPageRoute(builder: (_) =>
-                      ProductLibraryScreen(controller: c, player: widget.player)),
-                ),
+                player: widget.player,
               )
             : TemplatesModulesScreen(controller: c, player: widget.player, showAudioLibrary: true),
       ),

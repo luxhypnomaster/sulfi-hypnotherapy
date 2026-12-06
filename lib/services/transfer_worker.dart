@@ -21,8 +21,23 @@ import 'diary_api.dart';
 import 'diary_media_store.dart';
 import 'library_service.dart';
 import 'native_transfer_bridge.dart';
+import 'p22_native_credentials.dart';
+import 'p22_staging_client.dart';
 import 'foreground_transfer_retry.dart';
 import 'session_controller.dart';
+
+/// No privileged MASTER writes are delegated to headless R1; classify only
+/// existing P22 CLIENT downloads, catalog readback and client event dispatch.
+bool r1ClientBackgroundTask(Map<String,dynamic> row) {
+  final task = row['download'];
+  if (task is! Map) return false;
+  return switch(task['kind']) {
+    'p22FilesV2' => task['direction'] == 'download',
+    'p22Package' => task['command'] is Map && task['command']['direction'] == 'download',
+    'catalogP22Staging' || 'p22ClientEvent' => true,
+    _ => false,
+  };
+}
 
 /// Only the Android JobService/dataSync Service starts this separate engine.
 /// No Activity, player, microphone, picker, or Google interactive SDK is needed.
@@ -177,6 +192,12 @@ Future<void> runTransferWorker({DiaryRequest? controlledConnection}) async {
       throw const FormatException('Требуется обычное обновление приложения');
     }
     final authority = await lease();
+    final r1Client = P22StagingClient.r1Enabled && authority['r1'] == true &&
+        const String.fromEnvironment('SULFI_EDITION') == 'client';
+    if (P22StagingClient.r1Enabled &&
+        const String.fromEnvironment('SULFI_EDITION') != 'client') {
+      throw AlchemistFailure.server(401,'WAITING_AUTH');
+    }
     epoch = authority['epoch'];
     owner = authority['ownerBinding'];
     final policy = AccessPolicy(database: database);
@@ -232,9 +253,18 @@ Future<void> runTransferWorker({DiaryRequest? controlledConnection}) async {
       capsules: capsules,
       media: media,
       readLease: lease,
+      r1Scope: r1Client ? authority['scope'] as String : null,
       connection: controlledConnection,
     );
-    if (authority['scope'] != 'public') {
+    if (r1Client) {
+      if (api.author.ownerBinding != owner || owner == null || owner == 'public') {
+        throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+      }
+      await P22NativeCredentials(api.base.toString()).restore(
+          owner:owner!,epoch:api.identityGeneration,product:'CLIENT',minValidityMs:5000);
+      await lease();
+      policy.applyVerifiedServerRole(null);
+    } else if (authority['scope'] != 'public') {
       await api.authenticateReader(authority['token']);
       await lease();
       if (api.readerScope != authority['scope'] ||
@@ -262,6 +292,7 @@ Future<void> runTransferWorker({DiaryRequest? controlledConnection}) async {
       diary: diary,
       capsules: capsules,
       backgroundWorker: true,
+      backgroundR1Client: r1Client,
       requireP22NetworkLease: () async {
         await lease();
       },
@@ -275,6 +306,12 @@ Future<void> runTransferWorker({DiaryRequest? controlledConnection}) async {
       externalStop: () => stopped,
       prepareTask: (name, row) async {
         await lease();
+        if (r1Client) {
+          if (r1ClientBackgroundTask(row)) return;
+          // All other jobs keep their existing GAS verification gate.
+          await api.verifiedIdentityToken();
+          if (api.author.ownerBinding != owner) throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+        }
         if (name.startsWith('alchemist_read_sync_queue:') &&
             !const ['MASTER', 'CLIENT'].contains(api.verifiedRole)) {
           throw const AlchemistFailure(
@@ -480,9 +517,13 @@ class _WorkerDiaryApi extends AlchemistDiaryApi {
     required super.capsules,
     required super.media,
     required this.readLease,
+    this.r1Scope,
     super.connection,
   });
   final Future<Map<String, dynamic>> Function() readLease;
+  final String? r1Scope;
+  @override
+  String get readerScope => r1Scope ?? super.readerScope;
   String? _last;
   @override
   Future<String?> verifiedIdentityToken() async {
@@ -494,6 +535,11 @@ class _WorkerDiaryApi extends AlchemistDiaryApi {
     }
     if (_last != token) {
       await super.authenticateReader(token);
+      if (r1Scope != null && (super.readerScope != r1Scope ||
+          verifiedRole != lease['legacyRole'])) {
+        super.clearSession();
+        throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+      }
       _last = token;
     }
     return token;

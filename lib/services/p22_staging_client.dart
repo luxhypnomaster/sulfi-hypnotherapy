@@ -14,6 +14,7 @@ import 'p22_admin_commands.dart';
 import 'p22_catalog_metadata.dart';
 import 'p22_metadata_journal.dart';
 import 'p22_maintenance.dart';
+import 'p22_r1_wire.dart';
 import 'diary_api.dart';
 
 typedef P22MetadataCatalog = ({Map<String, dynamic> head, List<Map<String, dynamic>> items});
@@ -101,9 +102,19 @@ class P22StagingClient implements CatalogSnapshotTransport {
     required this.googleCredential,
     DiaryRequest? request,
     this.requireNetworkLease,
+    this.r1Credentials,
     DateTime Function()? clock,
   }) : _request = request ?? _sendHttp,
        _clock = clock ?? DateTime.now;
+
+  // Disabled until the actual native coordinator and joint package are admitted.
+  static const r1Enabled = bool.fromEnvironment('SULFI_P22_IAM_R1');
+  static const _edition = String.fromEnvironment('SULFI_EDITION');
+  static String get _r1Product => switch (_edition) {
+    'master' => 'MASTER', 'client' => 'CLIENT',
+    _ => throw const FormatException('IAM_R1_PRODUCT_REQUIRED'),
+  };
+  final P22R1Credentials? r1Credentials;
 
   static const filesV2Enabled = bool.fromEnvironment('SULFI_P22_FILES_V2');
   static const enabled = bool.fromEnvironment('SULFI_P22_CATALOG_READ');
@@ -124,8 +135,8 @@ class P22StagingClient implements CatalogSnapshotTransport {
   final Future<void> Function()? requireNetworkLease;
   final DateTime Function() _clock;
   (String, int)? _binding;
-  ({String token, int expires, String? uid})? _session;
-  Future<({String token, int expires, String? uid})>? _pending;
+  ({String token, int expires, String? uid, String? iid})? _session;
+  Future<({String token, int expires, String? uid, String? iid})>? _pending;
 
   void _check((String, int) binding) {
     if ((owner(), epoch()) != binding) {
@@ -184,13 +195,15 @@ class P22StagingClient implements CatalogSnapshotTransport {
   static Future<DiaryResponse> _sendHttp(String method, Uri uri,
       Map<String,String> headers, String? body) {
     final isPlan = const ['upload-plan','download-plan','course-admit']
-        .any((action) => uri.path == '/_staging/content/v2/$action');
+        .any((action) => uri.path == '/_staging/content/v2/$action' ||
+            uri.path == '/_iam/r1/p22/content/v2/$action');
     return const AlchemistHttp(responseTimeout:Duration(seconds:135)).request(
       method,uri,headers,body, maxBytes:isPlan ? 4 * 1024 * 1024 : 2 * 1024 * 1024,
     );
   }
 
-  static Duration _timeout(String route) => route == 'capsules/v2/run'
+  static Duration _timeout(String route) => route == 'capsules/v2/run' ||
+      route == '/_iam/r1/p22/capsules/v2/run'
       ? const Duration(seconds: 135)
       : const Duration(seconds: 20);
 
@@ -207,14 +220,22 @@ class P22StagingClient implements CatalogSnapshotTransport {
     await checkMaintenance();
     await requireNetworkLease?.call();
     _check(binding);
+    if (r1Enabled) {
+      await r1Credentials!.assertCurrent(owner: binding.$1,epoch: binding.$2,product: _r1Product,token: bearer);
+      _check(binding);
+    }
     final response = await _request(
       'POST',
-      Uri.https(host, '/_staging/$route'),
+      Uri.https(host, route.startsWith('/') ? route : '/_staging/$route'),
       {'Authorization': 'Bearer $bearer', 'Content-Type': 'application/json'},
       jsonEncode(parameters),
     ).timeout(_timeout(route));
     await requireNetworkLease?.call();
     _check(binding);
+    if (r1Enabled) {
+      await r1Credentials!.assertCurrent(owner: binding.$1,epoch: binding.$2,product: _r1Product,token: bearer);
+      _check(binding);
+    }
     final maintenance = P22MaintenanceFailure.fromResponse(
       response, _clock().millisecondsSinceEpoch,
     );
@@ -242,7 +263,27 @@ class P22StagingClient implements CatalogSnapshotTransport {
     return body;
   }
 
-  Future<({String token, int expires, String? uid})> _restore((String, int) binding) async {
+  Future<({String token, int expires, String? uid, String? iid})> _restore((String, int) binding, {required int minValidityMs}) async {
+    if (r1Enabled) {
+      final credentials = r1Credentials;
+      if (credentials == null) {
+        throw AlchemistFailure.server(503, 'IAM_R1_NATIVE_NOT_READY');
+      }
+      _check(binding);
+      final result = await credentials.restore(owner: binding.$1,
+          epoch: binding.$2, product: _r1Product, minValidityMs: minValidityMs);
+      _check(binding);
+      final now = _clock().millisecondsSinceEpoch;
+      if (!p22AdminId(result.uid) || !p22AdminId(result.installationId) ||
+          result.product != _r1Product ||
+          !RegExp(r'^[A-Za-z0-9_.-]{1,4096}$').hasMatch(result.token) ||
+          result.expiresAt <= now + minValidityMs ||
+          result.expiresAt > now + 301000) {
+        throw const FormatException('IAM_R1_SESSION');
+      }
+      return (token: result.token, expires: result.expiresAt,
+          uid: result.uid, iid: result.installationId);
+    }
     final google = await googleCredential();
     _check(binding);
     if (google == null || google.isEmpty) {
@@ -280,7 +321,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
     if (uid != null && !p22AdminId(uid)) {
       throw const FormatException('P22_SESSION');
     }
-    return (token: token, expires: expires, uid: uid as String?);
+    return (token: token, expires: expires, uid: uid as String?, iid: null);
   }
 
   Future<Map<String, dynamic>> _authorized(
@@ -288,6 +329,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
     Map<String, dynamic> parameters, {
     bool retry401 = true,
     String? requiredUid,
+    String? transferDirection,
   }) async {
     final account = owner();
     if (account == null || account == 'public') {
@@ -301,11 +343,18 @@ class P22StagingClient implements CatalogSnapshotTransport {
       _session = null;
       _pending = null;
     }
+    // Freeze the exact R1 request before asynchronous authorization.
+    final request = r1Enabled
+        ? Map<String, dynamic>.from(jsonDecode(jsonEncode(parameters)) as Map)
+        : parameters;
+    final wire = r1Enabled ? P22R1Wire.resolve(route, request,
+        transferDirection: transferDirection) : null;
+    final minValidityMs = route == 'capsules/v2/run' ? 140000 : 5000;
     var current = _session;
     if (current == null ||
         current.expires <= _clock().millisecondsSinceEpoch +
-            (route == 'capsules/v2/run' ? 140000 : 5000)) {
-      final attempt = _pending ??= _restore(binding);
+            minValidityMs) {
+      final attempt = _pending ??= _restore(binding, minValidityMs: minValidityMs);
       try {
         current = await attempt;
         _check(binding);
@@ -318,14 +367,41 @@ class P22StagingClient implements CatalogSnapshotTransport {
       throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
     }
     try {
-      final response = await _post(route, parameters, current.token);
+      var payload = request;
+      if (wire != null && wire.action != null) {
+        final uid = current.uid, iid = current.iid;
+        if (uid == null || iid == null || _r1Product != 'MASTER') {
+          throw AlchemistFailure.server(403, 'IAM_STEP_UP_REQUIRED');
+        }
+        final challenge = await _post(wire.stepUpPath!, wire.stepUpBody!, current.token);
+        _check(binding);
+        if (challenge['uid'] != uid || challenge['iid'] != iid ||
+            challenge['actionHash'] != contentDigest(wire.action)) {
+          throw const FormatException('IAM_R1_CHALLENGE_MISMATCH');
+        }
+        final proof = await r1Credentials!.prove(owner: binding.$1,
+            epoch: binding.$2, product: _r1Product, challenge: challenge,
+            action: wire.action!);
+        _check(binding);
+        payload = wire.wrap(request, challenge, proof, uid: uid, iid: iid);
+      }
+      final response = await _post(wire?.path ?? route, payload, current.token);
       _check(binding);
-      return response;
+      return wire != null && route == 'admin/iam-lookup'
+          ? P22R1Wire.projectLookup(response, request) : response;
     } on AlchemistFailure catch (failure) {
       _check(binding);
       if (failure.status == 401 || failure.status == 403) {
         if (identical(_session, current)) _session = null;
-        if (retry401 &&
+        if (r1Enabled && _binding == binding) {
+          try {
+            await r1Credentials!.discardAccess(owner:binding.$1,epoch:binding.$2,
+                product:_r1Product,token:current.token);
+          } catch (_) {
+            // Preserve the original denial; no legacy or automatic re-enrollment.
+          }
+        }
+        if (!r1Enabled && retry401 &&
             failure.status == 401 &&
             failure.code == 'AUTH_REQUIRED') {
           return _authorized(route, parameters, retry401: false, requiredUid:requiredUid);
@@ -369,6 +445,12 @@ class P22StagingClient implements CatalogSnapshotTransport {
     P22TransferAction action,
     Map<String, dynamic> parameters,
   ) => _authorized('transfer/${action.path}', parameters);
+
+  Future<Map<String, dynamic>> finishPackage(
+    Map<String, dynamic> parameters, String direction,
+  ) => r1Enabled
+      ? _authorized('transfer/finish-package', parameters, transferDirection: direction)
+      : transfer(P22TransferAction.finishPackage, parameters);
 
   Future<Map<String, dynamic>> publishCommitted(
     Map<String, dynamic> snapshot, {

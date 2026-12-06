@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:crypto/crypto.dart';
 import 'package:sulfi_hypnotherapy/models/diary_entry.dart';
+import 'package:sulfi_hypnotherapy/models/ratings22.dart';
+import 'package:sulfi_hypnotherapy/services/course22_plan_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sulfi_hypnotherapy/ui/course22_editor.dart';
 import 'package:sulfi_hypnotherapy/data/diary_repository.dart';
@@ -49,7 +51,7 @@ void main() {
     }
   }, timeout: const Timeout(Duration(seconds: 30)));
 
-  testWidgets('MVP20 client creates and reopens a personal course offline',
+  testWidgets('APP CLIENT cannot create courses from navigation but retains existing personal courses offline',
       (t) async {
     final f = (await t.runAsync(() => Fixture15.open(client: true)))!;
     try {
@@ -57,6 +59,22 @@ void main() {
         () => f.c.saveAsTemplate('Локальная программа', ''),
       ))!;
       expect(f.c.project22, isNull);
+      // A course saved by a previous version must survive the removal of
+      // the CLIENT creation action. Keep the existing editor and data path.
+      await t.runAsync(() => f.db.insert('app_settings', {
+        'name': '${Course22PlanStore.personalPrefix(f.c.transferOwner)}legacy-course',
+        'value': jsonEncode({
+          'contentId': 'legacy-course',
+          'origin': 'personal',
+          'title': 'Ранее созданный курс',
+          'description': '',
+          'programRefs': [{
+            'contentId': program.id,
+            'revisionId': 'local:${program.version}',
+            'sha256': digest22(program.plan.toMap()),
+          }],
+        }),
+      }));
       await show15(
         t,
         f,
@@ -64,7 +82,10 @@ void main() {
       );
       await t.tap(find.text('Личные курсы'));
       await io15(t);
-      await t.tap(find.text('Создать свой курс'));
+      expect(find.text('Создать свой курс'), findsNothing);
+      expect(find.text('Создать курс'), findsNothing);
+      expect(find.byType(Course22Editor), findsNothing);
+      await t.tap(find.text('Ранее созданный курс'));
       await io15(t);
       expect(find.byType(Course22Editor), findsOneWidget);
       await t.enterText(
@@ -76,15 +97,6 @@ void main() {
         'Краткое описание',
       );
 
-      await t.scrollUntilVisible(
-        find.byType(DropdownButton<String>),
-        180,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await t.tap(find.byType(DropdownButton<String>));
-      await t.pumpAndSettle();
-      await t.tap(find.text('Локальная программа').last);
-      await t.pumpAndSettle();
       await t.scrollUntilVisible(
         find.text('Сохранить личный курс'),
         150,
@@ -102,6 +114,7 @@ void main() {
             where: 'name GLOB ?', whereArgs: ['course22_personal_draft:*']),
       ))!;
       final saved = jsonDecode(rows.single['value'] as String) as Map;
+      expect(saved['contentId'], 'legacy-course');
       expect(saved['origin'], 'personal');
       expect(saved['title'], 'Мой первый курс');
       expect(saved['annotation'], 'Краткое описание');

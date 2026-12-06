@@ -127,7 +127,8 @@ class P22PackageTransfer {
     if (!serverAdmitted) {
       var admitted = await client.transfer(P22TransferAction.admit, command);
       check();
-      if (admitted['state'] == 'expired') {
+      if (admitted['state'] == 'expired' &&
+          (!P22StagingClient.r1Enabled || direction == 'upload')) {
         admitted = await client.transfer(P22TransferAction.admit, {
           ...command,
           'renew': true,
@@ -136,6 +137,8 @@ class P22PackageTransfer {
       }
       if (admitted['state'] != 'admitted' ||
           admitted['direction'] != direction ||
+          (P22StagingClient.r1Enabled && direction == 'download' &&
+              admitted['durable'] != true) ||
           admitted['operationId'] != operationId ||
           admitted['manifestHash'] != manifestHash ||
           admitted['bytes'] != size) {
@@ -186,9 +189,9 @@ class P22PackageTransfer {
       completed += length;
     }
 
-    final receipt = await client.transfer(
-      P22TransferAction.finishPackage,
+    final receipt = await client.finishPackage(
       request,
+      direction as String,
     );
     check();
     if (receipt['verified'] != true ||
