@@ -646,3 +646,61 @@ test('C-B/A: cover authority requires the exact R1 upload, committed receipt, al
  missing=true;await assert.rejects(verify.call(repository,db,actor,binding));missing=false;
  denied=true;await assert.rejects(verify.call(repository,db,actor,binding));
 });
+
+import {parseProjectionEditorial,qualifiedProjectionSource} from '../core/catalog_metadata.mjs';
+import {capsuleProjectionCardModels} from '../core/capsule_models.mjs';
+test('C-B/A seed: derived provenance/visibility, exact canonical roots and verified model durations',()=>{
+ const x=cbProjection(),models=new Map(capsuleProjectionCardModels(x.meta.manifest,x.meta.files)
+  .map(v=>[projectionRefKey(v.ref),v]));
+ const facts={...x.facts,cardModels:models};
+ const cards=facts.nodes.map(n=>({ref:n.ref,card:{
+  title:n.ref.type==='program'?x.item.title:models.get(projectionRefKey(n.ref)).title,
+  annotation:'',description:'',categoryIds:[],coverSha256:null}}));
+ const editorial={cards,coverBindings:[]};
+ const q={schemaVersion:2,scope:x.base.scope,expectedCatalogRevision:1,
+  expectedSnapshotId:x.baseHead.snapshotId,expectedProjectionId:null,categories:[],...editorial};
+ assert.equal(parseProjectionMetadataEdit(q,false),q);
+ const source=qualifiedProjectionSource(x.base,x.base,facts,null,editorial,[],new Map());
+ assert.equal(source.cards.find(n=>n.ref.type==='program').card.provenance,'P22_PUBLISHED');
+ assert.equal(source.cards.find(n=>n.ref.type==='track').card.visibility,'closure');
+ assert.equal(source.cards.find(n=>n.ref.type==='track').card.durationMs,models.get(projectionRefKey(source.cards.find(n=>n.ref.type==='track').ref)).durationMs);
+ const forged=structuredClone(editorial);forged.cards[0].card.visibility='public';
+ assert.throws(()=>parseProjectionEditorial(forged));
+ assert.throws(()=>qualifiedProjectionSource(x.base,x.base,facts,null,{...editorial,cards:cards.slice(1)},[],new Map()));
+ const next=buildCatalogProjectionV2(x.baseHead,x.base,facts,source);
+ assert.equal(next.snapshot.nodes.length,facts.nodes.length);
+});
+test('C-B/A new editorial source cannot replace an existing exact card or introduce an unrelated ref',()=>{
+ const x=cbProjection(),models=new Map(capsuleProjectionCardModels(x.meta.manifest,x.meta.files)
+  .map(v=>[projectionRefKey(v.ref),v]));
+ const facts={...x.facts,cardModels:models},n=facts.nodes[0];
+ const editorial={cards:[{ref:n.ref,card:{title:'Forged',annotation:'',description:'',categoryIds:[],coverSha256:null}}],coverBindings:[]};
+ assert.throws(()=>qualifiedProjectionSource(x.base,x.base,facts,x.next.snapshot,editorial,[],new Map()));
+});
+
+import {RenewableGateway} from '../research/iam/renewable_gateway.mjs';
+test('C-B/A negotiated catalog routes preserve v1, reject unknown versions and do not downgrade a v2 refusal',async()=>{
+ const calls=[],claims={sub:'u'};
+ const gateway=new RenewableGateway({enrollment:{},resume:{},codec:{verify:()=>claims},
+  rateGate:{admit:async()=>true},catalog:{async read(actor,q){
+   calls.push(q);assert.equal(actor,claims);
+   if(q.acceptSchemaVersion===2)throw Object.assign(Error('PROJECTION_DISCLOSURE_REQUIRED'),{status:409});
+   return {schemaVersion:1};
+  }}});
+ const path='/_iam/r1/catalog/head',request={method:'POST',path,bearer:'token'};
+ assert.deepEqual(await gateway.handle({...request,body:{scope:'client:public'}}),
+  {source:'authoritative-sql',head:{schemaVersion:1}});
+ await assert.rejects(gateway.handle({...request,body:{scope:'client:public',acceptSchemaVersion:3}}),
+  e=>e.code==='UNSUPPORTED_SNAPSHOT_VERSION');
+ await assert.rejects(gateway.handle({...request,body:{scope:'client:public',acceptSchemaVersion:2}}),
+  /PROJECTION_DISCLOSURE_REQUIRED/);
+ assert.equal(calls.length,2);
+});
+test('C-B/A source publication fence checks canonical roots rather than arbitrary node digests',async()=>{
+ const x=cbProjection(),source={coverFiles:[cover]},calls=[];
+ const db={async query(sql,args){calls.push(args);return {rows:[{}]};}};
+ await assert.rejects(PostgresRepository.prototype.assertProjectionPublicationPins.call({},db,
+  x.base,x.baseHead,x.next.head,x.facts,source),e=>e.code==='IAM_CONTENT_SECURITY_DENIED');
+ assert.deepEqual(calls[0][1],[x.item.sha256]);
+ assert.deepEqual(calls[0][2],[audio.sha256,cover.sha256]);
+});

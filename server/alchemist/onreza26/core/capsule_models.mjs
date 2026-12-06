@@ -411,3 +411,18 @@ export function catalogProjectionFacts(base,metas){
   nodes:[...nodes.values()].sort((a,b)=>lexical(projectionKey(a.ref),projectionKey(b.ref))),
   files:[...files.values()].sort((a,b)=>lexical(a.sha256,b.sha256))};
 }
+
+// Read-only card model facts from the same exact graph identity. Never
+// export manifest provenance/author/visibility as an authorization assertion.
+export function capsuleProjectionCardModels(manifest,descriptors){
+ const facts=capsuleProjectionFacts(manifest,descriptors);
+ const {projectionRecords}=buildCapsuleGraph(manifest,
+  new Map(descriptors.map(f=>[f.sha256,f.byteLength])),{projection:true});
+ const byRef=new Map(projectionRecords.map(({key,payload})=>[projectionKey(projectionRef(key)),payload]));
+ return facts.nodes.map(({ref})=>{
+  const model=byRef.get(projectionKey(ref));
+  if(!model)projectionHold();
+  return {ref,title:ref.type==='program'?model.name:model.title,
+   description:model.description??'',durationMs:ref.type==='track'?model.durationMs:null};
+ });
+}

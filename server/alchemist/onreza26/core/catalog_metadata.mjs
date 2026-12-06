@@ -77,6 +77,10 @@ export function parseProjectionMetadataEdit(q,apply){
     !Array.isArray(q.cards)||q.cards.length>4096||
     !Array.isArray(q.coverBindings)||q.coverBindings.length>4096||
     apply&&(!identifier(q.requestId)||!sha(q.previewId)))fail('INVALID_PROJECTION_METADATA',422);
+ if(q.expectedProjectionId===null){
+  parseProjectionEditorial({cards:q.cards,coverBindings:q.coverBindings});
+  return q;
+ }
  const refs=new Set(),categories=new Set(q.categories.map(c=>c.id));
  for(const entry of q.cards){
   const c=entry?.card;
@@ -163,4 +167,87 @@ export function projectionMetadataSource(previous,next,facts,prior,edit=null,ver
  }
  if(usedBindings.size!==verifiedCovers.size)fail('PROJECTION_COVER_BINDING_UNUSED',409);
  return {cards,categories,coverFiles:[...coverFiles.values()].sort((a,b)=>a.sha256.localeCompare(b.sha256))};
+}
+
+// Seed and new-node editor input deliberately excludes server provenance,
+// visibility and duration. Exact fields and bounds apply before any effect.
+export function parseProjectionEditorial(value){
+ if(!exactProjectionFields(value,['cards','coverBindings'])||
+    !Array.isArray(value.cards)||value.cards.length>4096||
+    !Array.isArray(value.coverBindings)||value.coverBindings.length>4096)
+  fail('INVALID_PROJECTION_EDITORIAL',422);
+ const refs=new Map();
+ for(const entry of value.cards){
+  const c=entry?.card;
+  if(!exactProjectionFields(entry,['ref','card'])||!projectionRef(entry.ref)||
+     refs.has(projectionRefKey(entry.ref))||
+     !exactProjectionFields(c,['title','annotation','description','categoryIds','coverSha256'])||
+     !text(c.title,160)||!c.title.length||!text(c.annotation,400)||!text(c.description,2000)||
+     !list(c.categoryIds,identifier)||!(c.coverSha256===null||sha(c.coverSha256)))
+   fail('INVALID_PROJECTION_EDITORIAL',422);
+  refs.set(projectionRefKey(entry.ref),c);
+ }
+ const bindings=new Set();
+ for(const x of value.coverBindings){
+  const f=x?.source,k=x?.ref&&projectionRefKey(x.ref);
+  if(!exactProjectionFields(x,['ref','source','operationId','receiptId'])||!projectionRef(x.ref)||
+     !refs.has(k)||bindings.has(k)||!identifier(x.operationId)||
+     !/^package-media:[a-f0-9]{64}$/.test(x.receiptId??'')||
+     !exactProjectionFields(f,['contentId','revisionId','sha256','byteLength','mime'])||
+     !identifier(f.contentId)||!identifier(f.revisionId)||!sha(f.sha256)||
+     !Number.isSafeInteger(f.byteLength)||f.byteLength<1||f.byteLength>512*1024*1024||
+     !imageMime(f.mime)||refs.get(k).coverSha256!==f.sha256)
+   fail('INVALID_PROJECTION_COVER',422);
+  bindings.add(k);
+ }
+ for(const [k,c] of refs)if((c.coverSha256!==null)!==bindings.has(k))
+  fail('PROJECTION_COVER_PROOF_REQUIRED',409);
+ return value;
+}
+export function assertEditorialRefs(editorial,refs){
+ const exact=new Set(refs.map(projectionRefKey));
+ if(editorial.cards.some(x=>!exact.has(projectionRefKey(x.ref))))
+  fail('PROJECTION_EDITORIAL_REF_MISMATCH',409);
+}
+// Only the qualified protected seed/new-node producer invokes this. Canonical
+// root aliases, verified model identities and explicit editorial inputs are
+// independent sources; they must agree. No unknown legacy root is omitted.
+export function qualifiedProjectionSource(previous,next,facts,prior,editorial,categories,verifiedCovers){
+ parseProjectionEditorial(editorial);
+ const input=new Map(editorial.cards.map(x=>[projectionRefKey(x.ref),x.card]));
+ const priorNodes=new Map((prior?.nodes??[]).map(n=>[projectionRefKey(n.ref),n]));
+ const priorFiles=new Map((prior?.files??[]).map(f=>[f.sha256,f]));
+ const items=new Map(next.items.map(i=>[i.contentId,i]));
+ const models=facts.cardModels;
+ if(!(models instanceof Map))projectionHold();
+ const ids=new Set(categories.map(c=>c.id)),cards=[],covers=new Map(),used=new Set();
+ for(const n of facts.nodes){
+  const k=projectionRefKey(n.ref),old=priorNodes.get(k)?.card,source=input.get(k),model=models.get(k);
+  if(!model||(!old&&!source)||(old&&source))projectionHold();
+  const roots=facts.items.filter(i=>projectionRefKey(i.node)===k);
+  const canonical=roots.map(r=>items.get(r.contentId));
+  if(canonical.some(x=>!x))projectionHold();
+  const expected=canonical.length?{title:canonical[0].title,categoryIds:canonical[0].categoryIds??[]}:null;
+  if(expected&&canonical.some(x=>x.title!==expected.title||digest(x.categoryIds??[])!==digest(expected.categoryIds)))
+   fail('PROJECTION_ROOT_METADATA_CONFLICT',409);
+  const card={...(source??old),type:n.ref.type,
+   durationMs:model.durationMs,durationEstimate:false,
+   provenance:roots.length?'P22_PUBLISHED':'P22_PUBLISHED_DEPENDENCY',
+   visibility:roots.length?'public':'closure'};
+  if(expected&&(card.title!==expected.title||digest(card.categoryIds)!==digest(expected.categoryIds)))
+   fail('PROJECTION_ROOT_METADATA_CONFLICT',409);
+  if(source&&!expected&&card.title!==model.title)fail('PROJECTION_MODEL_TITLE_MISMATCH',409);
+  if(card.categoryIds.some(id=>!ids.has(id)))fail('PROJECTION_CATEGORY_REQUIRED',409);
+  if(card.coverSha256!==null){
+   const f=source?verifiedCovers.get(k):priorFiles.get(card.coverSha256);
+   if(!f||f.sha256!==card.coverSha256||!imageMime(f.mime))fail('PROJECTION_COVER_PROOF_REQUIRED',409);
+   if(source)used.add(k);
+   if(covers.has(f.sha256)&&digest(covers.get(f.sha256))!==digest(f))fail('PROJECTION_COVER_DESCRIPTOR_CONFLICT',409);
+   covers.set(f.sha256,f);
+  }
+  if(source)input.delete(k);
+  cards.push({ref:n.ref,card});
+ }
+ if(input.size||used.size!==verifiedCovers.size)fail('PROJECTION_EDITORIAL_REF_MISMATCH',409);
+ return {cards,categories,coverFiles:[...covers.values()].sort((a,b)=>a.sha256.localeCompare(b.sha256))};
 }

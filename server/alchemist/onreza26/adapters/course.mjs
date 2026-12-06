@@ -1,6 +1,6 @@
 import {digest} from '../core/contracts.mjs';
 import {courseEntry,courseRequest,courseProgramManifest,publicationRoles} from '../core/course.mjs';
-import {metadataProjection,metadataRevision} from '../core/catalog_metadata.mjs';
+import {metadataProjection,metadataRevision,assertEditorialRefs} from '../core/catalog_metadata.mjs';
 import {packageMediaReceiptKey} from '../core/package_manifest.mjs';
 import {checkSession,fail} from '../core/security.mjs';
 import {recordProgramInstall} from './admin_facts.mjs';
@@ -67,7 +67,7 @@ export class CourseApi {
 
  async handle(claims,action,body) {
   const v2=action==='publish-v2';
-  const q=courseRequest(v2?'publish':action,body);
+  const q=courseRequest(v2?'publish':action,body,{v2});
   try {
    if (action==='publish' || v2) return await this.#publish(claims,q,v2);
    if (action==='admit') return await this.#admit(claims,q);
@@ -118,6 +118,18 @@ export class CourseApi {
    if (metadataRevisionId!==undefined) Object.assign(entry,metadata,{
     metadataRevisionId:metadataRevision(q.scope,entry,metadata),
    });
+   let options;
+   if(q.schemaVersion===2){
+    if(!this.repository.r1||actor.product!=='MASTER')fail('PUBLISH_DENIED',403);
+    await this.repository.assertCatalogProjectionWriter(db);
+    if(q.expectedSnapshotId!==head.snapshotId)fail('PROJECTION_BASE_CHANGED',409);
+    const projection=await this.repository.readCatalogProjectionCompanion(db,head);
+    if(!projection||projection.head.snapshotId!==q.expectedProjectionId)fail('PROJECTION_BASE_CHANGED',409);
+    if(current?.sha256===entry.sha256)fail('PROJECTION_EDITORIAL_USE_METADATA',409);
+    assertEditorialRefs(q.editorial,[{type:'course',logicalId:entry.contentId,revisionId:entry.revisionId,sha256:entry.sha256}]);
+    const verifiedCovers=await this.repository.projectionEditorialCovers(db,actor,q.editorial);
+    options={editorial:q.editorial,expectedProjectionId:q.expectedProjectionId,verifiedCovers};
+   }
    let committed=head;
    if (current?.sha256!==entry.sha256) {
     if (snapshot.items.some(item=>item.dependencies.some(ref=>ref.contentId===q.courseId))) {
@@ -126,10 +138,16 @@ export class CourseApi {
     committed=await this.repository.commitCatalogMutation(db,{
      ...snapshot,catalogRevision:head.catalogRevision+1,createdAt:new Date(this.repository.clock()*1000).toISOString(),
      items:current ? snapshot.items.map(item=>item===current?entry:item) : [...snapshot.items,entry],
-    },head);
+    },head,options);
    }
    const receipt={source:'authoritative-sql',receiptId:key,requestId:q.requestId,courseId:q.courseId,
     courseRevisionId:current?.sha256===entry.sha256 ? current.revisionId : entry.revisionId,head:committed};
+   if(q.schemaVersion===2){
+    const companion=await this.repository.readCatalogProjectionCompanion(db,committed);
+    if(!companion)fail('PROJECTION_COMPANION_REQUIRED',409);
+    Object.assign(receipt,{projectionHead:companion.head,
+     projectionEditorial:{expectedProjectionId:q.expectedProjectionId,editorial:q.editorial}});
+   }
    await insertReceipt(db,key,requestHash,receipt);
    return receipt;
   });

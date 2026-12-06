@@ -3,11 +3,11 @@ import {randomUUID} from 'node:crypto';
 import {probeSchema,readMigration,schemaProfile,verifySchemaTarget} from '../core/schema_profile.mjs';
 import {digest,validateSnapshot,buildCatalogProjectionV2,catalogProjectionCompanion,
  catalogProjectionCompanionKey,verifyCatalogProjectionRows,verifyCatalogProjectionSourceV2} from '../core/contracts.mjs';
-import {catalogProjectionFacts} from '../core/capsule_models.mjs';
+import {catalogProjectionFacts,capsuleProjectionCardModels} from '../core/capsule_models.mjs';
 import {inspectMeta,blobFile} from '../core/capsule_meta_v2.mjs';
 import {fail,checkSession} from '../core/security.mjs';
 import {identifier,transferDescriptor,packageManifest,packageMediaReceiptKey} from '../core/package_manifest.mjs';
-import {catalogMetadataFields,matchesMetadataPreview,metadataProjection,parseMetadataEdit,projectMetadataEdit,projectionMetadataSource} from '../core/catalog_metadata.mjs';
+import {catalogMetadataFields,matchesMetadataPreview,metadataProjection,parseMetadataEdit,projectMetadataEdit,projectionMetadataSource,qualifiedProjectionSource,projectionRefKey} from '../core/catalog_metadata.mjs';
 import {recordAccount} from './admin_facts.mjs';
 const number=v=>Number(v);
 const catalogContentHash=({schemaVersion,scope,items})=>digest({schemaVersion,scope,items});
@@ -255,28 +255,55 @@ export class PostgresRepository {
  // Before first qualified v2 publication legacy v1 remains unchanged. Once
  // a companion exists, it must never be dropped on a subsequent mutation.
  // This is a source binding, not permission to seed or serve a v2 catalog.
- async commitCatalogMutation(c,snapshot,expectedBaseHead,{edit=null,verifiedCovers=new Map()}={}) {
+ async commitCatalogMutation(c,snapshot,expectedBaseHead,{edit=null,editorial=null,expectedProjectionId=undefined,verifiedCovers=new Map()}={}) {
   const old=(await c.query('SELECT version,payload FROM p22_stage26.heads WHERE scope=$1 FOR UPDATE',[snapshot.scope])).rows[0];
   if(expectedBaseHead===undefined||digest(old?.payload??null)!==digest(expectedBaseHead)||
      old&&Number(old.version)!==old.payload.catalogRevision||
      snapshot.catalogRevision!==Number(old?.version??0)+1)fail('REVISION_CONFLICT',409);
   const prior=old?await this.readCatalogProjectionCompanion(c,old.payload):null;
   if(!prior){
-   if(edit)fail('PROJECTION_INITIAL_SOURCE_REQUIRED',409);
+   if(editorial&&!edit)fail('PROJECTION_INITIAL_SOURCE_REQUIRED',409);
    // Immutable v2 history is a fence: a missing current companion is not
    // permission to downgrade to v1 after a previous companion publication.
    const history=(await c.query("SELECT 1 FROM p22_stage26.snapshots WHERE scope=$1 AND payload->>'schemaVersion'='2' LIMIT 1",[snapshot.scope])).rows[0];
    if(history)fail('PROJECTION_COMPANION_REQUIRED',409);
-   return this.commitCatalogSnapshot(c,snapshot);
+   if(!edit)return this.commitCatalogSnapshot(c,snapshot);
+   if(edit.expectedProjectionId!==null||!old)fail('PROJECTION_BASE_CHANGED',409);
   }
-  if(edit&&edit.expectedProjectionId!==prior.head.snapshotId)fail('PROJECTION_BASE_CHANGED',409);
+  if(edit&&edit.expectedProjectionId!==(prior?.head.snapshotId??null)||
+     editorial&&expectedProjectionId!==prior?.head.snapshotId)fail('PROJECTION_BASE_CHANGED',409);
   if(typeof this.assertCatalogProjectionWriter!=='function')fail('PROJECTION_WRITER_REQUIRED',403);
   await this.assertCatalogProjectionWriter(c);
   const previous=await this.catalogSnapshot(c,old.payload);
-  const facts=await this.catalogProjectionSources(c,snapshot);
-  const source=projectionMetadataSource(previous,snapshot,facts,prior.snapshot,edit,verifiedCovers);
+  const qualified=!prior||editorial!==null;
+  const facts=await this.catalogProjectionSources(c,snapshot,{cardModels:qualified});
+  const source=qualified?qualifiedProjectionSource(previous,snapshot,facts,prior?.snapshot??null,
+   editorial??{cards:edit.cards,coverBindings:edit.coverBindings},
+   prior?.snapshot.categories??edit.categories,verifiedCovers):
+   projectionMetadataSource(previous,snapshot,facts,prior.snapshot,edit,verifiedCovers);
+  // Known existing deny keys must be checked under the existing R1 writer
+  // fence. Unknown course/nested-node disclosure is separately held at read;
+  // an internal companion does not grant those rights.
+  if(typeof this.assertProjectionPublicationPins==='function')
+   await this.assertProjectionPublicationPins(c,snapshot,expectedBaseHead,prior?.head??null,facts,source);
+  else if(qualified)fail('PROJECTION_WRITER_REQUIRED',403);
   const result=await this.commitCatalogSnapshotWithProjection(c,snapshot,{expectedBaseHead,...source});
   return result.baseHead;
+ }
+ async assertProjectionPublicationPins(c,snapshot,baseHead,projectionHead,facts,source){
+  const snapshots=[baseHead?.snapshotHash,projectionHead?.snapshotHash,digest(snapshot)].filter(Boolean);
+  const roots=snapshot.items.filter(i=>i.capsuleV2&&!i.course).map(i=>i.sha256);
+  const blobs=[...facts.files,...source.coverFiles].map(f=>f.sha256);
+  const denied=(await c.query("SELECT 1 FROM p22_stage26.iam_content_denials WHERE (pin_kind='SNAPSHOT' AND pin_hash=ANY($1::text[])) OR (pin_kind='ROOT' AND pin_hash=ANY($2::text[])) OR (pin_kind='BLOB' AND pin_hash=ANY($3::text[])) LIMIT 1",
+   [snapshots,roots,blobs])).rows[0];
+  if(denied)fail('IAM_CONTENT_SECURITY_DENIED',403);
+ }
+ async projectionEditorialCovers(c,actor,editorial){
+  const covers=new Map();
+  for(const binding of editorial.coverBindings){
+   covers.set(projectionRefKey(binding.ref),await this.assertProjectionCoverBinding(c,actor,binding));
+  }
+  return covers;
  }
  // Exact current R1 upload proof and registered image descriptor. The
  // editorial request is not an entitlement, a provider locator or proof.
@@ -310,7 +337,7 @@ export class PostgresRepository {
  // C-B A1 internal candidate. Caller retains qualified producer authority
  // and the existing serializable transaction. Raw commit is used exactly
  // once below, not recursively through the public mutation coordinator.
- async catalogProjectionSources(c,snapshot) {
+ async catalogProjectionSources(c,snapshot,{cardModels=false}={}) {
   const metas=new Map();
   for(const item of snapshot.items){
    if(item.course)continue;
@@ -336,7 +363,21 @@ export class PostgresRepository {
    }
    metas.set(item.contentId,m);
   }
-  return catalogProjectionFacts(snapshot,metas);
+  const facts=catalogProjectionFacts(snapshot,metas);
+  if(!cardModels)return facts;
+  const models=new Map();
+  const add=model=>{
+   const k=projectionRefKey(model.ref);
+   if(models.has(k)&&digest(models.get(k))!==digest(model))fail('PROJECTION_MODEL_SOURCE_CONFLICT',409);
+   models.set(k,model);
+  };
+  for(const meta of metas.values())capsuleProjectionCardModels(meta.manifest,meta.files).forEach(add);
+  for(const item of snapshot.items.filter(i=>i.course)){
+   const root=facts.items.find(r=>r.contentId===item.contentId);
+   if(!root)fail('PROJECTION_MODEL_SOURCE_CONFLICT',409);
+   add({ref:root.node,title:item.course.title,description:item.course.description,durationMs:null});
+  }
+  return {...facts,cardModels:models};
  }
  async assertProjectionRegisteredMedia(c,files) {
   for(const f of files){

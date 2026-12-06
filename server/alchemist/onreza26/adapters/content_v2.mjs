@@ -1,7 +1,8 @@
 import {digest,validateSnapshot} from '../core/contracts.mjs';
 import {blobFile,capability,descriptorFields,descriptorValid,exactPin,fields,inspectMeta,same,sha} from '../core/capsule_meta_v2.mjs';
 import {identifier,packageMediaReceiptKey,packageScope,revisionId} from '../core/package_manifest.mjs';
-import {metadataProjection,metadataRevision} from '../core/catalog_metadata.mjs';
+import {metadataProjection,metadataRevision,parseProjectionEditorial,assertEditorialRefs,projectionRefKey} from '../core/catalog_metadata.mjs';
+import {capsuleProjectionFacts} from '../core/capsule_models.mjs';
 import {checkSession,fail} from '../core/security.mjs';
 import {packageTtlSec,v2Operation} from './package_admission.mjs';
 import {recordProgramInstall,recordProgramRelease} from './admin_facts.mjs';
@@ -157,11 +158,16 @@ export class ContentV2 {
  async #plan(claims,q,direction,byCourse) {
   const write=direction==='upload';
   if (!identifier(q?.requestId) || !((revisionId(q.snapshotId)) || (write && q.snapshotId===null))) fail('V2_PLAN_INVALID',422);
-  if (write ? !fields(q,'scope','requestId','snapshotId','contentId','meta') :
+  const editorialVariant=write&&q.schemaVersion===2;
+  if (write ? !fields(q,'scope','requestId','snapshotId','contentId','meta',...(editorialVariant?['schemaVersion','expectedProjectionId','editorial']:[])) :
    !fields(q,'scope','requestId','snapshotId','present',...(byCourse?['courseId','courseRevisionId','stepId']:['pin'])) ||
    !Array.isArray(q.present) || q.present.length>64 || q.present.some(f=>!descriptorValid(f)) ||
    new Set(q.present.map(file=>file.sha256)).size!==q.present.length ||
    (byCourse? !identifier(q.courseId) || !identifier(q.stepId) || !sha(q.courseRevisionId) : !exactPin(q.pin))) fail('V2_PLAN_INVALID',422);
+  if(editorialVariant){
+   if(!revisionId(q.expectedProjectionId)||!revisionId(q.snapshotId))fail('PROJECTION_BASE_CHANGED',409);
+   parseProjectionEditorial(q.editorial);
+  }
   return this.repository.transaction(async db=>{
    const actor=await this.#actor(db,claims,write);
    const legacyHead=this.repository.r1?null:await this.#head(db,q.scope,{lock:write,expected:q.snapshotId});
@@ -181,6 +187,20 @@ export class ContentV2 {
     ({pin,payload:meta}=inspectMeta(q.scope,q.contentId,q.meta));
     const old=snapshot.items.find(item=>item.contentId===q.contentId);
     if (old && !old.capsuleV2) fail('V2_LEGACY_ID_IN_USE',409);
+    if(editorialVariant){
+     if(!this.repository.r1||actor.product!=='MASTER'||!head)fail('PUBLISH_DENIED',403);
+     await this.repository.assertCatalogProjectionWriter(db);
+     const prior=await this.repository.readCatalogProjectionCompanion(db,head);
+     if(!prior||prior.head.snapshotId!==q.expectedProjectionId)fail('PROJECTION_BASE_CHANGED',409);
+     const nodes=capsuleProjectionFacts(meta.manifest,meta.files).nodes.map(n=>n.ref);
+     const previous=new Set(prior.snapshot.nodes.map(n=>projectionRefKey(n.ref)));
+     const fresh=nodes.filter(n=>!previous.has(projectionRefKey(n)));
+     assertEditorialRefs(q.editorial,fresh);
+     if(fresh.length!==q.editorial.cards.length)fail('PROJECTION_CARD_SOURCE_REQUIRED',409);
+     const cats=new Set(prior.snapshot.categories.map(c=>c.id));
+     if(q.editorial.cards.some(x=>x.card.categoryIds.some(id=>!cats.has(id))))fail('PROJECTION_CATEGORY_REQUIRED',409);
+     await this.repository.projectionEditorialCovers(db,actor,q.editorial);
+    }
    } else {
     if (byCourse) course=await this.#selectCourse(db,actor,snapshot,q);
     pin=course?.pin??q.pin;
@@ -206,7 +226,8 @@ export class ContentV2 {
     await this.admission.admitV2(db,actor,transfer,expiresAt);
    }
    const payload={capability,operationId,direction,scope:q.scope,snapshotId:q.snapshotId,actor:owner(actor),
-    expiresAt,pin,meta,course,missing,reused,transfer,locators};
+    expiresAt,pin,meta,course,missing,reused,transfer,locators,
+    ...(editorialVariant?{projectionEditorial:{expectedProjectionId:q.expectedProjectionId,editorial:q.editorial}}:{})};
    const planHash=digest(payload);
    await db.query(`INSERT INTO p22_stage26.v2_plans(uid,iid,operation_id,fingerprint,plan_hash,payload,role_version,installation_generation) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
     [...keyOf(actor,operationId),digest(q),planHash,payload,actor.roleVersion,actor.installationGeneration]);
@@ -287,11 +308,18 @@ export class ContentV2 {
     const ready=await receipt(db,'v2-prepare:'+digest([owner(actor),p.operationId]));
     if (!ready || ready.payload?.planHash!==q.planHash || ready.payload.transferReceiptId!==q.transferReceiptId) fail('V2_PREPARATION_REQUIRED',409);
     if ((head?.catalogRevision??0)!==q.expectedRevision) fail('REVISION_CONFLICT',409);
-    publicationHead=await this.#publish(db,p,head);
+    publicationHead=await this.#publish(db,p,head,actor);
    }
    const payload={source:'authoritative-sql',status:install?'INSTALLED':publish?'PUBLISHED':'VERIFIED',receiptId:key,
     operationId:p.operationId,planHash:q.planHash,pin:p.pin,transferReceiptId:q.transferReceiptId,
     ...(publish?{head:publicationHead}:install?{localEvidence:'client-reported-atomic-commit'}:{})};
+   if(publish&&p.projectionEditorial){
+    const companion=await this.repository.readCatalogProjectionCompanion(db,publicationHead);
+    if(!companion)fail('PROJECTION_COMPANION_REQUIRED',409);
+    // Retain exact editorial/cover provenance independently of transient plan
+    // lifecycle, in the existing immutable publication receipt.
+    Object.assign(payload,{projectionHead:companion.head,projectionEditorial:p.projectionEditorial});
+   }
    if (install && p.course) {
     const {previous,...current}=p.course,installation=installedKey(actor,current);
     await db.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[installation,digest(current),payload]);
@@ -302,7 +330,7 @@ export class ContentV2 {
    return payload;
   });
  }
- async #publish(db,p,head) {
+ async #publish(db,p,head,actor) {
   const snapshot=await this.#snapshot(db,head),old=snapshot.items.find(item=>item.contentId===p.pin.contentId);
   if (old && !old.capsuleV2) fail('V2_LEGACY_ID_IN_USE',409);
   if (old && old.revisionId===p.pin.revisionId && old.sha256===p.pin.sha256) return head;
@@ -318,6 +346,17 @@ export class ContentV2 {
   const next={schemaVersion:1,scope:p.scope,catalogRevision:(head?.catalogRevision??0)+1,
    createdAt:new Date(this.repository.clock()*1000).toISOString(),items:old?snapshot.items.map(x=>x===old?item:x):[...snapshot.items,item]};
   validateSnapshot(next);
+  const source=p.projectionEditorial;
+  if(source){
+   if(!this.repository.r1||actor.product!=='MASTER')fail('PUBLISH_DENIED',403);
+   await this.repository.assertCatalogProjectionWriter(db);
+   const current=await this.repository.readCatalogProjectionCompanion(db,head);
+   if(!current||current.head.snapshotId!==source.expectedProjectionId)fail('PROJECTION_BASE_CHANGED',409);
+   parseProjectionEditorial(source.editorial);
+   const verifiedCovers=await this.repository.projectionEditorialCovers(db,actor,source.editorial);
+   return this.repository.commitCatalogMutation(db,next,head,{editorial:source.editorial,
+    expectedProjectionId:source.expectedProjectionId,verifiedCovers});
+  }
   return this.repository.commitCatalogMutation(db,next,head);
  }
 

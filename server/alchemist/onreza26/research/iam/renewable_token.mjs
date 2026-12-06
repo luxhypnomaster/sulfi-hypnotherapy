@@ -1,6 +1,7 @@
 import {sign,verify,fail,checkSession} from '../../core/security.mjs';
 import {assertBoundSession} from './bound_session.mjs';
 import {PostgresRepository} from '../../adapters/postgres.mjs';
+import {projectionRefKey} from '../../core/catalog_metadata.mjs';
 
 const validId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
 const issuer='urn:alchemist:p22:iam-r1';
@@ -67,7 +68,11 @@ export class RenewableCatalogRepository {
   return row;
  }
  catalogSnapshot(c,head){return PostgresRepository.prototype.catalogSnapshot.call(this,c,head);}
- async read(claims,{scope,snapshotId}){
+ async read(claims,{scope,snapshotId,acceptSchemaVersion}){
+  if(acceptSchemaVersion!==undefined){
+   if(acceptSchemaVersion!==2)fail('UNSUPPORTED_SNAPSHOT_VERSION',422);
+   return this.readProjection(claims,{scope,snapshotId});
+  }
   // Reuse existing validation and hash/HEAD behavior, with new session checks
   // inside the same transaction. Product claim is checked against SQL as well.
   return PostgresRepository.prototype.readPublicCatalog.call({
@@ -76,5 +81,41 @@ export class RenewableCatalogRepository {
    session:async(sid,c)=>{if(sid!==claims.sid)deny();return this.actor(c,claims);},
    catalogSnapshot:(c,head)=>this.catalogSnapshot(c,head)
   },claims,{scope,snapshotId});
+ }
+ async readProjection(claims,{scope,snapshotId}){
+  if(scope!=='client:public')fail('SCOPE_DENIED',403);
+  if(snapshotId!==undefined&&(typeof snapshotId!=='string'||!/^sha256-[a-f0-9]{64}$/.test(snapshotId)))fail('INVALID_SNAPSHOT_ID',422);
+  return this.transaction(async c=>{
+   const fence=(await c.query("SELECT recovery_status FROM p22_stage26.iam_security_state WHERE scope='global' FOR SHARE")).rows;
+   if(fence.length!==1||fence[0].recovery_status!=='READY')fail('IAM_RECOVERY_CLOSED');
+   await this.actor(c,claims);
+   const old=(await c.query('SELECT version,payload FROM p22_stage26.heads WHERE scope=$1 FOR SHARE',[scope])).rows[0];
+   if(!old||old.payload.scope!==scope||Number(old.version)!==old.payload.catalogRevision)fail('HEAD_UNAVAILABLE',404);
+   const base=await this.catalogSnapshot(c,old.payload);
+   const scoped={
+    catalogProjectionSources:PostgresRepository.prototype.catalogProjectionSources,
+    assertProjectionRegisteredMedia:PostgresRepository.prototype.assertProjectionRegisteredMedia
+   };
+   const result=await PostgresRepository.prototype.readCatalogProjectionCompanion.call(scoped,c,old.payload);
+   if(!result)fail('PROJECTION_UNAVAILABLE',409);
+   if(snapshotId!==undefined&&snapshotId!==result.head.snapshotId)fail('HEAD_CHANGED',409);
+   // Exact current root/denial mapping only. A model digest is not a ROOT
+   // hash and a course has no independent existing ROOT download binding.
+   const byId=new Map(base.items.map(i=>[i.contentId,i]));
+   const roots=new Set(),rootHashes=new Set();
+   for(const item of result.snapshot.items){
+    const canonical=byId.get(item.contentId);
+    if(!canonical?.capsuleV2||canonical.course||canonical.sha256!==item.sha256)
+     fail('PROJECTION_DENY_MAPPING_REQUIRED',409);
+    roots.add(projectionRefKey(item.node));rootHashes.add(canonical.sha256);
+   }
+   if(result.snapshot.nodes.some(n=>!roots.has(projectionRefKey(n.ref))||
+       n.card.visibility!=='public'||n.card.provenance!=='P22_PUBLISHED'))
+    fail('PROJECTION_DISCLOSURE_REQUIRED',409);
+   const denied=(await c.query("SELECT 1 FROM p22_stage26.iam_content_denials WHERE (pin_kind='SNAPSHOT' AND pin_hash=ANY($1::text[])) OR (pin_kind='ROOT' AND pin_hash=ANY($2::text[])) OR (pin_kind='BLOB' AND pin_hash=ANY($3::text[])) LIMIT 1",
+    [[old.payload.snapshotHash,result.head.snapshotHash],[...rootHashes],result.snapshot.files.map(f=>f.sha256)])).rows[0];
+   if(denied)fail('IAM_CONTENT_SECURITY_DENIED',403);
+   return snapshotId===undefined?result.head:result.snapshot;
+  });
  }
 }

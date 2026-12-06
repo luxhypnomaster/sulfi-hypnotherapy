@@ -61,10 +61,12 @@ export class RenewableGateway {
     if(!exact(q,['operation','request','proof']))break;
     return this.admin.mutate(this.codec.verify(bearer),q);
    case '/_iam/r1/catalog/head':
-    if(!exact(q,['scope']))break;
+    if(!exact(q,['scope'],['acceptSchemaVersion']))break;
+    if(Object.hasOwn(q,'acceptSchemaVersion')&&q.acceptSchemaVersion!==2)fail('UNSUPPORTED_SNAPSHOT_VERSION',422);
     return {source:'authoritative-sql',head:await this.catalog.read(this.codec.verify(bearer),q)};
    case '/_iam/r1/catalog/snapshot':
-    if(!exact(q,['scope','snapshotId'])||typeof q.snapshotId!=='string')break;
+    if(!exact(q,['scope','snapshotId'],['acceptSchemaVersion'])||typeof q.snapshotId!=='string')break;
+    if(Object.hasOwn(q,'acceptSchemaVersion')&&q.acceptSchemaVersion!==2)fail('UNSUPPORTED_SNAPSHOT_VERSION',422);
     return {source:'authoritative-sql',snapshot:await this.catalog.read(this.codec.verify(bearer),q)};
   }
   fail('IAM_REQUEST_INVALID',422);

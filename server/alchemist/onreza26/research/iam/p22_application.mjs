@@ -6,7 +6,7 @@ import {CourseApi} from '../../adapters/course.mjs';
 import {CapsuleJobs} from '../../adapters/capsule_jobs.mjs';
 import {AdminV1,adminV1Routes} from '../../adapters/admin_v1.mjs';
 import {StagingAdmin} from '../../adapters/staging_admin.mjs';
-import {editMetadataBatch} from '../../adapters/catalog_metadata_batch.mjs';
+import {editMetadataBatch,editProjectionMetadataBatch} from '../../adapters/catalog_metadata_batch.mjs';
 import {driveChunkBytes} from '../../adapters/drive_binary.mjs';
 import {capability,fields} from '../../core/capsule_meta_v2.mjs';
 import {digest} from '../../core/contracts.mjs';
@@ -120,7 +120,9 @@ export function createP22Application({repository,catalog,rolePublication,stepUp,
    commitCatalogMutation(c,snapshot,expected,options){return PostgresRepository.prototype.commitCatalogMutation.call(this,c,snapshot,expected,options);},
    commitCatalogSnapshotWithProjection(c,snapshot,args){return PostgresRepository.prototype.commitCatalogSnapshotWithProjection.call(this,c,snapshot,args);},
    readCatalogProjectionCompanion(c,head){return PostgresRepository.prototype.readCatalogProjectionCompanion.call(this,c,head);},
-   catalogProjectionSources(c,snapshot){return PostgresRepository.prototype.catalogProjectionSources.call(this,c,snapshot);},
+   catalogProjectionSources(c,snapshot,options){return PostgresRepository.prototype.catalogProjectionSources.call(this,c,snapshot,options);},
+   projectionEditorialCovers(c,actor,editorial){return PostgresRepository.prototype.projectionEditorialCovers.call(this,c,actor,editorial);},
+   assertProjectionPublicationPins(c,snapshot,baseHead,projectionHead,facts,source){return PostgresRepository.prototype.assertProjectionPublicationPins.call(this,c,snapshot,baseHead,projectionHead,facts,source);},
    assertProjectionRegisteredMedia(c,files){return PostgresRepository.prototype.assertProjectionRegisteredMedia.call(this,c,files);},
    assertProjectionCoverBinding(c,actor,binding){return PostgresRepository.prototype.assertProjectionCoverBinding.call(this,c,actor,binding);},
    async assertCatalogProjectionWriter(c){
@@ -149,7 +151,7 @@ export function createP22Application({repository,catalog,rolePublication,stepUp,
   switch(route.kind){
    case 'publish':return PostgresRepository.prototype.publish.call(scoped,claims,q,{committedMedia:true,capsuleProofs:capsules});
    case 'metadata':return PostgresRepository.prototype.editPublicMetadata.call(scoped,claims,q,{apply:route.action,previewKey:sessionKey});
-   case 'metadataBatch':return editMetadataBatch(scoped,claims,q,{apply:route.action,previewKey:sessionKey});
+   case 'metadataBatch':return (q?.schemaVersion===2?editProjectionMetadataBatch:editMetadataBatch)(scoped,claims,q,{apply:route.action,previewKey:sessionKey});
    case 'course':return courses.handle(claims,route.action,q);
    case 'content':
     if(route.action==='capabilities'){
