@@ -22,6 +22,7 @@ import 'project22_runtime.dart';
 import 'p22_staging_client.dart';
 import 'p22_native_credentials.dart';
 import 'p22_admin_signals.dart';
+import 'gas7_passive_client.dart';
 import 'p22_package_transfer.dart';
 import 'p22_capsule_meta.dart';
 import 'p22_v2_transfer.dart';
@@ -73,12 +74,14 @@ class SessionController extends ChangeNotifier {
     this.requireP22NetworkLease,
     this.p22Request,
     this.p22Clock,
+    Gas7PassiveClient? gas7PassiveClient,
     bool? project22Enabled,
     bool? metadataEnabled,
   }) : project22Enabled =
            project22Enabled ?? const bool.fromEnvironment('SULFI_PROJECT22'),
        metadataEnabled =
            metadataEnabled ?? const bool.fromEnvironment('SULFI_METADATA_V1'),
+       _gas7PassiveClient=gas7PassiveClient,
        modules = modules ?? ModuleCatalog(null, library.policy) {
     library.policy.addListener(_notify);
     if (!backgroundWorker &&
@@ -113,6 +116,14 @@ class SessionController extends ChangeNotifier {
       };
     }
   }
+  // A production composition must supply an independently authorized GAS7
+  // credential/target; P22 identity or a legacy GAS credential is not proof.
+  // This gate is not an environment option. Joint B07/R06 admission required.
+  static const _gas7PassiveEffectsEnabled=false;
+  final Gas7PassiveClient? _gas7PassiveClient;
+  Gas7PassiveClient? get gas7PassiveObserver =>
+      _gas7PassiveEffectsEnabled && !backgroundWorker && !isEditor &&
+      !policy.clientEdition && policy.isAuthor ? _gas7PassiveClient : null;
   final bool backgroundWorker;
   // Set only by the headless worker after native R1 session verification.
   // This is a local event-queue hint, not a GAS or server authorization.

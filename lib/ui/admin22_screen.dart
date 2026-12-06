@@ -22,6 +22,8 @@ import 'vitrine_settings_screen.dart';
 import 'rating_policy22_screen.dart';
 import 'p22_admin_details.dart';
 import 'p22_maintenance_panel.dart';
+import '../services/gas7_passive_client.dart';
+import 'gas7_passive_observer_panel.dart';
 
 export '../models/admin22_presentation.dart';
 
@@ -221,7 +223,8 @@ class _Admin22ScreenState extends State<Admin22Screen> {
         ],
       ),
       _ => p22 != null
-          ? P22BackupReadPanel(client: p22, withSettingsTabs: true, signals: c.p22AdminSignals)
+          ? P22BackupReadPanel(client: p22, withSettingsTabs: true, signals: c.p22AdminSignals,
+              gas7Passive:c.gas7PassiveObserver)
           : AdminPair22(
               title: 'Резервные копии',
               tabs: const ['Резервные копии', 'Настройки и восстановление'],
@@ -231,7 +234,7 @@ class _Admin22ScreenState extends State<Admin22Screen> {
                   operation: 'project.backups',
                   listKey: 'backups',
                 ),
-                const AdminRecoveryScaffold22(),
+                AdminRecoveryScaffold22(gas7Passive:c.gas7PassiveObserver),
               ],
             ),
     };
@@ -803,7 +806,8 @@ class AdminRolesScaffold22 extends StatelessWidget {
 }
 
 class P22BackupReadPanel extends StatefulWidget {
-  const P22BackupReadPanel({super.key, required this.client, this.withSettingsTabs = false, this.signals});
+  const P22BackupReadPanel({super.key, required this.client, this.withSettingsTabs = false, this.signals,this.gas7Passive});
+  final Gas7PassiveClient? gas7Passive;
   final P22AdminSignals? signals;
   final P22StagingClient client;
   final bool withSettingsTabs;
@@ -1105,7 +1109,7 @@ class _P22BackupReadPanelState extends State<P22BackupReadPanel> {
       ? AdminPair22(
           title: 'Резервные копии',
           tabs: const ['Резервные копии', 'Настройки и восстановление'],
-          children: [backupList(), AdminRecoveryScaffold22(p22Settings: settingsPanel())],
+          children: [backupList(), AdminRecoveryScaffold22(p22Settings: settingsPanel(),gas7Passive:widget.gas7Passive)],
         )
       : backupList();
 }
@@ -1183,8 +1187,9 @@ class _P22BackupPolicyDialogState extends State<_P22BackupPolicyDialog> {
 }
 
 class AdminRecoveryScaffold22 extends StatelessWidget {
-  const AdminRecoveryScaffold22({super.key, this.p22Settings});
+  const AdminRecoveryScaffold22({super.key, this.p22Settings,this.gas7Passive});
   final Widget? p22Settings;
+  final Gas7PassiveClient? gas7Passive;
   @override
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.all(16),
@@ -1196,16 +1201,20 @@ class AdminRecoveryScaffold22 extends StatelessWidget {
         OutlinedButton(onPressed: null, child: Text('Настроить резервирование')),
         OutlinedButton(onPressed: null, child: Text('Подготовить ручное восстановление')),
       ],
+
+      const Divider(),
+      const Text('GAS7 · аварийное управление', key: Key('admin22-gas6'), style: TextStyle(fontWeight: FontWeight.bold)),
+      if(gas7Passive case final observer?)
+        Gas7PassiveObserverPanel(read:observer.read,allowed:observer.allowed,
+          identityFence:()=>observer.identityFence,targetRef:observer.targetRef)
+      else const Text('UNKNOWN · независимый допуск наблюдателя не подтверждён'),
       ...const [
-        Divider(),
-        Text('GAS6 Recovery', key: Key('admin22-gas6'), style: TextStyle(fontWeight: FontWeight.bold)),
-        Text('Не подключено · NOMINAL / после MVP'),
-        Text('Независимая доступность, список копий, состояние восстановления и журнал не подтверждены.'),
+        Text('Управляемый режим закрыт: требуется независимое подтверждение полномочий, приёмник и журнал.'),
         OutlinedButton(key: Key('gas6-list'), onPressed: null, child: Text('Доступные резервные копии')),
         OutlinedButton(key: Key('gas6-start'), onPressed: null, child: Text('Запустить аварийное восстановление')),
         OutlinedButton(key: Key('gas6-status'), onPressed: null, child: Text('Проверить состояние восстановления')),
         OutlinedButton(key: Key('gas6-ack'), onPressed: null, child: Text('Просмотреть журнал восстановления')),
-        Text('В MVP действующий GAS6 не изменяется. Штатное резервирование и проверенный ручной runbook остаются обязательными.'),
+        Text('AUTO OFF. Штатное резервирование и проверенный ручной runbook остаются обязательными. Доставка уведомлений при закрытом приложении не подтверждена.'),
       ],
     ],
   );
