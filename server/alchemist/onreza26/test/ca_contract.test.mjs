@@ -883,3 +883,54 @@ test('C-B V3 nested-only node cannot acquire a synthetic ROOT authorization',()=
  assert.throws(()=>childProjectionBinding(x.baseHead,x.base,x.next,x.meta,q),e=>e.code==='V2_CHILD_MAPPING_REQUIRED');
  assert.throws(()=>childRequest({...q,node:{...target.ref,type:'course'}}));
 });
+
+// FINAL-ARC source scenarios. Execution requires the separate test admission.
+test('FINAL-ARC A: metadata cover binding uses retained upload, not current HEAD or active admission',()=>{
+ const x=cbProjection(),a=cbArchiveFixture(x),ref=x.facts.items[0].node;
+ const source={contentId:'cover-source',revisionId:'cover-revision',...cover};
+ const manifest={schemaVersion:1,files:[source]},op='cover-archive-op';
+ const packet={operationId:op,direction:'upload',manifestHash:digest(manifest),manifest};
+ const admission={uid:'u',iid:'i',operation_id:op,role_version:1,installation_generation:1,
+  direction:'upload',manifest_hash:packet.manifestHash,fingerprint:digest(packet),manifest:packet,cancelled:true};
+ const key='package-media:'+digest(['u','i',op]),media={key,fingerprint:packet.manifestHash,payload:{
+  receiptId:key,operationId:op,manifestHash:packet.manifestHash,direction:'upload',files:1,verified:true}};
+ const metadataKey='catalog-metadata-batch:'+hash('f');
+ const edit={key:metadataKey,fingerprint:hash('e'),payload:{source:'authoritative-sql',schemaVersion:2,
+  receiptId:metadataKey,requestId:'edit',head:x.baseHead,projectionHead:x.next.head,
+  coverBindings:[{ref,source,operationId:op,receiptId:key}]}};
+ const tables={...a.tables,package_admissions:[JSON.stringify(admission)],
+  receipts:[...a.tables.receipts,media,edit].map(r=>typeof r==='string'?r:JSON.stringify(r))};
+ assert.equal(mediaIndex({tables}).length,2);
+ assert.throws(()=>mediaIndex({tables:{...tables,package_admissions:[]}}));
+ assert.throws(()=>mediaIndex({tables:{...tables,receipts:tables.receipts.filter(r=>JSON.parse(r).key!==key)}}));
+ const wrong=structuredClone(edit);wrong.payload.coverBindings[0].source.revisionId='wrong';
+ assert.throws(()=>mediaIndex({tables:{...tables,receipts:[...tables.receipts.slice(0,-1),JSON.stringify(wrong)]}}));
+ const old={...edit,payload:{source:'authoritative-sql',receiptId:metadataKey,requestId:'old',head:x.baseHead}};
+ assert.equal(mediaIndex({tables:{...a.tables,receipts:[...a.tables.receipts,JSON.stringify(old)]}}).length,2);
+});
+test('FINAL-ARC B: cascade cannot be verified without retained exact plan and prepare evidence',()=>{
+ const x=cbProjection(),a=cbArchiveFixture(x),key='v2-publish:'+hash('f');
+ const receipt={key,fingerprint:hash('e'),payload:{source:'authoritative-sql',status:'PUBLISHED',receiptId:key,
+  operationId:'p22-v2-cascade',planHash:hash('b'),pin:{contentId:x.item.contentId,revisionId:x.item.revisionId,
+  sha256:x.item.sha256,closureHash:x.item.capsuleV2.closureHash},transferReceiptId:null,head:x.baseHead,
+  projectionHead:x.next.head,projectionEditorial:{expectedProjectionId:x.next.head.snapshotId,
+   editorial:{cards:[],coverBindings:[]}},cascadeHash:hash('a'),cascade:{baseHead:x.baseHead,affected:[]}}};
+ assert.throws(()=>mediaIndex({tables:{...a.tables,receipts:[...a.tables.receipts,JSON.stringify(receipt)]}}));
+});
+test('FINAL-ARC V1: missing legacy lineage permitted, orphan or tampered lineage rejected',()=>{
+ const x=cbProjection(),a=cbArchiveFixture(x);
+ assert.equal(mediaIndex({tables:a.tables}).length,2);
+ const p={schemaVersion:1,scope:x.base.scope,courseId:'absent',courseRevisionId:hash('a'),
+  baseSnapshotId:x.baseHead.snapshotId,courseSha256:hash('b'),previousCourseRevisionId:null,
+  previousLineageRef:null,programs:[{stepId:'step',programId:'program',pin:{}}]};
+ const r={key:'course-lineage-v1:'+digest([p.scope,p.courseId,p.courseRevisionId]),fingerprint:digest(p),payload:p};
+ assert.throws(()=>mediaIndex({tables:{...a.tables,receipts:[...a.tables.receipts,JSON.stringify(r)]}}));
+});
+test('FINAL-ARC V3: child receipt cannot survive without historical plan or masquerade as parent',()=>{
+ const x=cbProjection(),a=cbArchiveFixture(x),key='v2-child-install:'+hash('a');
+ const receipt={key,fingerprint:hash('b'),payload:{source:'authoritative-sql',status:'CHILD_INSTALLED',
+  receiptId:key,operationId:'p22-v2-child',planHash:hash('c'),transferReceiptId:null}};
+ assert.throws(()=>mediaIndex({tables:{...a.tables,receipts:[...a.tables.receipts,JSON.stringify(receipt)]}}));
+ const r={...receipt,key:'v2-install:'+hash('a')};
+ assert.throws(()=>mediaIndex({tables:{...a.tables,receipts:[...a.tables.receipts,JSON.stringify(r)]}}));
+});
