@@ -6,7 +6,7 @@ import {metadataProjection,metadataRevision,parseProjectionEditorial,assertEdito
 import {capsuleProjectionFacts,cascadeAffectedRoots} from '../core/capsule_models.mjs';
 import {checkSession,fail} from '../core/security.mjs';
 import {packageTtlSec,v2Operation} from './package_admission.mjs';
-import {recordProgramInstall,recordProgramRelease} from './admin_facts.mjs';
+import {recordProgramInstall,recordProgramRelease,completionRequest,completionOriginMatches,insertCompletionOrigin,readCompletionOrigin,commitCompletion,readCompletionFacts} from './admin_facts.mjs';
 
 const publisher=role=>['OWNER','ADMIN'].includes(role);
 const receipt=async(db,key)=>(await db.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[key])).rows[0];
@@ -518,6 +518,127 @@ export class ContentV2 {
   return this.repository.commitCatalogMutation(db,next,head);
  }
 
+ // Historical course context is reconstructed from immutable SQL snapshot
+ // and exact META. Model/ course digests are not invented ROOT permission.
+ async #completionSnapshot(db,snapshotId){
+  const row=(await db.query('SELECT sha,payload FROM p22_stage26.snapshots WHERE id=$1 AND scope=$2',
+   [snapshotId,packageScope])).rows[0];
+  if(!row||row.sha!==snapshotId.slice(7)||digest(row.payload)!==row.sha||
+     row.payload.scope!==packageScope||row.payload.schemaVersion!==1)fail('COMPLETION_PROOF_REQUIRED',409);
+  validateSnapshot(row.payload);
+  return row.payload;
+ }
+ async #completionCourse(db,snapshot,courseId,courseRevisionId){
+  const course=snapshot.items.find(i=>i.contentId===courseId);
+  if(!course||course.revisionId!==courseRevisionId||course.course?.schemaVersion!==2)
+   fail('COURSE_REVISION_CHANGED',409);
+  const {schemaVersion,...definition}=course.course;
+  const rebuilt=courseEntry(courseId,definition,snapshot.items,snapshot.catalogRevision,{v2:true});
+  if(rebuilt.sha256!==course.sha256||!same(rebuilt.dependencies,course.dependencies))
+   fail('COMPLETION_PROOF_REQUIRED',409);
+  return course;
+ }
+ async #completionPin(db,snapshot,snapshotId,step){
+  const pin=step.pin,item=snapshot.items.find(i=>i.contentId===pin.contentId);
+  if(!item?.capsuleV2||!same(ref(item),ref(pin))||item.capsuleV2.closureHash!==pin.closureHash||
+     item.capsuleV2.roots?.length!==1||item.capsuleV2.roots[0].type!=='template'||
+     item.capsuleV2.roots[0].logicalId!==step.programId)fail('COMPLETION_PROOF_REQUIRED',409);
+  const meta=await this.#meta(db,snapshot.scope,pin);
+  const checked=inspectMeta(snapshot.scope,pin.contentId,{title:meta.title,manifest:meta.manifest,files:meta.files});
+  if(!same(checked.pin,pin)||!same(checked.payload,meta))fail('COMPLETION_PROOF_REQUIRED',409);
+  return {meta,pins:{snapshotId,rootHash:pin.sha256,files:meta.files.map(f=>f.sha256)}};
+ }
+ async #completionContext(db,q){
+  const snapshot=await this.#completionSnapshot(db,q.baseSnapshotId);
+  const course=await this.#completionCourse(db,snapshot,q.courseId,q.courseRevisionId);
+  const index=course.course.programs.findIndex(s=>s.stepId===q.stepId);
+  const step=course.course.programs[index];
+  if(!step||step.programId!==q.programId||!same(step.pin,q.programPin))fail('COMPLETION_PROOF_REQUIRED',409);
+  const {meta,pins}=await this.#completionPin(db,snapshot,q.baseSnapshotId,step);
+  const context=courseKey(course,step.stepId,step.pin);
+  const planContext={...context,previous:course.course.programs.slice(0,index).map(s=>courseKey(course,s.stepId,s.pin))};
+  return {meta,pins,context,planContext};
+ }
+ async #admitCompletion(db,actor,q){
+  const context=await this.#completionContext(db,q);
+  const saved=await readCompletionOrigin(db,actor.uid,q.runId);
+  const response=result=>({source:'authoritative-sql',originRef:result.originRef,runId:q.runId,
+   contextDigest:q.contextDigest,admittedAt:result.origin.admittedAt,status:'ADMITTED'});
+  if(saved){
+   if(saved.origin.baseSnapshotId!==q.baseSnapshotId||!completionOriginMatches(saved.origin,q))
+    fail('COMPLETION_RECEIPT_CONFLICT',409);
+   await this.repository.r1.completionOrigin(db,actor,saved.origin,context.pins);
+   return response(saved);
+  }
+  const installed=await receipt(db,q.installReceiptId);
+  const p0=installed?.payload,op=p0?.operationId;
+  if(!v2Operation(op)||q.installReceiptId!=='v2-install:'+digest([installOwner(actor),op]))
+   fail('COMPLETION_PROOF_REQUIRED',409);
+  const row=await this.#load(db,actor,op),p=row.payload;
+  const bound=await this.repository.r1.assertDownload(db,actor,op,{planHash:row.plan_hash});
+  if(row.cancelled||p.direction!=='download'||p.scope!==q.scope||p.snapshotId!==q.baseSnapshotId||
+     bound.snapshotId!==q.baseSnapshotId||!same(p.pin,q.programPin)||!same(p.meta,context.meta)||
+     !same(p.course,context.planContext))fail('COMPLETION_PROOF_REQUIRED',409);
+  const transferReceiptId=p.transfer?packageMediaReceiptKey(actor,op):null;
+  if(p.transfer){
+   const closed=await receipt(db,transferReceiptId);
+   if(closed?.fingerprint!==p.transfer.manifestHash||!same(closed.payload,
+    {receiptId:transferReceiptId,operationId:op,manifestHash:p.transfer.manifestHash,
+     direction:'download',files:p.missing.length,verified:true}))fail('COMPLETION_PROOF_REQUIRED',409);
+  }
+  const expected={source:'authoritative-sql',status:'INSTALLED',receiptId:q.installReceiptId,
+   operationId:op,planHash:row.plan_hash,pin:p.pin,transferReceiptId,localEvidence:'client-reported-atomic-commit'};
+  const installBody={scope:p.scope,operationId:op,planHash:row.plan_hash,transferReceiptId,
+   localCommit:{pin:p.pin,files:p.meta.files,atomicCommit:true}};
+  if(!same(p0,expected)||installed.fingerprint!==digest(installBody))fail('COMPLETION_PROOF_REQUIRED',409);
+  const courseInstalled=await receipt(db,installedKey(actor,context.context));
+  if(!courseInstalled||courseInstalled.fingerprint!==digest(context.context)||
+     !same(courseInstalled.payload,p0))fail('COMPLETION_PROOF_REQUIRED',409);
+  const binding=(await db.query('SELECT * FROM p22_stage26.iam_download_bindings WHERE (uid,iid,operation_id)=($1,$2,$3) FOR SHARE',
+   keyOf(actor,op))).rows[0];
+  if(!binding||binding.snapshot_id!==q.baseSnapshotId||binding.plan_operation_id!==op||
+     binding.plan_hash!==row.plan_hash||binding.manifest_hash!==bound.manifestHash)
+   fail('COMPLETION_PROOF_REQUIRED',409);
+  const origin={schemaVersion:1,uid:actor.uid,iid:actor.iid,product:actor.product,
+   trustRevision:Number(binding.trust_revision),userGeneration:Number(binding.user_generation),
+   installationGeneration:Number(binding.installation_generation),keyVersion:Number(binding.key_version),
+   scope:q.scope,baseSnapshotId:q.baseSnapshotId,courseId:q.courseId,courseRevisionId:q.courseRevisionId,
+   stepId:q.stepId,programId:q.programId,programPin:q.programPin,operationId:op,planHash:row.plan_hash,
+   installReceiptId:q.installReceiptId,runId:q.runId,contextDigest:q.contextDigest,
+   admittedAt:this.repository.clock()*1000};
+  await this.repository.r1.completionOrigin(db,actor,origin,context.pins);
+  return response(await insertCompletionOrigin(db,origin));
+ }
+ async completion(claims,action,body){
+  const q=completionRequest(action,body);
+  return this.repository.transaction(async db=>{
+   const actor=await this.#actor(db,claims,false);
+   if(actor.product!=='CLIENT'||actor.role!=='CLIENT'||!this.repository.r1||
+      typeof this.repository.r1.completionOrigin!=='function'||
+      typeof this.repository.r1.completionRead!=='function')fail('COMPLETION_AUTHORITY_REQUIRED',403);
+   if(action==='admit')return this.#admitCompletion(db,actor,q);
+   if(action==='ingest'){
+    const saved=await readCompletionOrigin(db,actor.uid,q.runId);
+    if(!saved||!completionOriginMatches(saved.origin,q))fail('COMPLETION_PROOF_REQUIRED',409);
+    const context=await this.#completionContext(db,saved.origin);
+    // Current security/deny only; no cancelled plan lookup or rebind.
+    await this.repository.r1.completionOrigin(db,actor,saved.origin,context.pins);
+    return commitCompletion(db,saved.origin,q,this.repository.clock()*1000);
+   }
+   const head=await this.#head(db,q.scope,{lock:true});
+   if(!head)fail('HEAD_UNAVAILABLE',404);
+   const snapshot=await this.#snapshot(db,head);
+   const course=await this.#completionCourse(db,snapshot,q.courseId,q.courseRevisionId);
+   const pins=[];
+   for(const step of course.course.programs)
+    pins.push((await this.#completionPin(db,snapshot,head.snapshotId,step)).pins);
+   await this.repository.r1.completionRead(db,actor,pins);
+   // No complete publication lineage is qualified yet. Facts can be read
+   // across installations, but no authoritative next step is released.
+   return readCompletionFacts(db,{uid:actor.uid,courseId:q.courseId,courseRevisionId:q.courseRevisionId,
+    programs:course.course.programs,priorProgramOrders:null});
+  });
+ }
  async courseStatus(db,actor,head,entry) {
   const installations=[];
   for (const step of entry.course.programs) {

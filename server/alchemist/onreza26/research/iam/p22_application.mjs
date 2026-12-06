@@ -29,6 +29,7 @@ for(const a of ['capabilities','upload-plan','download-plan','course-admit','pre
  add('content/v2/'+a,'content',a,write?'admin':'ordinary',write,a==='upload-plan'?2*1024*1024:32768);
 }
 add('content/v2/cascade-preview','content','cascade-preview','admin',false,32768);
+for(const a of ['admit','ingest','read'])add('completion/v1/'+a,'completion',a,'ordinary',false,32768,true);
 for(const a of ['submit','status','run'])add('capsules/v2/'+a,'capsule',a,'admin');
 for(const a of ['admit','status','cancel','file'])add('transfer/'+a,'transfer',a,'mixed',a==='admit'?'upload':false);
 for(const a of packageMediaRoutes){
@@ -154,6 +155,7 @@ export function createP22Application({repository,catalog,rolePublication,stepUp,
    case 'metadata':return PostgresRepository.prototype.editPublicMetadata.call(scoped,claims,q,{apply:route.action,previewKey:sessionKey});
    case 'metadataBatch':return (q?.schemaVersion===2?editProjectionMetadataBatch:editMetadataBatch)(scoped,claims,q,{apply:route.action,previewKey:sessionKey});
    case 'course':return courses.handle(claims,route.action,q);
+   case 'completion':return content.completion(claims,route.action,q);
    case 'content':
     if(route.action==='capabilities'){
      if(!fields(q,'scope')||q.scope!=='client:public')fail('SCOPE_DENIED',403);

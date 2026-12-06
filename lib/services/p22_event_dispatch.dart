@@ -33,7 +33,7 @@ class P22EventDispatch {
         'urgent': event.urgent,
         'title': event.kind == 'rating'
             ? 'Оценка программы'
-            : 'Обращение к мастеру',
+            : event.kind == 'completion' ? 'Завершение программы' : 'Обращение к мастеру',
       },
     };
     row['_work'] = {
@@ -98,6 +98,8 @@ class P22EventDispatch {
         'RATING_NOT_INDEPENDENT',
         'RATING_INSTALL_EVIDENCE_REQUIRED',
         'IDEMPOTENCY_CONFLICT',
+        'COMPLETION_RECEIPT_CONFLICT',
+        'COMPLETION_ORIGIN_REVOKED',
       };
       if (!interrupted() && definitive.contains(failure.code)) {
         await events.refuse(binding, entry.event, failure.code);

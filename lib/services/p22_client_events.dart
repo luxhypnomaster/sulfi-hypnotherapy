@@ -75,6 +75,20 @@ class P22ClientEvent {
             answers.values.any((v) => v != null && (v is! int || v < 1 || v > 5))) {
           throw const FormatException('P22_RATING_ANSWERS');
         }
+      case 'completion':
+        const contextKeys = {'courseId', 'courseRevisionId', 'stepId', 'programId',
+          'programPin', 'runId', 'installReceiptId'};
+        if (!_fields(body, {...contextKeys, 'eventId', 'contextDigest', 'completedAt', 'outcome'}) ||
+            !_id(body['courseId']) || !_sha(body['courseRevisionId']) ||
+            !_id(body['stepId']) || !_id(body['runId']) || !_time(body['completedAt']) ||
+            body['outcome'] != 'COMPLETED' ||
+            body['installReceiptId'] is! String ||
+            !RegExp(r'^v2-install:[a-f0-9]{64}$').hasMatch(body['installReceiptId'] as String) ||
+            !_id(body['programId']) ||
+            contentDigest({for (final k in contextKeys) k: body[k]}) != body['contextDigest']) {
+          throw const FormatException('P22_COMPLETION_EVENT');
+        }
+        P22RatingPin(body['programId'] as String, _map(body['programPin']));
       case 'contact':
         if (!_fields(body, {'eventId', 'kind', 'channel', 'occurredAt'}) ||
             !_time(body['occurredAt']) ||
@@ -89,7 +103,7 @@ class P22ClientEvent {
   final String kind, _body;
   Map<String, dynamic> get body => _decode(_body);
   String get eventId => body['eventId'] as String;
-  String get path => kind == 'rating' ? 'ratings/v1/ingest' : 'contact/v1/ingest';
+  String get path => kind == 'rating' ? 'ratings/v1/ingest' : kind == 'completion' ? 'completion/v1/ingest' : 'contact/v1/ingest';
   bool get urgent => kind == 'contact' && body['kind'] == 'HANDOFF';
   String get fingerprint => contentDigest([kind, body]);
   Map<String, dynamic> toMap() => {'kind': kind, 'body': body};

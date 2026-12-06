@@ -239,7 +239,7 @@ export async function commitCompletion(db,verifiedOrigin,body,receivedAt){
  const p=checkOrigin(verifiedOrigin);
  if(!completionExact(body,eventFields)||!completionId(body.eventId)||
     body.outcome!=='COMPLETED'||!completionTime(receivedAt)||
-    receivedAt<p.admittedAt||!eventTime(body.completedAt,receivedAt))completionInvalid();
+    receivedAt<p.admittedAt||body.completedAt<p.admittedAt||!eventTime(body.completedAt,receivedAt))completionInvalid();
  checkCompletionContext(body);
  if(digest(pick(body,[...contextFields,'contextDigest']))!==
     digest(pick(p,[...contextFields,'contextDigest'])))completionConflict();
@@ -293,6 +293,7 @@ export async function readCompletionFacts(db,{uid,courseId,courseRevisionId,prog
  for(const row of rows){
   const f=checkFactRow(row);
   if(!keys.includes(row.key)||f.uid!==uid||f.courseId!==courseId||found.has(f.programId))completionConflict();
+  await verifyFactProvenance(db,f);
   found.add(f.programId);
  }
  const completedProgramIds=unique.filter(id=>found.has(id));
@@ -336,4 +337,25 @@ export function verifyCompletionReceiptRows(rows){
   }
  }
  return true;
+}
+
+// Route validation: account and security context are always server-owned.
+export function completionRequest(action,body){
+ if(action==='read'){
+  if(!completionExact(body,['scope','courseId','courseRevisionId'])||
+     body.scope!=='client:public'||!completionId(body.courseId)||!isSha(body.courseRevisionId))completionInvalid();
+ }else{
+  const keys=action==='admit'?['scope','baseSnapshotId',...contextFields,'contextDigest']:
+   action==='ingest'?eventFields:null;
+  if(!keys||!completionExact(body,keys))completionInvalid();
+  checkCompletionContext(body);
+  if(action==='admit'&&(body.scope!=='client:public'||!/^sha256-[a-f0-9]{64}$/.test(body.baseSnapshotId??'')||
+     !/^v2-install:[a-f0-9]{64}$/.test(body.installReceiptId)))completionInvalid();
+  if(action==='ingest'&&(!completionId(body.eventId)||body.outcome!=='COMPLETED'||!completionTime(body.completedAt)))completionInvalid();
+ }
+ return body;
+}
+export function completionOriginMatches(origin,body){
+ return digest(pick(origin,[...contextFields,'contextDigest']))===
+  digest(pick(body,[...contextFields,'contextDigest']));
 }

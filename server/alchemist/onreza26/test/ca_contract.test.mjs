@@ -757,3 +757,93 @@ test('C-B/B exact course cascade keeps ordered steps, logical identity and all p
  assert.throws(()=>rebuildCascadeCourses({...base,items:[...base.items,other]},old,replacement,
   [...affected,{contentId:'other'}],2),e=>e.code==='V2_ACTIVE_DEPENDENT');
 });
+
+import {completionRequest,completionOriginMatches} from '../adapters/admin_facts.mjs';
+test('C-B/V completion routes reject claimed actor, forged context and legacy cursor',()=>{
+ const context={courseId:'course',courseRevisionId:hash('c'),stepId:'one',programId:'program',
+  programPin:{contentId:'capsule',revisionId:hash('d'),sha256:hash('e'),closureHash:hash('f')},
+  runId:'run',installReceiptId:'v2-install:'+hash('a')};
+ const q={scope:'client:public',baseSnapshotId:'sha256-'+hash('b'),...context,contextDigest:digest(context)};
+ assert.equal(completionRequest('admit',q),q);
+ assert.throws(()=>completionRequest('admit',{...q,uid:'claimed'}));
+ assert.throws(()=>completionRequest('admit',{...q,stepId:'two'}));
+ assert.throws(()=>completionRequest('read',{scope:'client:public',courseId:'course',courseRevisionId:hash('c'),cursor:1}));
+ assert.ok(completionOriginMatches(q,q));
+ assert.equal(completionOriginMatches(q,{...q,runId:'other'}),false);
+});
+import {assertCurrentCompletionOrigin} from '../research/iam/durable_download.mjs';
+test('C-B/V origin fence: current tuple is independent of cancelled plans; restored generation denied',async()=>{
+ const claims={sub:'u',iid:'i',sid:'s',rv:1,product:'CLIENT'};
+ const origin={uid:'u',iid:'i',product:'CLIENT',trustRevision:1,userGeneration:1,installationGeneration:1,keyVersion:1,
+  baseSnapshotId:'sha256-'+hash('a'),programPin:{sha256:hash('b')}};
+ const pins={snapshotId:origin.baseSnapshotId,rootHash:origin.programPin.sha256,files:[hash('c')]};
+ let generation=1,denied=false,quarantine=false;
+ const db={async query(sql){
+  if(sql.includes('iam_security_state WHERE'))return {rows:[{recovery_status:quarantine?'QUARANTINED':'READY'}]};
+  if(sql.includes('FROM p22_stage26.sessions s'))return {rows:[{product:'CLIENT'}]};
+  if(sql.includes('AS trust_revision'))return {rows:[{trust_revision:1,user_generation:1,installation_generation:generation,key_version:1}]};
+  if(sql.includes('iam_content_denials'))return {rows:denied?[{}]:[]};
+  throw Error('unexpected SQL / plan dependency');
+ }};
+ await assertCurrentCompletionOrigin(db,claims,origin,pins,100);
+ generation=2;await assert.rejects(assertCurrentCompletionOrigin(db,claims,origin,pins,100),e=>e.code==='COMPLETION_ORIGIN_REVOKED');
+ generation=1;denied=true;await assert.rejects(assertCurrentCompletionOrigin(db,claims,origin,pins,100),e=>e.code==='IAM_CONTENT_SECURITY_DENIED');
+ denied=false;quarantine=true;await assert.rejects(assertCurrentCompletionOrigin(db,claims,origin,pins,100),e=>e.code==='IAM_RECOVERY_CLOSED');
+});
+
+import {ContentV2 as CompletionContentV2} from '../adapters/content_v2.mjs';
+test('C-B/V admission requires exact install + course receipt + plan + binding; ingest no longer needs plan',async()=>{
+ const x=cbProjection(),programId=x.item.capsuleV2.roots[0].logicalId;
+ const pin={contentId:x.item.contentId,revisionId:x.item.revisionId,sha256:x.item.sha256,
+  closureHash:x.item.capsuleV2.closureHash};
+ const step={stepId:'one',programId,pin};
+ const course=cascadeCourseEntry('course',{title:'Course',annotation:'',description:'',programs:[step]},
+  [x.item],2,{v2:true});
+ const base={...x.base,catalogRevision:2,items:[x.item,course]};
+ const baseSnapshotId='sha256-'+digest(base);
+ const actor={uid:'u',iid:'i',sid:'s',role:'CLIENT',product:'CLIENT',roleVersion:1,
+  installationGeneration:1,expiresAt:9999999999,revoked:false,scopes:['client:public'],durableR1:true};
+ const claims={sub:'u',iid:'i',sid:'s',rv:1,product:'CLIENT'};
+ const operationId='p22-v2-'+hash('b'),courseContext={courseId:'course',courseRevisionId:course.revisionId,stepId:'one',pin};
+ const plan={direction:'download',scope:base.scope,snapshotId:baseSnapshotId,operationId,pin,meta:x.meta,
+  actor:['u','i',1,1],course:{...courseContext,previous:[]},missing:[],reused:x.meta.files,transfer:null};
+ const planHash=digest(plan),installReceiptId='v2-install:'+digest([['u','i',1],operationId]);
+ const install={source:'authoritative-sql',status:'INSTALLED',receiptId:installReceiptId,operationId,planHash,
+  pin,transferReceiptId:null,localEvidence:'client-reported-atomic-commit'};
+ const f=cbReceiptDB();
+ f.rows.set(installReceiptId,{key:installReceiptId,fingerprint:digest({scope:base.scope,operationId,planHash,
+  transferReceiptId:null,localCommit:{pin,files:x.meta.files,atomicCommit:true}}),payload:install});
+ const courseKey='v2-course-installed:'+digest([['u','i',1],courseContext]);
+ const courseRow={key:courseKey,fingerprint:digest(courseContext),payload:install};
+ const binding={snapshot_id:baseSnapshotId,plan_operation_id:operationId,plan_hash:planHash,manifest_hash:null,
+  trust_revision:1,user_generation:1,installation_generation:1,key_version:1};
+ let planAllowed=true,downloads=0,now=1796551000;
+ const db={async query(sql,args){
+  if(sql.includes('FROM p22_stage26.snapshots'))return {rows:[{sha:digest(base),payload:base}]};
+  if(sql.includes('FROM p22_stage26.v2_meta'))return {rows:[{sha256:pin.sha256,closure_hash:pin.closureHash,payload:x.meta}]};
+  if(sql.includes('FROM p22_stage26.v2_blob_refs'))return {rows:x.meta.files.map(v=>({sha256:v.sha256,byte_length:v.byteLength}))};
+  if(sql.includes('FROM p22_stage26.v2_plans')){
+   if(!planAllowed)throw Error('cancelled plan must not be queried at ingest');
+   return {rows:[{plan_hash:planHash,payload:plan,cancelled:false}]};
+  }
+  if(sql.includes('FROM p22_stage26.iam_download_bindings'))return {rows:[binding]};
+  return f.db.query(sql,args);
+ }};
+ const repository={clock:()=>now,transaction:fn=>fn(db),lockedSession:async()=>actor,
+  r1:{assertDownload:async()=>{downloads++;if(!planAllowed)throw Error('cancelled plan');
+    return {snapshotId:baseSnapshotId,planHash,manifestHash:null};},
+   completionOrigin:async(c,a,o,pins)=>{assert.equal(a,actor);assert.equal(o.iid,'i');assert.equal(pins.rootHash,pin.sha256);},
+   completionRead:async()=>{throw Error('not part of fixture');}}};
+ const content=new CompletionContentV2(repository,null,null);
+ const context={courseId:'course',courseRevisionId:course.revisionId,stepId:'one',programId,programPin:pin,runId:'run',installReceiptId};
+ const contextDigest=digest(context),q={scope:base.scope,baseSnapshotId,...context,contextDigest};
+ await assert.rejects(content.completion(claims,'admit',q),e=>e.code==='COMPLETION_PROOF_REQUIRED');
+ f.rows.set(courseKey,courseRow);
+ const origin=await content.completion(claims,'admit',q);
+ assert.equal(origin.status,'ADMITTED');
+ const calls=downloads;planAllowed=false;now++;
+ const event={eventId:'event',...context,contextDigest,completedAt:now*1000,outcome:'COMPLETED'};
+ const accepted=await content.completion(claims,'ingest',event);
+ assert.equal(accepted.eventId,'event');assert.equal(downloads,calls);
+ assert.deepEqual(await content.completion(claims,'ingest',event),accepted);
+});

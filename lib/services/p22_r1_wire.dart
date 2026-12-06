@@ -49,6 +49,7 @@ class P22R1Wire {
     'admin/statistics', 'admin/diagnostics', 'admin/resources-refresh',
     'admin/iam-detail', 'admin/contact-list', 'admin/ratings-detail',
     'contact/v1/ingest', 'ratings/v1/ingest', 'ratings/v1/read',
+    'completion/v1/admit', 'completion/v1/ingest', 'completion/v1/read',
   };
 
   static P22R1Wire resolve(String route, Map<String, dynamic> request,

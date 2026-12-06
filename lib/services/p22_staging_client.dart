@@ -603,8 +603,12 @@ class P22StagingClient implements CatalogSnapshotTransport {
   }
 
   Future<Map<String, dynamic>> clientEventRpc(String route, Map<String, dynamic> body) {
-    if (!const {'contact/v1/ingest', 'ratings/v1/ingest', 'ratings/v1/read'}.contains(route)) {
+    if (!const {'contact/v1/ingest', 'ratings/v1/ingest', 'ratings/v1/read',
+        'completion/v1/admit', 'completion/v1/ingest', 'completion/v1/read'}.contains(route)) {
       throw const FormatException('P22_EVENT_ROUTE');
+    }
+    if (route.startsWith('completion/') && !r1Enabled) {
+      throw const FormatException('P22_COMPLETION_R1_REQUIRED');
     }
     return _authorized(route, body);
   }

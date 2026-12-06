@@ -1,7 +1,7 @@
 import {digest} from '../../core/contracts.mjs';
 import {fail} from '../../core/security.mjs';
 import {packageManifest,identifier} from '../../core/package_manifest.mjs';
-import {bindOrdinaryDownload,assertOrdinaryDownload} from './durable_download.mjs';
+import {bindOrdinaryDownload,assertOrdinaryDownload,assertCurrentCompletionOrigin,assertCompletionReadPins} from './durable_download.mjs';
 import {saveReceipt} from '../../adapters/admin_facts.mjs';
 
 const deny=()=>fail('IAM_OPERATION_BINDING_REQUIRED',403);
@@ -61,5 +61,12 @@ export function createR1Operations({claims,clock,guardUpload}){
   if(!snap||snap.sha!==pin.snapshotId.slice(7)||digest(snap.payload)!==snap.sha||snap.payload.scope!=='client:public')deny();
   return {head:{scope:snap.payload.scope,catalogRevision:snap.payload.catalogRevision,snapshotId:pin.snapshotId,snapshotHash:snap.sha},snapshot:snap.payload};
  }
- return Object.freeze({guardUpload,bindUpload,assertUpload,bindDownload,assertDownload,archivedDownload});
+ async function completionOrigin(c,a,origin,pins){
+  actor(a);return assertCurrentCompletionOrigin(c,claims,origin,pins,clock());
+ }
+ async function completionRead(c,a,pins){
+  actor(a);return assertCompletionReadPins(c,claims,pins,clock());
+ }
+ return Object.freeze({guardUpload,bindUpload,assertUpload,bindDownload,assertDownload,archivedDownload,
+  completionOrigin,completionRead});
 }

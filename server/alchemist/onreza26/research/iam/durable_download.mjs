@@ -103,3 +103,40 @@ export async function assertOrdinaryDownload(c,claims,{operationId,manifestHash=
  // checks; caller must also enforce local atomic install and receipt integrity.
  return {operationId,snapshotId:p.snapshotId,manifestHash:b.manifest_hash,planHash:b.plan_hash};
 }
+
+// Request-bound completion port. The origin row and historical pins are
+// resolved by the product adapter, not supplied as client authority.
+export async function assertCurrentCompletionOrigin(c,claims,origin,pins,now){
+ if(origin?.product!=='CLIENT'||claims.product!=='CLIENT'||origin.uid!==claims.sub||origin.iid!==claims.iid||
+    pins.snapshotId!==origin.baseSnapshotId||pins.rootHash!==origin.programPin?.sha256||
+    !revisionId(pins.snapshotId)||!sha(pins.rootHash)||!Array.isArray(pins.files)||
+    pins.files.some(f=>!sha(f)))deny('COMPLETION_PROOF_REQUIRED');
+ const fence=await one(c,"SELECT recovery_status FROM "+S+"iam_security_state WHERE scope='global' FOR SHARE",[]);
+ if(fence?.recovery_status!=='READY')deny('IAM_RECOVERY_CLOSED');
+ const session=await assertBoundSession(c,claims,now);
+ if(session.product!=='CLIENT')deny();
+ const x=await security(c,claims);
+ const fields={trustRevision:'trust_revision',userGeneration:'user_generation',
+  installationGeneration:'installation_generation',keyVersion:'key_version'};
+ for(const [k,col] of Object.entries(fields)){
+  if(!Number.isSafeInteger(origin[k])||origin[k]<1||!equal(origin[k],x[col]))
+   deny('COMPLETION_ORIGIN_REVOKED');
+ }
+ // Restore increments installation_generation in the existing quarantine;
+ // no refresh, bindDownload or re-admission of this stored origin.
+ await notDenied(c,pins);
+}
+// Current account read is separate from the originating install.
+export async function assertCompletionReadPins(c,claims,pinSets,now){
+ if(claims.product!=='CLIENT'||!Array.isArray(pinSets)||!pinSets.length||pinSets.length>200)deny();
+ const fence=await one(c,"SELECT recovery_status FROM "+S+"iam_security_state WHERE scope='global' FOR SHARE",[]);
+ if(fence?.recovery_status!=='READY')deny('IAM_RECOVERY_CLOSED');
+ const s=await assertBoundSession(c,claims,now);
+ if(s.product!=='CLIENT')deny();
+ await security(c,claims);
+ for(const p of pinSets){
+  if(!revisionId(p.snapshotId)||!sha(p.rootHash)||!Array.isArray(p.files)||
+     p.files.some(f=>!sha(f)))deny('COMPLETION_PROOF_REQUIRED');
+  await notDenied(c,p);
+ }
+}
