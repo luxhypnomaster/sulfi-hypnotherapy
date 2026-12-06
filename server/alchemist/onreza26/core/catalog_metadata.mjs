@@ -212,7 +212,7 @@ export function assertEditorialRefs(editorial,refs){
 // Only the qualified protected seed/new-node producer invokes this. Canonical
 // root aliases, verified model identities and explicit editorial inputs are
 // independent sources; they must agree. No unknown legacy root is omitted.
-export function qualifiedProjectionSource(previous,next,facts,prior,editorial,categories,verifiedCovers){
+export function qualifiedProjectionSource(previous,next,facts,prior,editorial,categories,verifiedCovers,carriedCourses=new Map()){
  parseProjectionEditorial(editorial);
  const input=new Map(editorial.cards.map(x=>[projectionRefKey(x.ref),x.card]));
  const priorNodes=new Map((prior?.nodes??[]).map(n=>[projectionRefKey(n.ref),n]));
@@ -220,17 +220,23 @@ export function qualifiedProjectionSource(previous,next,facts,prior,editorial,ca
  const items=new Map(next.items.map(i=>[i.contentId,i]));
  const models=facts.cardModels;
  if(!(models instanceof Map))projectionHold();
- const ids=new Set(categories.map(c=>c.id)),cards=[],covers=new Map(),used=new Set();
+ const ids=new Set(categories.map(c=>c.id)),cards=[],covers=new Map(),used=new Set(),carriedUsed=new Set();
  for(const n of facts.nodes){
   const k=projectionRefKey(n.ref),old=priorNodes.get(k)?.card,source=input.get(k),model=models.get(k);
-  if(!model||(!old&&!source)||(old&&source))projectionHold();
+  const oldRef=carriedCourses.get(k),carried=oldRef?priorNodes.get(projectionRefKey(oldRef))?.card:null;
+  if(oldRef){
+   if(old||source||!carried||n.ref.type!=='course'||oldRef.type!=='course'||
+      oldRef.logicalId!==n.ref.logicalId||projectionRefKey(oldRef)===k)projectionHold();
+   carriedUsed.add(k);
+  }
+  if(!model||(!old&&!source&&!carried)||(old&&source))projectionHold();
   const roots=facts.items.filter(i=>projectionRefKey(i.node)===k);
   const canonical=roots.map(r=>items.get(r.contentId));
   if(canonical.some(x=>!x))projectionHold();
   const expected=canonical.length?{title:canonical[0].title,categoryIds:canonical[0].categoryIds??[]}:null;
   if(expected&&canonical.some(x=>x.title!==expected.title||digest(x.categoryIds??[])!==digest(expected.categoryIds)))
    fail('PROJECTION_ROOT_METADATA_CONFLICT',409);
-  const card={...(source??old),type:n.ref.type,
+  const card={...(source??old??carried),type:n.ref.type,
    durationMs:model.durationMs,durationEstimate:false,
    provenance:roots.length?'P22_PUBLISHED':'P22_PUBLISHED_DEPENDENCY',
    visibility:roots.length?'public':'closure'};
@@ -248,6 +254,6 @@ export function qualifiedProjectionSource(previous,next,facts,prior,editorial,ca
   if(source)input.delete(k);
   cards.push({ref:n.ref,card});
  }
- if(input.size||used.size!==verifiedCovers.size)fail('PROJECTION_EDITORIAL_REF_MISMATCH',409);
+ if(input.size||used.size!==verifiedCovers.size||carriedUsed.size!==carriedCourses.size)fail('PROJECTION_EDITORIAL_REF_MISMATCH',409);
  return {cards,categories,coverFiles:[...covers.values()].sort((a,b)=>a.sha256.localeCompare(b.sha256))};
 }

@@ -704,3 +704,56 @@ test('C-B/A source publication fence checks canonical roots rather than arbitrar
  assert.deepEqual(calls[0][1],[x.item.sha256]);
  assert.deepEqual(calls[0][2],[audio.sha256,cover.sha256]);
 });
+
+import {cascadeAffectedRoots} from '../core/capsule_models.mjs';
+test('C-B/B reverse closure detects exact external ancestors and never matches logical ids alone',()=>{
+ const x=cbProjection(),old=capsuleProjectionFacts(x.manifest,x.meta.files);
+ const selected=x.facts.items[0].node,changed={...selected,revisionId:hash('e'),sha256:hash('e')};
+ const newFacts={...old,roots:[{...old.roots[0],revision:changed.revisionId,digest:changed.sha256}],
+  nodes:old.nodes.map(n=>projectionRefKey(n.ref)===projectionRefKey(selected)?{...n,ref:changed}:n)};
+ const course={type:'course',logicalId:'course',revisionId:hash('b'),sha256:hash('c')};
+ const current={items:[...x.facts.items,{contentId:'course',node:course}],
+  nodes:[...x.next.snapshot.nodes,{ref:course,dependencies:[selected],fileSha256:null}]};
+ assert.deepEqual(cascadeAffectedRoots(current,'capsule',old,newFacts).map(i=>i.contentId),['capsule','course']);
+ const sameLogical={...changed,revisionId:hash('1'),sha256:hash('1')};
+ assert.throws(()=>cascadeAffectedRoots({...current,nodes:[...current.nodes,{ref:sameLogical,dependencies:[],fileSha256:null}]},'capsule',old,newFacts),
+  e=>e.code==='V2_ACTIVE_DEPENDENT');
+ assert.throws(()=>cascadeAffectedRoots(current,'capsule',old,old),e=>e.code==='V2_ACTIVE_DEPENDENT');
+});
+test('C-B/B carried course card cannot be used for a different logical course or arbitrary new model',()=>{
+ const x=cbProjection(),n=x.facts.nodes[0];
+ const facts={...x.facts,cardModels:new Map(capsuleProjectionCardModels(x.meta.manifest,x.meta.files)
+  .map(v=>[projectionRefKey(v.ref),v]))};
+ assert.throws(()=>qualifiedProjectionSource(x.base,x.base,facts,x.next.snapshot,{cards:[],coverBindings:[]},[],new Map(),
+  new Map([[projectionRefKey(n.ref),n.ref]])));
+});
+
+import {rebuildCascadeCourses} from '../adapters/content_v2.mjs';
+import {courseEntry as cascadeCourseEntry} from '../core/course.mjs';
+test('C-B/B exact course cascade keeps ordered steps, logical identity and all previous immutable rows',()=>{
+ const x=cbProjection(),old=x.item;
+ const oldPin={contentId:old.contentId,revisionId:old.revisionId,sha256:old.sha256,closureHash:old.capsuleV2.closureHash};
+ const programId=old.capsuleV2.roots[0].logicalId;
+ const definition={title:'Course',annotation:'',description:'',programs:[{stepId:'one',programId,pin:oldPin}]};
+ const course=cascadeCourseEntry('course',definition,[old],1,{v2:true});
+ const base={...x.base,items:[old,course]},before=digest(base);
+ const revision=hash('e'),replacement={...old,revisionId:revision,sha256:hash('d'),
+  capsuleV2:{closureHash:hash('f'),roots:[{...old.capsuleV2.roots[0],revision,digest:revision}]}};
+ const affected=[{contentId:old.contentId},{contentId:course.contentId}];
+ const result=rebuildCascadeCourses(base,old,replacement,affected,2);
+ assert.equal(digest(base),before);
+ assert.equal(result.courses.length,1);
+ const next=result.courses[0];
+ assert.notEqual(next.revisionId,course.revisionId);
+ assert.notEqual(next.sha256,course.sha256);
+ assert.equal(next.course.programs[0].stepId,'one');
+ assert.equal(next.course.programs[0].programId,programId);
+ assert.deepEqual(next.course.programs[0].pin,{contentId:old.contentId,revisionId:revision,
+  sha256:replacement.sha256,closureHash:replacement.capsuleV2.closureHash});
+ assert.equal(result.carriedCourses.size,1);
+ assert.throws(()=>rebuildCascadeCourses(base,old,replacement,[affected[0]],2),
+  e=>e.code==='V2_ACTIVE_DEPENDENT');
+ const other={...old,contentId:'other'};
+ assert.throws(()=>rebuildCascadeCourses({...base,items:[...base.items,other]},old,replacement,
+  [...affected,{contentId:'other'}],2),e=>e.code==='V2_ACTIVE_DEPENDENT');
+});

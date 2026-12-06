@@ -1,8 +1,9 @@
-import {digest,validateSnapshot} from '../core/contracts.mjs';
+import {digest,validateSnapshot,buildCatalogProjectionV2} from '../core/contracts.mjs';
+import {courseEntry} from '../core/course.mjs';
 import {blobFile,capability,descriptorFields,descriptorValid,exactPin,fields,inspectMeta,same,sha} from '../core/capsule_meta_v2.mjs';
 import {identifier,packageMediaReceiptKey,packageScope,revisionId} from '../core/package_manifest.mjs';
-import {metadataProjection,metadataRevision,parseProjectionEditorial,assertEditorialRefs,projectionRefKey} from '../core/catalog_metadata.mjs';
-import {capsuleProjectionFacts} from '../core/capsule_models.mjs';
+import {metadataProjection,metadataRevision,parseProjectionEditorial,assertEditorialRefs,projectionRefKey,qualifiedProjectionSource} from '../core/catalog_metadata.mjs';
+import {capsuleProjectionFacts,cascadeAffectedRoots} from '../core/capsule_models.mjs';
 import {checkSession,fail} from '../core/security.mjs';
 import {packageTtlSec,v2Operation} from './package_admission.mjs';
 import {recordProgramInstall,recordProgramRelease} from './admin_facts.mjs';
@@ -20,6 +21,41 @@ const installOwner=actor=>actor.durableR1?[actor.uid,actor.iid,actor.installatio
 const installedKey=(actor,course)=>'v2-course-installed:'+digest([installOwner(actor),course]);
 const ref=({contentId,revisionId,sha256})=>({contentId,revisionId,sha256});
 const serial=error=>['40001','23505','40P01'].includes(error?.code);
+
+// Exact canonical course reconstruction. No data writes or new authority.
+export function rebuildCascadeCourses(snapshot,old,replacement,affected,edition){
+ const oldPin={...ref(old),closureHash:old.capsuleV2.closureHash};
+ const pin={...ref(replacement),closureHash:replacement.capsuleV2.closureHash};
+  const affectedIds=new Set(affected.map(i=>i.contentId));
+  const items=snapshot.items.map(i=>i===old?replacement:i);
+  const courses=[],carriedCourses=new Map();
+  for(const item of snapshot.items){
+   if(item===old)continue;
+   const direct=item.dependencies.some(d=>d.contentId===old.contentId);
+   if(!affectedIds.has(item.contentId)&&!direct)continue;
+   if(!affectedIds.has(item.contentId)||!direct||item.course?.schemaVersion!==2||
+      old.capsuleV2.roots[0]?.type!=='template'||replacement.capsuleV2.roots[0]?.type!=='template'||
+      snapshot.items.some(other=>other.dependencies.some(d=>d.contentId===item.contentId)))
+    fail('V2_ACTIVE_DEPENDENT',409);
+   let count=0;
+   const {schemaVersion,...definition}=item.course;
+   const programs=definition.programs.map(step=>{
+    if(step.pin.contentId!==old.contentId)return step;
+    if(!same(step.pin,oldPin)||step.programId!==replacement.capsuleV2.roots[0].logicalId)fail('V2_ACTIVE_DEPENDENT',409);
+    count++;return {...step,pin:pin};
+   });
+   if(count!==1)fail('V2_ACTIVE_DEPENDENT',409);
+   const rebuilt=courseEntry(item.contentId,{...definition,programs},items,edition,{v2:true});
+   const {metadataRevisionId,...metadata}=metadataProjection(item);
+   if(metadataRevisionId!==undefined)Object.assign(rebuilt,metadata,{metadataRevisionId:metadataRevision(snapshot.scope,rebuilt,metadata)});
+   items[items.indexOf(item)]=rebuilt;
+   courses.push(rebuilt);
+   const oldRef={type:'course',logicalId:item.contentId,revisionId:item.revisionId,sha256:item.sha256};
+   const newRef={type:'course',logicalId:rebuilt.contentId,revisionId:rebuilt.revisionId,sha256:rebuilt.sha256};
+   carriedCourses.set(projectionRefKey(newRef),oldRef);
+  }
+ return {items,courses,carriedCourses};
+}
 
 export class ContentV2 {
  constructor(repository,admission,store) { Object.assign(this,{repository,admission,store}); }
@@ -266,11 +302,12 @@ export class ContentV2 {
  }
 
  async #finish(claims,q,action) {
-  const install=action==='install', publish=action==='publish';
-  if (!fields(q,'scope','operationId','planHash','transferReceiptId',...(install?['localCommit']:publish?['requestId','expectedRevision']:[])) ||
+  const install=action==='install', publish=action==='publish',cascade=publish&&q.schemaVersion===2;
+  if (!fields(q,'scope','operationId','planHash','transferReceiptId',...(install?['localCommit']:publish?['requestId','expectedRevision',...(cascade?['schemaVersion','expectedSnapshotId','cascadeHash']:[])]:[])) ||
    !v2Operation(q.operationId) || !sha(q.planHash) ||
    !(q.transferReceiptId===null || /^package-media:[a-f0-9]{64}$/.test(q.transferReceiptId)) ||
-   (publish && (!Number.isSafeInteger(q.expectedRevision) || q.expectedRevision<0 || !identifier(q.requestId)))) fail('V2_FINALIZE_INVALID',422);
+   (publish && (!Number.isSafeInteger(q.expectedRevision) || q.expectedRevision<0 || !identifier(q.requestId))) ||
+   (cascade&&(!revisionId(q.expectedSnapshotId)||!sha(q.cascadeHash)))) fail('V2_FINALIZE_INVALID',422);
   return this.repository.transaction(async db=>{
    const actor=await this.#actor(db,claims,!install),row=await this.#load(db,actor,q.operationId),p=row.payload;
    if (row.plan_hash!==q.planHash || (install?'download':'upload')!==p.direction || q.scope!==p.scope) fail('V2_PLAN_MISMATCH',409);
@@ -303,12 +340,21 @@ export class ContentV2 {
      await Promise.all(files.slice(i,i+4).map(file=>this.#available(db,p.scope,file,{checkStorage:true})));
     }
    }
-   let publicationHead;
+   let publicationHead,cascadeResult;
    if (publish) {
     const ready=await receipt(db,'v2-prepare:'+digest([owner(actor),p.operationId]));
     if (!ready || ready.payload?.planHash!==q.planHash || ready.payload.transferReceiptId!==q.transferReceiptId) fail('V2_PREPARATION_REQUIRED',409);
     if ((head?.catalogRevision??0)!==q.expectedRevision) fail('REVISION_CONFLICT',409);
-    publicationHead=await this.#publish(db,p,head,actor);
+    if(cascade){
+     if(head?.snapshotId!==q.expectedSnapshotId)fail('V2_HEAD_CHANGED',409);
+     await this.repository.assertCatalogProjectionWriter(db);
+     cascadeResult=await this.#reconstructCascade(db,actor,row,head);
+     if(cascadeResult.preview.cascadeHash!==q.cascadeHash)fail('V2_CASCADE_CHANGED',409);
+     await this.#stageMeta(db,p);
+     for(const entry of cascadeResult.courses)await this.assertCoursePins(db,cascadeResult.next,entry);
+     publicationHead=await this.repository.commitCatalogMutation(db,cascadeResult.next,head,cascadeResult.options);
+     if(!same(publicationHead,cascadeResult.predicted))fail('V2_CASCADE_CHANGED',409);
+    }else publicationHead=await this.#publish(db,p,head,actor);
    }
    const payload={source:'authoritative-sql',status:install?'INSTALLED':publish?'PUBLISHED':'VERIFIED',receiptId:key,
     operationId:p.operationId,planHash:q.planHash,pin:p.pin,transferReceiptId:q.transferReceiptId,
@@ -316,10 +362,13 @@ export class ContentV2 {
    if(publish&&p.projectionEditorial){
     const companion=await this.repository.readCatalogProjectionCompanion(db,publicationHead);
     if(!companion)fail('PROJECTION_COMPANION_REQUIRED',409);
+    if(cascadeResult&&!same(companion.head,cascadeResult.projectionHead))fail('V2_CASCADE_CHANGED',409);
     // Retain exact editorial/cover provenance independently of transient plan
     // lifecycle, in the existing immutable publication receipt.
     Object.assign(payload,{projectionHead:companion.head,projectionEditorial:p.projectionEditorial});
    }
+   if(cascadeResult)Object.assign(payload,{cascadeHash:q.cascadeHash,
+    cascade:{baseHead:head,affected:cascadeResult.preview.affected}});
    if (install && p.course) {
     const {previous,...current}=p.course,installation=installedKey(actor,current);
     await db.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[installation,digest(current),payload]);
@@ -330,19 +379,128 @@ export class ContentV2 {
    return payload;
   });
  }
- async #publish(db,p,head,actor) {
-  const snapshot=await this.#snapshot(db,head),old=snapshot.items.find(item=>item.contentId===p.pin.contentId);
-  if (old && !old.capsuleV2) fail('V2_LEGACY_ID_IN_USE',409);
-  if (old && old.revisionId===p.pin.revisionId && old.sha256===p.pin.sha256) return head;
-  if (snapshot.items.some(item=>item.dependencies.some(dep=>dep.contentId===p.pin.contentId))) fail('V2_ACTIVE_DEPENDENT',409);
+ #publicationItem(p,old){
   const pin=p.pin,metadata=metadataProjection(old),{metadataRevisionId,...rest}=metadata;
   const item={...ref(pin),title:p.meta.title,dependencies:[],capsuleV2:{closureHash:pin.closureHash,roots:p.meta.roots}};
-  if (metadataRevisionId!==undefined) Object.assign(item,rest,{metadataRevisionId:metadataRevision(p.scope,item,rest)});
+  if(metadataRevisionId!==undefined)Object.assign(item,rest,{metadataRevisionId:metadataRevision(p.scope,item,rest)});
+  return item;
+ }
+ async #stageMeta(db,p){
+  const pin=p.pin;
   await db.query(`INSERT INTO p22_stage26.v2_meta VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
    [p.scope,pin.contentId,pin.revisionId,pin.sha256,pin.closureHash,p.meta]);
   for (const file of p.meta.files) await db.query(`INSERT INTO p22_stage26.v2_blob_refs VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
    [p.scope,pin.contentId,pin.revisionId,file.sha256,file.byteLength]);
   await this.#meta(db,p.scope,pin);
+ }
+ async #cascadePreview(claims,q){
+  if(!fields(q,'scope','operationId','planHash','expectedSnapshotId','expectedRevision')||
+     !v2Operation(q.operationId)||!sha(q.planHash)||!revisionId(q.expectedSnapshotId)||
+     !Number.isSafeInteger(q.expectedRevision)||q.expectedRevision<1)fail('V2_CASCADE_INVALID',422);
+  return this.repository.transaction(async db=>{
+   const actor=await this.#actor(db,claims,true);
+   const row=await this.#load(db,actor,q.operationId);
+   if(row.plan_hash!==q.planHash||row.payload.scope!==q.scope)fail('V2_PLAN_MISMATCH',409);
+   const head=await this.#head(db,q.scope,{lock:true,expected:q.expectedSnapshotId});
+   if(!head||head.catalogRevision!==q.expectedRevision)fail('REVISION_CONFLICT',409);
+   await this.#stillCurrent(db,row);
+   return (await this.#reconstructCascade(db,actor,row,head)).preview;
+  });
+ }
+ // Read-only reconstruction shared by preview and the protected publish.
+ // Only canonical program -> exact course edges are currently reconstructible
+ // across catalog entries. Any other affected capsule stops the entire effect.
+ async #reconstructCascade(db,actor,row,head){
+  const p=row.payload,source=p.projectionEditorial;
+  if(!this.repository.r1||actor.product!=='MASTER'||!publisher(actor.role)||
+     p.direction!=='upload'||!source||!head||p.snapshotId!==head.snapshotId)
+   fail('V2_CASCADE_AUTHORITY_REQUIRED',403);
+  const current=await this.repository.readCatalogProjectionCompanion(db,head);
+  if(!current||current.head.snapshotId!==source.expectedProjectionId)fail('PROJECTION_BASE_CHANGED',409);
+  const transferReceiptId=p.transfer?packageMediaReceiptKey(actor,p.operationId):null;
+  if(p.transfer){
+   const closed=await receipt(db,transferReceiptId);
+   if(closed?.fingerprint!==p.transfer.manifestHash||!same(closed.payload,
+    {receiptId:transferReceiptId,operationId:p.operationId,manifestHash:p.transfer.manifestHash,
+     direction:'upload',files:p.missing.length,verified:true}))fail('V2_TRANSFER_RECEIPT_REQUIRED',409);
+  }
+  const prepareKey='v2-prepare:'+digest([owner(actor),p.operationId]);
+  const ready=await receipt(db,prepareKey);
+  const prepareBody={scope:p.scope,operationId:p.operationId,planHash:row.plan_hash,transferReceiptId};
+  if(!ready||ready.fingerprint!==digest(prepareBody)||!same(ready.payload,
+   {source:'authoritative-sql',status:'VERIFIED',receiptId:prepareKey,
+    operationId:p.operationId,planHash:row.plan_hash,pin:p.pin,transferReceiptId}))
+   fail('V2_PREPARATION_REQUIRED',409);
+  const snapshot=await this.#snapshot(db,head),old=snapshot.items.find(i=>i.contentId===p.pin.contentId);
+  if(!old?.capsuleV2||old.revisionId===p.pin.revisionId)fail('V2_ACTIVE_DEPENDENT',409);
+  const oldPin={...ref(old),closureHash:old.capsuleV2.closureHash};
+  const oldMeta=await this.#meta(db,p.scope,oldPin);
+  const verified=inspectMeta(p.scope,p.pin.contentId,{title:p.meta.title,manifest:p.meta.manifest,files:p.meta.files});
+  if(!same(verified.pin,p.pin)||!same(verified.payload,p.meta))fail('V2_PLAN_INTEGRITY',409);
+  const affected=cascadeAffectedRoots(current.snapshot,p.pin.contentId,
+   capsuleProjectionFacts(oldMeta.manifest,oldMeta.files),capsuleProjectionFacts(p.meta.manifest,p.meta.files));
+  const replacement=this.#publicationItem(p,old);
+  const {items,courses,carriedCourses}=rebuildCascadeCourses(snapshot,old,replacement,affected,head.catalogRevision+1);
+  const next={...snapshot,catalogRevision:head.catalogRevision+1,
+   createdAt:new Date(this.repository.clock()*1000).toISOString(),items};
+  validateSnapshot(next);
+  parseProjectionEditorial(source.editorial);
+  const verifiedCovers=await this.repository.projectionEditorialCovers(db,actor,source.editorial);
+  const facts=await this.repository.catalogProjectionSources(db,next,{cardModels:true,preparedMeta:p.meta});
+  const cards=qualifiedProjectionSource(snapshot,next,facts,current.snapshot,source.editorial,
+   current.snapshot.categories,verifiedCovers,carriedCourses);
+  const nextHash=digest(next),predicted={scope:next.scope,catalogRevision:next.catalogRevision,
+   snapshotId:'sha256-'+nextHash,snapshotHash:nextHash,schemaVersion:1,createdAt:next.createdAt};
+  const companion=buildCatalogProjectionV2(predicted,next,facts,cards);
+  await this.repository.assertProjectionRegisteredMedia(db,companion.snapshot.files);
+  // Current and candidate canonical package pins plus all registered
+  // descriptors, not invented course/model ROOT keys.
+  const priorFacts=await this.repository.catalogProjectionSources(db,snapshot);
+  await this.repository.assertProjectionPublicationPins(db,snapshot,head,current.head,priorFacts,
+   {coverFiles:current.snapshot.files.filter(f=>f.mime.startsWith('image/'))});
+  await this.repository.assertProjectionPublicationPins(db,next,head,companion.head,facts,cards);
+  const files=new Map(p.meta.files.map(f=>[f.sha256,f]));
+  for(const course of courses)for(const step of course.course.programs){
+   const meta=step.pin.contentId===p.pin.contentId?p.meta:await this.#meta(db,p.scope,step.pin);
+   for(const f of meta.files){
+    if(files.has(f.sha256)&&!same(files.get(f.sha256),f))fail('V2_BLOB_DESCRIPTOR_CONFLICT',409);
+    files.set(f.sha256,f);
+   }
+  }
+  const required=[...files.values()];
+  for(let i=0;i<required.length;i+=4)
+   await Promise.all(required.slice(i,i+4).map(f=>this.#available(db,p.scope,f,{checkStorage:true})));
+  const affectedPins=affected.map(i=>{
+   const target=facts.items.find(x=>x.contentId===i.contentId);
+   if(!target)fail('V2_ACTIVE_DEPENDENT',409);
+   return {type:i.node.type,logicalId:i.node.logicalId,oldPin:i.node,newPin:target.node};
+  });
+  const preview={source:'authoritative-sql',baseHead:head,replacementPin:p.pin,affected:affectedPins};
+  // Time is not an editorial input. Bind the complete canonical item and
+  // projection content, prior exact companion, actor and immutable plan.
+  const cascadeHash=digest({preview,planHash:row.plan_hash,actor:owner(actor),
+   projectionId:current.head.snapshotId,items:next.items,nodes:companion.snapshot.nodes,
+   files:companion.snapshot.files,categories:companion.snapshot.categories,
+   vitrineConfig:companion.snapshot.vitrineConfig,configRevision:companion.snapshot.configRevision});
+  return {preview:{...preview,cascadeHash},next,courses,predicted,projectionHead:companion.head,options:{
+   editorial:source.editorial,expectedProjectionId:source.expectedProjectionId,verifiedCovers,carriedCourses}};
+ }
+ async #publish(db,p,head,actor) {
+  const snapshot=await this.#snapshot(db,head),old=snapshot.items.find(item=>item.contentId===p.pin.contentId);
+  if (old && !old.capsuleV2) fail('V2_LEGACY_ID_IN_USE',409);
+  if (old && old.revisionId===p.pin.revisionId && old.sha256===p.pin.sha256) return head;
+  if (snapshot.items.some(item=>item.dependencies.some(dep=>dep.contentId===p.pin.contentId))) fail('V2_ACTIVE_DEPENDENT',409);
+  if(old&&head&&this.repository.r1){
+   const current=await this.repository.readCatalogProjectionCompanion(db,head);
+   if(current){
+    const oldMeta=await this.#meta(db,p.scope,{...ref(old),closureHash:old.capsuleV2.closureHash});
+    const affected=cascadeAffectedRoots(current.snapshot,p.pin.contentId,
+     capsuleProjectionFacts(oldMeta.manifest,oldMeta.files),capsuleProjectionFacts(p.meta.manifest,p.meta.files));
+    if(affected.some(i=>i.contentId!==p.pin.contentId))fail('V2_ACTIVE_DEPENDENT',409);
+   }
+  }
+  const item=this.#publicationItem(p,old);
+  await this.#stageMeta(db,p);
   const next={schemaVersion:1,scope:p.scope,catalogRevision:(head?.catalogRevision??0)+1,
    createdAt:new Date(this.repository.clock()*1000).toISOString(),items:old?snapshot.items.map(x=>x===old?item:x):[...snapshot.items,item]};
   validateSnapshot(next);
@@ -385,6 +543,7 @@ export class ContentV2 {
   if (q.scope!==packageScope) fail('SCOPE_DENIED',403);
   try {
    if (['upload-plan','download-plan','course-admit'].includes(action)) return await this.#plan(claims,q,action==='upload-plan'?'upload':'download',action==='course-admit');
+   if(action==='cascade-preview')return await this.#cascadePreview(claims,q);
    return await this.#finish(claims,q,action);
   } catch (error) {if (serial(error)) fail('V2_CONCURRENT_WRITE',409);throw error;}
  }

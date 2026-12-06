@@ -255,7 +255,7 @@ export class PostgresRepository {
  // Before first qualified v2 publication legacy v1 remains unchanged. Once
  // a companion exists, it must never be dropped on a subsequent mutation.
  // This is a source binding, not permission to seed or serve a v2 catalog.
- async commitCatalogMutation(c,snapshot,expectedBaseHead,{edit=null,editorial=null,expectedProjectionId=undefined,verifiedCovers=new Map()}={}) {
+ async commitCatalogMutation(c,snapshot,expectedBaseHead,{edit=null,editorial=null,expectedProjectionId=undefined,verifiedCovers=new Map(),carriedCourses=new Map()}={}) {
   const old=(await c.query('SELECT version,payload FROM p22_stage26.heads WHERE scope=$1 FOR UPDATE',[snapshot.scope])).rows[0];
   if(expectedBaseHead===undefined||digest(old?.payload??null)!==digest(expectedBaseHead)||
      old&&Number(old.version)!==old.payload.catalogRevision||
@@ -279,7 +279,7 @@ export class PostgresRepository {
   const facts=await this.catalogProjectionSources(c,snapshot,{cardModels:qualified});
   const source=qualified?qualifiedProjectionSource(previous,snapshot,facts,prior?.snapshot??null,
    editorial??{cards:edit.cards,coverBindings:edit.coverBindings},
-   prior?.snapshot.categories??edit.categories,verifiedCovers):
+   prior?.snapshot.categories??edit.categories,verifiedCovers,carriedCourses):
    projectionMetadataSource(previous,snapshot,facts,prior.snapshot,edit,verifiedCovers);
   // Known existing deny keys must be checked under the existing R1 writer
   // fence. Unknown course/nested-node disclosure is separately held at read;
@@ -337,13 +337,17 @@ export class PostgresRepository {
  // C-B A1 internal candidate. Caller retains qualified producer authority
  // and the existing serializable transaction. Raw commit is used exactly
  // once below, not recursively through the public mutation coordinator.
- async catalogProjectionSources(c,snapshot,{cardModels=false}={}) {
+ async catalogProjectionSources(c,snapshot,{cardModels=false,preparedMeta=null}={}) {
   const metas=new Map();
   for(const item of snapshot.items){
    if(item.course)continue;
    if(!item.capsuleV2)fail('PROJECTION_SOURCE_UNRESOLVED',409);
    const pin=[snapshot.scope,item.contentId,item.revisionId];
-   const row=(await c.query('SELECT sha256,closure_hash,payload FROM p22_stage26.v2_meta WHERE scope=$1 AND content_id=$2 AND revision_id=$3',pin)).rows[0];
+   // Only the read-only cascade reconstruction may supply its verified
+   // prepared META. Commit re-reads the actual immutable SQL row.
+   const prepared=preparedMeta?.contentId===item.contentId;
+   const row=prepared?{sha256:digest(preparedMeta),closure_hash:preparedMeta.closureHash,payload:preparedMeta}:
+    (await c.query('SELECT sha256,closure_hash,payload FROM p22_stage26.v2_meta WHERE scope=$1 AND content_id=$2 AND revision_id=$3',pin)).rows[0];
    if(!row||row.sha256!==item.sha256||row.closure_hash!==item.capsuleV2.closureHash||
       digest(row.payload)!==row.sha256)fail('PROJECTION_META_INTEGRITY',409);
    const m=row.payload;
@@ -351,10 +355,17 @@ export class PostgresRepository {
    if(digest(verified.payload)!==digest(m)||verified.pin.revisionId!==item.revisionId||
       verified.pin.sha256!==item.sha256||verified.pin.closureHash!==row.closure_hash)
     fail('PROJECTION_META_INTEGRITY',409);
-   const refs=(await c.query('SELECT r.sha256,r.byte_length,b.mime,b.byte_length AS blob_length,b.lease FROM p22_stage26.v2_blob_refs r JOIN p22_stage26.v2_blobs b ON b.scope=r.scope AND b.sha256=r.sha256 WHERE r.scope=$1 AND r.content_id=$2 AND r.revision_id=$3 ORDER BY r.sha256',pin)).rows;
-   if(refs.some(r=>r.lease||Number(r.blob_length)!==Number(r.byte_length))||
-      digest(refs.map(r=>({sha256:r.sha256,byteLength:Number(r.byte_length),mime:r.mime})))!==digest(m.files))
-    fail('PROJECTION_META_INTEGRITY',409);
+   if(!prepared){
+    const refs=(await c.query('SELECT r.sha256,r.byte_length,b.mime,b.byte_length AS blob_length,b.lease FROM p22_stage26.v2_blob_refs r JOIN p22_stage26.v2_blobs b ON b.scope=r.scope AND b.sha256=r.sha256 WHERE r.scope=$1 AND r.content_id=$2 AND r.revision_id=$3 ORDER BY r.sha256',pin)).rows;
+    if(refs.some(r=>r.lease||Number(r.blob_length)!==Number(r.byte_length))||
+       digest(refs.map(r=>({sha256:r.sha256,byteLength:Number(r.byte_length),mime:r.mime})))!==digest(m.files))
+     fail('PROJECTION_META_INTEGRITY',409);
+   }else for(const f of m.files){
+    const blob=(await c.query('SELECT byte_length,mime,lease FROM p22_stage26.v2_blobs WHERE scope=$1 AND sha256=$2',
+     [snapshot.scope,f.sha256])).rows[0];
+    if(!blob||blob.lease||Number(blob.byte_length)!==f.byteLength||blob.mime!==f.mime)
+     fail('PROJECTION_MEDIA_UNREGISTERED',409);
+   }
    for(const f of m.files){
     const alias=blobFile(f);
     const stored=(await c.query('SELECT drive_file_id FROM p22_stage26.published_media WHERE content_id=$1 AND revision_id=$2 AND sha256=$3 AND byte_length=$4 AND mime=$5',

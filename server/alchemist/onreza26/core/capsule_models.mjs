@@ -426,3 +426,45 @@ export function capsuleProjectionCardModels(manifest,descriptors){
    description:model.description??'',durationMs:ref.type==='track'?model.durationMs:null};
  });
 }
+
+// C-B/B: exact reverse closure over the already verified current companion.
+ // No logical-id-only substitution and no assumption that a model digest is
+ // a package ROOT hash. The caller must reconstruct every affected root.
+export function cascadeAffectedRoots(current,contentId,oldFacts,newFacts){
+ const hold=()=>fail('V2_ACTIVE_DEPENDENT',409);
+ const logical=r=>JSON.stringify([r.type,r.logicalId]);
+ if(oldFacts.roots.length!==1||newFacts.roots.length!==1)hold();
+ const oldRoot=projectionRef(oldFacts.roots[0]),newRoot=projectionRef(newFacts.roots[0]);
+ if(logical(oldRoot)!==logical(newRoot)||projectionKey(oldRoot)===projectionKey(newRoot))hold();
+ const oldNodes=new Map(oldFacts.nodes.map(n=>[projectionKey(n.ref),n]));
+ const newNodes=new Map(newFacts.nodes.map(n=>[projectionKey(n.ref),n]));
+ const currentNodes=new Map(current.nodes.map(n=>[projectionKey(n.ref),n]));
+ const selected=current.items.find(i=>i.contentId===contentId);
+ if(!selected||projectionKey(selected.node)!==projectionKey(oldRoot))hold();
+ const reverse=new Map(),seen=new Set(),pending=[];
+ for(const n of current.nodes)for(const d of n.dependencies){
+  const k=projectionKey(d);
+  if(!currentNodes.has(k))hold();
+  if(!reverse.has(k))reverse.set(k,new Set());
+  reverse.get(k).add(projectionKey(n.ref));
+ }
+ for(const [k,n] of oldNodes){
+  const observed=currentNodes.get(k);
+  if(!observed||digest({ref:observed.ref,dependencies:observed.dependencies,fileSha256:observed.fileSha256})!==digest(n))hold();
+  if(!newNodes.has(k))pending.push(k);
+ }
+ // Different live revisions of the same introduced identity are ambiguous
+ // unless they belong to the exact selected old closure.
+ const introduced=new Set(newFacts.nodes.filter(n=>!oldNodes.has(projectionKey(n.ref))).map(n=>logical(n.ref)));
+ for(const n of current.nodes)if(introduced.has(logical(n.ref))&&!oldNodes.has(projectionKey(n.ref))&&!newNodes.has(projectionKey(n.ref)))hold();
+ while(pending.length){
+  const k=pending.pop();
+  if(seen.has(k))continue;
+  seen.add(k);
+  if(seen.size>4096)hold();
+  for(const parent of reverse.get(k)??[])pending.push(parent);
+ }
+ const affected=current.items.filter(i=>seen.has(projectionKey(i.node)));
+ if(!affected.some(i=>i.contentId===contentId))hold();
+ return affected;
+}

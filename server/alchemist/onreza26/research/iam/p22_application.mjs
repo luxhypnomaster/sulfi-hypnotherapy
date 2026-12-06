@@ -28,6 +28,7 @@ for(const a of ['capabilities','upload-plan','download-plan','course-admit','pre
  const write=['upload-plan','prepare','publish'].includes(a);
  add('content/v2/'+a,'content',a,write?'admin':'ordinary',write,a==='upload-plan'?2*1024*1024:32768);
 }
+add('content/v2/cascade-preview','content','cascade-preview','admin',false,32768);
 for(const a of ['submit','status','run'])add('capsules/v2/'+a,'capsule',a,'admin');
 for(const a of ['admit','status','cancel','file'])add('transfer/'+a,'transfer',a,'mixed',a==='admit'?'upload':false);
 for(const a of packageMediaRoutes){
