@@ -1,0 +1,92 @@
+// Runtime wiring only. Secrets and verified provider/evidence references are
+// supplied by the existing protected executor in the private GAS properties.
+// No public configuration setter and no request-controlled credentials.
+const fail=code=>{throw Error(code);};
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(x);
+const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
+const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.prototype.hasOwnProperty.call(v,x));
+const documentId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4',parentId='0ABrLaZRM6rT6Uk9PVA';
+const backupFolderId='1WwvrZWNmldIB6zQG67cVxdxH4B-_-_gc';
+const scriptId='1810esAOGDfsUf6EYdT9y7uY5_v0dzBmb5YSfwPZkxtZJsKw_ByEre0Vc';
+export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,verifyMachineIdentity,initialConfig,primitives,clock=()=>Date.now()}){
+ if(ScriptApp.getScriptId()!==scriptId||!sha(sourceSha)||typeof verifyMachineIdentity!=='function'||
+   [storePort?.get,storePort?.sha256,primitives?.verifyKey].some(f=>typeof f!=='function'))fail('GAS7_BINDING_REQUIRED');
+ function property(name){const raw=storePort.get(name);if(raw===null)return null;try{return JSON.parse(raw);}catch{fail('GAS7_PRIVATE_CONFIG_INVALID');}}
+ const c=property('gas7.mvp.profile.v1'),p=c?.profile,a=p?.authority;
+ const owner=storePort.get('ALCHEMIST_OWNER_SUB'),aud=storePort.get('ALCHEMIST_GOOGLE_WEB_CLIENT_ID');
+ if(!exact(c,['version','sourceSha','profile','providerRead','providerWrite'])||c.version!==1||c.sourceSha!==sourceSha||
+    p?.mode!=='MVP_MANUAL'||!id(owner)||a?.ownerSubject!==owner||!aud||p.googleAudience!==aud||
+    a.documentId!==documentId||a.parentId!==parentId||!id(a.ownerPermissionId)||
+    !(a.readerPermissionId===null||id(a.readerPermissionId))||a.readerPermissionId===a.ownerPermissionId||
+    ![a.scope,a.epoch,p.r1Environment,p.r1Audience,p.serverId,p.environment,p.targetRef,p.effectMachineSubject].every(id)||
+    typeof p.effectMachineAudience!=='string'||!p.effectMachineAudience||p.effectMachineSubject===owner||
+    !uuid(p.environmentId)||p.provider?.environmentId!==p.environmentId||!uuid(p.provider?.projectId)||
+    !uuid(p.provider?.serviceId)||!uuid(p.provider?.sourceId))fail('GAS7_BINDING_REQUIRED');
+ function providerKey(kind){
+  const m=kind==='read'?c.providerRead:c.providerWrite;
+  if(!m)return null;
+  const token=storePort.get('gas7.mvp.provider.'+kind+'.v1');
+  if(!exact(m,['projectId','environmentId','permissions','credentialSha256','evidenceRef','validUntil'])||
+    m.projectId!==p.provider.projectId||m.environmentId!==p.environmentId||
+    !id(m.evidenceRef)||!Number.isSafeInteger(m.validUntil)||m.validUntil<=clock()||
+    typeof token!=='string'||!/^nrz_[A-Za-z0-9]{32}$/.test(token)||!sha(m.credentialSha256)||
+    storePort.sha256(token)!==m.credentialSha256||!Array.isArray(m.permissions)||
+    new Set(m.permissions).size!==m.permissions.length)return null;
+  const allowed=kind==='read'?['deployments.read','projects.read']:['deployments.read','projects.read','deployments.write'];
+  if(m.permissions.some(x=>!allowed.includes(x))||!m.permissions.includes(kind==='read'?'deployments.read':'deployments.write'))return null;
+  if(kind==='write'&&(token===storePort.get('gas7.mvp.provider.read.v1')||!providerKey('read')))return null;
+  return {token,permissions:[...m.permissions]};
+ }
+ function readProviderCredential(){return providerKey('read');}
+ function admitProviderRead({environmentId,targetRef,credential,noWake}){
+  const k=providerKey('read');
+  // The protected evidenceRef must name actual provider key metadata.
+  // Read only the pinned existing serving endpoint; no no-wake boolean supplied by client.
+  return !!k&&environmentId===p.environmentId&&targetRef===p.targetRef&&noWake===true&&
+    credential?.token===k.token&&JSON.stringify(credential.permissions)===JSON.stringify(k.permissions);
+ }
+ function admitBootstrap(record,proof){
+  const pin=property('gas7.mvp.bootstrap.v1');
+  if(!exact(pin,['version','sourceSha','documentId','scope','epoch','ownerSubject','recordDigest','verificationRef'])||
+    pin.version!==1||pin.sourceSha!==sourceSha||pin.documentId!==documentId||pin.scope!==a.scope||pin.epoch!==a.epoch||
+    pin.ownerSubject!==owner||!sha(pin.recordDigest)||!id(pin.verificationRef)||
+    storePort.sha256(JSON.stringify(record))!==pin.recordDigest||
+    !initialConfig||initialConfig.ownerSubject!==owner||!initialConfig.ciAudience||
+    !exact(proof,['credential'])||verifyMachineIdentity(proof.credential,owner,initialConfig.ciAudience)!==owner)return false;
+  // Pin is established only from actual verified OWNER / R1 attestation and PoP
+  // in the protected executor. Never infer enrollment from a bearer or SQL.
+  // Restrict genesis to the verified owner and its verified MASTER devices.
+  const x=record.authority;
+  if(x.accounts.length!==1||x.accounts[0].subject!==owner||x.accounts[0].role!=='OWNER'||x.accounts[0].blocked||
+    !x.installations.length||x.installations.some(d=>d.product!=='MASTER'||d.deviceMode!=='PERSONAL'||d.blocked||
+     d.verificationMethod!=='ANDROID_KEY_ATTESTATION_V1'||!primitives.verifyKey(d.publicKeySpki,d.keyFingerprint))||
+    x.links.length!==x.installations.length||x.links.some(l=>l.uid!==x.accounts[0].uid||l.status!=='ACTIVE'||
+     l.product!=='MASTER'||l.deviceMode!=='PERSONAL')||
+    x.installations.some(d=>!x.links.some(l=>l.iid===d.iid)))return false;
+  return true;
+ }
+ function readVerifiedBackupStatus({targetRef,now}){
+  // This is a protected projection of the existing D1-P archive/ledger
+  // receipt after real decrypt/integrity readback and rollback qualification.
+  // No HTTP writer, no synthetic receipt; absent or expired evidence -> UNKNOWN.
+  const b=property('gas7.mvp.backupReceipt.v1'),r=b?.reference;
+  if(!exact(b,['version','targetRef','scope','epoch','folderId','backupId','reference','ledgerRef','readbackRef','rollbackRef','observedAt','validUntil'])||
+    b.version!==1||targetRef!==p.targetRef||b.targetRef!==targetRef||b.scope!==a.scope||b.epoch!==a.epoch||b.folderId!==backupFolderId||
+    typeof b.backupId!=='string'||!/^backup-[a-f0-9]{64}$/.test(b.backupId)||
+    !r||!id(r.id)||!sha(r.sha256)||!sha(r.manifestHash)||!Number.isSafeInteger(r.bytes)||r.bytes<1||
+    ![b.ledgerRef,b.readbackRef,b.rollbackRef].every(id)||!Number.isSafeInteger(b.observedAt)||
+    !Number.isSafeInteger(b.validUntil)||b.observedAt>now||b.validUntil<=now)return null;
+  // Read back current private archive and parent metadata without contacting P22.
+  const fields='id,mimeType,parents,trashed,ownedByMe,shared,owners(permissionId),sha256Checksum,size';
+  const f=Drive.Files.get(backupFolderId,{fields}),o=Drive.Files.get(r.id,{fields});
+  const priv=v=>v?.trashed===false&&v.ownedByMe===true&&v.shared===false&&
+    v.owners?.length===1&&v.owners[0].permissionId===a.ownerPermissionId;
+  if(!priv(f)||f.id!==backupFolderId||f.mimeType!=='application/vnd.google-apps.folder'||f.parents?.length!==1||f.parents[0]!==parentId||
+    !priv(o)||o.id!==r.id||o.parents?.length!==1||o.parents[0]!==backupFolderId||
+    o.sha256Checksum!==r.sha256||String(o.size)!==String(r.bytes))return null;
+  return {targetRef,verified:true,state:'PASS',observedAt:b.observedAt,validUntil:b.validUntil};
+ }
+ return Object.freeze({sourceSha,profile:p,admitBootstrap,readProviderCredential,admitProviderRead,readVerifiedBackupStatus,
+   manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
+}

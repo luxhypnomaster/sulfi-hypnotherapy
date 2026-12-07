@@ -88,6 +88,7 @@ export function buildMvpOverlay(sourceSha){
     +moduleSource('gas7-effect-protocol.mjs','Gas7EffectProtocol',[],['createGas7EffectState'])
     +moduleSource('gas7-master-proof.mjs','Gas7MasterProof',[],['createGas7MasterProof','createGas7ProofPrimitives'])
     +moduleSource('gas7-enrollment-offers.mjs','Gas7EnrollmentOffers',[],['createGas7EnrollmentOffers'])
+    +moduleSource('mvp-private-bindings.mjs','Gas7MvpBindings',[],['createGas7PrivateBindings'])
     +moduleSource('mvp-manual-runtime.mjs','Gas7MvpManual',[
       ["import {createCoordinatorCore} from './core.mjs';","const {createCoordinatorCore}=Gas7Core;"],
       ["import {createSnapshotStore} from './storage.mjs';","const {createSnapshotStore}=Gas7Storage;"],
@@ -106,7 +107,7 @@ export function buildMvpOverlay(sourceSha){
       ["import {createGas7EnrollmentOffers} from './gas7-enrollment-offers.mjs';","const {createGas7EnrollmentOffers}=Gas7EnrollmentOffers;"]
     ],['createMvpGasRuntime']);
   const bridge='var GAS7_MVP_SOURCE = '+JSON.stringify(sourceSha)+';\n'+
-    'function gas7MvpRuntime_(){if(typeof gas7MvpPrivateBindings_!=="function")throw Error("GAS7_BINDING_REQUIRED");var b=gas7MvpPrivateBindings_();if(!b||b.sourceSha!==GAS7_MVP_SOURCE)throw Error("GAS7_BINDING_REQUIRED");var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});return Gas7MvpRuntime.createMvpGasRuntime(Object.assign({},b,{Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:port,proofPrimitives:Gas7MasterProof.createGas7ProofPrimitives(Object.assign({Utilities:Utilities,nonceSeed:b.nonceSeed},AlchemistRsa.gas7ProofCrypto())),verifyGoogle:AlchemistJwt.verifyR1Identity,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity}));}\n'+
+    'function gas7MvpRuntime_(){var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});var primitives=Gas7MasterProof.createGas7ProofPrimitives(Object.assign({Utilities:Utilities,nonceSeed:port.get("gas7.mvp.nonceSeed.v1")},AlchemistRsa.gas7ProofCrypto()));var b=Gas7MvpBindings.createGas7PrivateBindings({storePort:port,ScriptApp:ScriptApp,Drive:Drive,sourceSha:GAS7_MVP_SOURCE,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity,initialConfig:typeof AlchemistInitialConfig==="undefined"?null:AlchemistInitialConfig,primitives:primitives});return Gas7MvpRuntime.createMvpGasRuntime(Object.assign({},b,{Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:port,proofPrimitives:primitives,verifyGoogle:AlchemistJwt.verifyR1Identity,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity}));}\n'+
     'function gas7MvpStatus_(r){try{return gas7MvpRuntime_().dispatch(r);}catch(_){return {ok:false,status:503,error:{code:"GAS7_BINDING_REQUIRED"}};}}\n';
   // Legacy vendor is an IIFE: its KJUR/KEYUTIL are not GAS globals.
   // Replace only the adapter return; keep the pinned upstream bytes unchanged.

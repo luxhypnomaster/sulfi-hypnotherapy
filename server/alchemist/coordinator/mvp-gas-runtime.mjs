@@ -87,7 +87,14 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     return plan.changed&&canonical(plan.authority)===canonical(next.authority);
   }
   const authority=createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,
-    profile:profile.authority,normalizeAuthority:codec.normalizeAuthority,admitBootstrap,admitMutation});
+    profile:profile.authority,normalizeAuthority:codec.normalizeAuthority,admitBootstrap:(record,proof)=>{
+      if(admitBootstrap(record,proof)!==true)return false;
+      // This callback runs under the virgin Docs authority lock. Initialize
+      // the common fence before publishing ACTIVE; no separate partial-open window.
+      if(storePort.get('gas7.iam.effect.v1')===null)effect.initialize();
+      else{const s=effect.read();if(s.active!==null||s.last!==null)fail('COMMON_EFFECT_BOOTSTRAP_NOT_VIRGIN');}
+      return true;
+    },admitMutation});
   // Actual verifier must establish identity/device/proof (never a role boolean).
   // Role, scope and generations are rederived from the current external record.
   function readActor(credential,ctx,current){return checkedActor(current,verifyMaster({credential,context:ctx,current}));}
@@ -194,7 +201,13 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     const q=request.parameters,proof={credential:request.credential,stepUp:null};
     try{
       let result;
-      if(request.operation==='gas7.masterChallenge'&&exact(q,['targetRef','uid','iid','actionHash']))
+      if(request.operation==='gas7.bootstrap'&&exact(q,['targetRef','record']))
+        result=authority.initialize(q.record,{credential:request.credential});
+      else if(request.operation==='gas7.queueInitialize'&&exact(q,['targetRef'])){
+        if(!manual)return unavailable();
+        manual.initializeQueue(proof);result={state:'INITIALIZED'};
+      }
+      else if(request.operation==='gas7.masterChallenge'&&exact(q,['targetRef','uid','iid','actionHash']))
         result=authority.withCurrent(current=>proofPort.issue(current,q));
       else if(request.operation==='gas7.effectClaim'&&exact(q,['targetRef','operationId','binding'])){
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
@@ -248,10 +261,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     initializeManualQueue:proof=>{if(!manual)fail('MANUAL_BINDING_REQUIRED');return manual.initializeQueue(proof);},
     // INTERNAL ONLY: bootstrap and mutation each check the actual proof and CAS in authority.
     // No HTTP mapping until the exact R1 proof contract is bound.
-    initializeAuthority:(record,proof)=>{
-      const receipt=authority.initialize(record,proof);
-      authority.withCurrent(()=>effect.initialize());return receipt;
-    },
+    initializeAuthority:(record,proof)=>authority.initialize(record,proof),
     replaceAuthority:(expectedDigest,record,proof)=>authority.replace(expectedDigest,record,proof),
     withCurrentAuthority:fn=>authority.withCurrent(fn)});
 }
