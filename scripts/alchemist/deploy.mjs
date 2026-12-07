@@ -13,6 +13,9 @@ function abort(code){console.error(code);process.exit(78);}
 // Once the approved GAS7 source is integrated, the old GAS6 mutating route
 // must never run by default. Exact protected approval is mandatory.
 const gas7SourcePresent=existsSync(new URL('../../server/alchemist/coordinator/mvp-private-bindings.mjs',import.meta.url));
+if(!process.env.CLASPRC_JSON)abort('AUTH_PENDING: GITHUB_SECRET_MISSING');
+if(readiness.fullSourceVerified!==true)abort('DEPLOY_BLOCKED: FULL_SOURCE_NOT_VERIFIED; no credentials written and no project created');
+if(process.env.GITHUB_EVENT_NAME!=='workflow_dispatch'||process.env.GITHUB_REF!=='refs/heads/main'||process.env.GITHUB_REPOSITORY!=='luxhypnomaster/sulfi-hypnotherapy')abort('TRUSTED_MAIN_REQUIRED');
 let gas7Approval=null;
 if(process.env.GAS7_MVP_DEPLOY_APPROVAL){
  try{gas7Approval=JSON.parse(process.env.GAS7_MVP_DEPLOY_APPROVAL);}catch{abort('GAS7_MVP_APPROVAL_INVALID');}
@@ -20,9 +23,6 @@ if(process.env.GAS7_MVP_DEPLOY_APPROVAL){
 }
 if(gas7SourcePresent&&!gas7Approval)abort('GAS7_MVP_DEPLOY_APPROVAL_REQUIRED');
 if(!gas7SourcePresent&&gas7Approval)abort('GAS7_MVP_SOURCE_REQUIRED');
-if(!process.env.CLASPRC_JSON)abort('AUTH_PENDING: GITHUB_SECRET_MISSING');
-if(readiness.fullSourceVerified!==true)abort('DEPLOY_BLOCKED: FULL_SOURCE_NOT_VERIFIED; no credentials written and no project created');
-if(process.env.GITHUB_EVENT_NAME!=='workflow_dispatch'||process.env.GITHUB_REF!=='refs/heads/main'||process.env.GITHUB_REPOSITORY!=='luxhypnomaster/sulfi-hypnotherapy')abort('TRUSTED_MAIN_REQUIRED');
 const temp=process.env.RUNNER_TEMP;if(!temp)abort('RUNNER_TEMP_REQUIRED');
 const tool=resolve(temp,'clasp-tool/node_modules/@google/clasp'),cli=resolve(temp,'clasp-tool/node_modules/.bin/clasp'),work=resolve(temp,'alchemist-deployment'),credential=resolve(temp,'alchemist.clasprc.json');
 mkdirSync(work,{recursive:true,mode:0o700});
