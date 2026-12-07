@@ -15,6 +15,7 @@ import 'p22_catalog_metadata.dart';
 import 'p22_metadata_journal.dart';
 import 'p22_maintenance.dart';
 import 'p22_r1_wire.dart';
+import 'gas7_passive_client.dart';
 import 'diary_api.dart';
 
 typedef P22MetadataCatalog = ({Map<String, dynamic> head, List<Map<String, dynamic>> items});
@@ -104,6 +105,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
     DiaryRequest? request,
     this.requireNetworkLease,
     this.r1Credentials,
+    this.gas7Roles,
     DateTime Function()? clock,
   }) : _request = request ?? _sendHttp,
        _clock = clock ?? DateTime.now;
@@ -116,6 +118,12 @@ class P22StagingClient implements CatalogSnapshotTransport {
     _ => throw const FormatException('IAM_R1_PRODUCT_REQUIRED'),
   };
   final P22R1Credentials? r1Credentials;
+  final Gas7PassiveClient? Function()? gas7Roles;
+  Gas7PassiveClient _roleClient(){
+    final gas=gas7Roles?.call();
+    if(gas==null||!gas.allowed())throw AlchemistFailure.server(503,'GAS7_ROLE_BINDING_REQUIRED');
+    return gas;
+  }
 
   // B4 source-only: joint runtime/authority admission remains separate.
   static const projectionEffectsEnabled = false;
@@ -690,6 +698,16 @@ class P22StagingClient implements CatalogSnapshotTransport {
     if (result['source'] != 'authoritative-sql') {
       throw const FormatException('P22_ADMIN_V1_DETAIL');
     }
+    // Keep SQL installation diagnostics, but never present its role projection
+    // as current authority in the R1 role editor.
+    if(r1Enabled&&iamWritesEnabled&&detail==P22AdminDetail.lookup&&result['account'] is Map){
+      final local=P22IamAccount(result['account'] as Map);
+      final binding=_backupBinding(),gas=_roleClient();
+      final current=await _readGas7Role(gas,binding,local.accountId);
+      _check(binding);
+      return {...result,'source':'gas7-authority','installationSource':'authoritative-sql',
+        'account':current['account'],'authorityHead':current['head']};
+    }
     return result;
   }
 
@@ -711,6 +729,10 @@ class P22StagingClient implements CatalogSnapshotTransport {
       throw AlchemistFailure.server(403,'IAM_ROLE_DENIED');
     }
     final binding = _backupBinding();
+    if(r1Enabled){
+      final current=await _readGas7Role(_roleClient(),binding,null);
+      return P22IamAccount(current['actor'] as Map);
+    }
     // A detail read has already established the session when opening IAM.
     // After expiry or identity change, establish the same authorized session.
     if (_binding != binding || _session == null ||
@@ -735,6 +757,20 @@ class P22StagingClient implements CatalogSnapshotTransport {
       throw const FormatException('P22_IAM_ACTOR');
     }
     return account;
+  }
+
+  // Current GAS7 role/head readback is independently action-bound; the
+  // transport validates account epoch. No legacy fallback on R1.
+  Future<Map<String,dynamic>> _readGas7Role(Gas7PassiveClient gas,(String,int) binding,String? uid) async {
+    _check(binding);
+    final r=await gas.readAuthorityRole(uid);
+    _check(binding);
+    final a=P22IamAccount(r['actor'] as Map),t=P22IamAccount(r['account'] as Map),h=r['head'];
+    if(r['targetRef']!=gas.targetRef||!const ['OWNER','ADMIN'].contains(a.role)||
+      t.accountId!=(uid??a.accountId)||h is! Map||h.length!=4||
+      h['sequence'] is! int||h['sequence']<1||!p22AdminHash(h['digest'])||
+      !p22AdminHash(h['previous'])||!p22AdminId(h['operationId']))throw const FormatException('GAS7_ROLE_READBACK');
+    return r;
   }
 
   bool _adminCommandBusy = false;
@@ -763,6 +799,9 @@ class P22StagingClient implements CatalogSnapshotTransport {
     });
     _adminCommandBusy = true;
     try {
+      if(r1Enabled&&intent.command==P22AdminCommand.iamRole){
+        return await _runGas7Role(intent,binding,key);
+      }
       if (intent.command == P22AdminCommand.iamRole) {
         final actor = await iamActor();
         _check(binding);
@@ -797,6 +836,96 @@ class P22StagingClient implements CatalogSnapshotTransport {
     } finally {
       _adminCommandBusy = false;
     }
+  }
+
+  /// Existing admin journal, plus the exact authority predecessor and the
+  /// original GAS7 commit receipt if received. An unresolved intent is
+  /// readback-only, including after process restart or account return.
+  Future<Map<String,dynamic>> _runGas7Role(P22AdminIntent intent,(String,int) binding,String key) async{
+    final gas=_roleClient(),encoded=intent.encode(),q=intent.body,pinKey='$key:gas7';
+    final uid=q['accountId'] as String,requestId=q['requestId'] as String;
+    void check(){_check(binding);if(!gas.allowed())throw const FormatException('ACCOUNT_CHANGED');}
+    Future<String?> read(DatabaseExecutor tx,String name) async{
+      final rows=await tx.query('app_settings',columns:['value'],where:'name=?',whereArgs:[name]);
+      return rows.isEmpty?null:rows.single['value'] as String;
+    }
+    final saved=await db.transaction((tx) async{
+      check();final old=await read(tx,key),pin=await read(tx,pinKey);check();
+      if(old!=null&&old!=encoded||old==null&&pin!=null||old!=null&&pin==null)
+        throw const FormatException('GAS7_ROLE_PENDING_LEGACY_OR_CONFLICT');
+      return pin;
+    });
+    Map<String,dynamic> pin;
+    bool desired(P22IamAccount a)=>a.accountId==uid&&a.roleVersion==q['expectedRoleVersion']+1&&
+      a.role==q['role']&&a.lead==q['canManageSubordinateRoles'];
+    void validateReceipt(Map r){
+      final before=P22IamAccount(r['previous'] as Map),after=P22IamAccount(r['account'] as Map);
+      if(r.length!=8||r['requestId']!=requestId||r['operationId']!=requestId||r['changed']!=true||
+        r['sequence']!=pin['sequence']+1||!p22AdminHash(r['digest'])||
+        r['securityRevision'] is! String||!RegExp(r'^[1-9][0-9]{0,18}$').hasMatch(r['securityRevision'] as String)||
+        before.accountId!=uid||before.role=='OWNER'||before.roleVersion!=q['expectedRoleVersion']||
+        canonicalContent(before.toMap())!=canonicalContent(pin['before'])||
+        !desired(after))throw const FormatException('GAS7_ROLE_RECEIPT');
+    }
+    if(saved==null){
+      final current=await _readGas7Role(gas,binding,uid),h=current['head'] as Map;
+      final actor=P22IamAccount(current['actor'] as Map),target=P22IamAccount(current['account'] as Map);
+      if(actor.accountId!=intent.actorAccountId||!actor.canEdit(target)||
+        target.roleVersion!=q['expectedRoleVersion']||
+        target.role==q['role']&&target.lead==q['canManageSubordinateRoles']||
+        q['canManageSubordinateRoles']==true&&actor.role!='OWNER')
+        throw AlchemistFailure.server(403,'IAM_ROLE_DENIED');
+      pin={'intentDigest':contentDigest(jsonDecode(encoded)),'targetRef':gas.targetRef,
+        'sequence':h['sequence'],'digest':h['digest'],'before':target.toMap(),'receipt':null};
+      final r=await gas.mutateAuthority(operation:'ROLE_SET',requestId:requestId,
+        expectedDigest:pin['digest'] as String,request:q,beforeSend:() async{
+        await db.transaction((tx) async{
+          check();
+          if(await read(tx,key)!=null||await read(tx,pinKey)!=null)throw const FormatException('P22_ADMIN_PENDING');
+          await tx.insert('app_settings',{'name':key,'value':encoded});
+          await tx.insert('app_settings',{'name':pinKey,'value':jsonEncode(pin)});
+          check();
+        });
+      });
+      check();validateReceipt(r);
+      // Persist actual receipt before the separate fresh proof/readback. Never
+      // reconstruct an SQL receipt or lose the original GAS7 ACK on later read failure.
+      pin={...pin,'receipt':r};
+      await db.transaction((tx) async{
+        check();if(await read(tx,key)!=encoded||await read(tx,pinKey)==null)throw const FormatException('P22_ADMIN_PENDING');
+        await tx.update('app_settings',{'value':jsonEncode(pin)},where:'name=?',whereArgs:[pinKey]);check();
+      });
+    }else{
+      pin=Map<String,dynamic>.from(jsonDecode(saved) as Map);
+      if(pin['intentDigest']!=contentDigest(jsonDecode(encoded))||pin['targetRef']!=gas.targetRef||
+        pin['sequence'] is! int||!p22AdminHash(pin['digest']))throw const FormatException('GAS7_ROLE_PENDING_CORRUPT');
+      if(pin['receipt']!=null)validateReceipt(pin['receipt'] as Map);
+      // No new mutate request on this path, even if the previous reply was lost.
+    }
+    final readback=await _readGas7Role(gas,binding,uid),h=readback['head'] as Map;
+    final actor=P22IamAccount(readback['actor'] as Map),account=P22IamAccount(readback['account'] as Map);
+    if(actor.accountId!=intent.actorAccountId)throw const FormatException('GAS7_ROLE_READBACK');
+    final ack=pin['receipt'] as Map?;
+    final exactHead=h['operationId']==requestId&&h['previous']==pin['digest']&&
+      h['sequence']==pin['sequence']+1&&desired(account);
+    if(ack==null?!exactHead:
+      (h['sequence']<ack['sequence']||h['sequence']==ack['sequence']&&
+        (!exactHead||h['digest']!=ack['digest'])||
+       account.roleVersion<q['expectedRoleVersion']+1||
+       account.roleVersion==q['expectedRoleVersion']+1&&!desired(account))){
+      throw const FormatException('GAS7_ROLE_READBACK_UNKNOWN');
+    }
+    final result=<String,dynamic>{'source':'gas7-authority','requestId':requestId,
+      'receipt':ack,'readback':readback,'account':account.toMap()};
+    await db.transaction((tx) async{
+      check();if(await read(tx,key)!=encoded||await read(tx,pinKey)==null)throw const FormatException('P22_ADMIN_PENDING');
+      // Preserve actual latest verified operation evidence, separate from the
+      // unresolved slot. No credential/PoP or user token stored here.
+      await tx.insert('app_settings',{'name':'$pinKey:last','value':jsonEncode(result)},conflictAlgorithm:ConflictAlgorithm.replace);
+      await tx.delete('app_settings',where:'name=?',whereArgs:[key]);
+      await tx.delete('app_settings',where:'name=?',whereArgs:[pinKey]);check();
+    });
+    return result;
   }
 
   Future<P22BackupOverview> backupOverview() async => (await backupReadback()).overview;

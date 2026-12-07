@@ -7,7 +7,8 @@ const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const deniedCodes=new Set(['AUTH_REQUIRED','SESSION_REVOKED','IAM_ENROLLMENT_DENIED','IAM_PROOF_DENIED',
  'IAM_RESUME_DENIED','IAM_ENROLLMENT_PENDING','IAM_STEP_UP_REQUIRED','IAM_EXTERNAL_GRANT_DENIED','IAM_REQUEST_INVALID',
- 'IAM_RATE_LIMITED','PUBLISH_DENIED','ADMIN_SCOPE_DENIED','SCOPE_DENIED','IAM_CONTENT_SECURITY_DENIED']);
+ 'IAM_RATE_LIMITED','PUBLISH_DENIED','ADMIN_SCOPE_DENIED','SCOPE_DENIED','IAM_CONTENT_SECURITY_DENIED',
+ 'IAM_SECURITY_DENIED','IAM_SECURITY_INVALID','IAM_SECURITY_VERSION_CHANGED']);
 const effects=new AsyncLocalStorage();
 // Trusted repository uses the actual SQL COMMIT/ROLLBACK acknowledgement;
 // never infer settlement from HTTP status or client-provided proof.

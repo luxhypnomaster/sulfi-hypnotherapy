@@ -210,11 +210,14 @@ class Gas7PassiveClient {
     'targetRef':targetRef,'offerId':offerId,'offerDigest':offerDigest,
     'expectedDigest':expectedDigest,'requestId':requestId,
   },includeProof:true);
+  Future<Map<String,dynamic>> readAuthorityRole(String? accountId) =>
+      _independent('gas7.authorityRole',{'targetRef':targetRef,'accountId':accountId});
   Future<Map<String,dynamic>> mutateAuthority({
     required String operation,required String requestId,required String expectedDigest,
     required Map<String,dynamic> request,
+    Future<void> Function()? beforeSend,
   }) => _independent('gas7.authorityMutate',{
     'targetRef':targetRef,'operation':operation,'requestId':requestId,
     'expectedDigest':expectedDigest,'request':request,
-  },includeProof:true);
+  },includeProof:true,beforeSend:beforeSend);
 }

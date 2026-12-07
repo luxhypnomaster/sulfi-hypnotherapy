@@ -227,7 +227,7 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
     _data = null;
     try {
       await _read();
-      if (intent.command == P22AdminCommand.iamRole) {
+      if (intent.command == P22AdminCommand.iamRole && receipt['source']!='gas7-authority') {
         final current = await _signals.client.adminDetail(P22AdminDetail.lookup, {
           'by':'accountId','value':intent.body['accountId'],
         });
@@ -270,7 +270,10 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
     P22AdminCommand.incidentAck =>
       'Просмотр записи подтверждён. Инцидент этим действием не закрывается.',
     P22AdminCommand.contactAck => 'Просмотр выбранного перехода подтверждён.',
-    P22AdminCommand.iamRole => 'Сервер подтвердил изменение полномочий.',
+    P22AdminCommand.iamRole => receipt['source']=='gas7-authority'
+      ? (receipt['receipt']==null?'GAS7: изменение подтверждено чтением точной операции из реестра.':
+        'GAS7: квитанция изменения получена, текущая роль сверена.')
+      : 'Сервер подтвердил изменение полномочий.',
   };
 
   Future<void> _catalogAction(P22AdminCommand command, String snapshot) async {
@@ -406,7 +409,8 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
                 Text('Не подтверждено: ${pending.body['accountId']} → ${iamRoleLabel(pending.body['role'] as String,pending.body['canManageSubordinateRoles'] as bool)}'),
               OutlinedButton(
                 onPressed: _busy ? null : () => _execute(pending),
-                child: const Text('Повторить неподтверждённую команду'),
+                child: Text(pending.command==P22AdminCommand.iamRole&&P22StagingClient.r1Enabled
+                  ?'Проверить результат в GAS7':'Повторить неподтверждённую команду'),
               ),
             ],
           if (_data case final data?)

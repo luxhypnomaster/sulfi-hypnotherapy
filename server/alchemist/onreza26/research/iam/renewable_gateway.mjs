@@ -65,7 +65,12 @@ export class RenewableGateway {
     return run(async()=>this.response(await this.resume.consume(q)));
    case '/_iam/r1/session/logout':
     if(!exact(q,[]))break;
-    return this.trustLogout(this.codec.verify(bearer));
+    // Restrictive local device sign-out remains immediate on Android.
+    // The remote SQL revoke is a real write and must not run while a
+    // DEPLOY/MANUAL/other parent is active. No external positive grant is
+    // checked for self-logout; a verified bearer and existing local bound
+    // session still authorize only the actor's own link revocation.
+    {const claims=this.codec.verify(bearer);return run(()=>this.trustLogout(claims));}
    case '/_iam/r1/admin/lookup':
     if(!exact(q,['by','value']))break;
     {const claims=this.codec.verify(bearer);return run(()=>this.admin.lookup(claims,q));}

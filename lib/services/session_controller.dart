@@ -223,6 +223,7 @@ class SessionController extends ChangeNotifier {
       owner: () => transferOwner,
       epoch: () => api.identityGeneration,
       googleCredential: api.verifiedIdentityToken,
+      gas7Roles:()=>gas7PassiveObserver,
       r1Credentials: P22StagingClient.r1Enabled && NativeTransferBridge.available
           ? P22NativeCredentials(api.base.toString()) : null,
       requireNetworkLease: requireP22NetworkLease,

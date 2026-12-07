@@ -115,6 +115,23 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   const verifyCurrentMaster=(credential,ctx)=>authority.withCurrent(current=>{
     try{readActor(credential,ctx,current);return true;}catch(e){if(e?.message==='AUTHORITY_ACTOR_DENIED')return false;throw e;}
   });
+  // Narrow, action-bound read of the same authoritative role record. No
+  // account listing, SQL authority, or new writer. Self lookup supports the
+  // existing MASTER role editor; target read is limited to its edit scope.
+  function readAuthorityRole(q,credential){
+    if(q.accountId!==null&&(typeof q.accountId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(q.accountId)))fail('AUTHORITY_ACTION_INVALID');
+    return authority.withCurrent(current=>{
+      const actor=checkedActor(current,proofPort.verify({current,credential,
+        action:action('gas7.authorityRole',{targetRef:profile.targetRef,accountId:q.accountId}),consume:true}));
+      const payload=current.record.authority,a=payload.accounts.find(x=>x.uid===actor.uid);
+      const t=payload.accounts.find(x=>x.uid===(q.accountId??actor.uid));
+      if(!t||!a||t.uid!==a.uid&&a.role!=='OWNER'&&
+        (!a.canManageSubordinateRoles||t.role==='OWNER'||t.canManageSubordinateRoles))fail('AUTHORITY_TARGET_DENIED');
+      const project=x=>({accountId:x.uid,role:x.role,roleVersion:x.roleVersion,canManageSubordinateRoles:x.canManageSubordinateRoles});
+      return {targetRef:profile.targetRef,actor:project(a),account:project(t),
+        head:{sequence:current.record.sequence,digest:current.digest,operationId:current.record.operationId,previous:current.record.previous}};
+    });
+  }
   function mutateAuthority(q,credential){
     if(typeof verifyAuthorityActor!=='function'||typeof admitAuthorityMutationFence!=='function')fail('AUTHORITY_MUTATION_BINDING_REQUIRED');
     if(typeof q.requestId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(q.requestId)||
@@ -323,6 +340,8 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
         });
       }else if(request.operation==='gas7.enrollmentAdmit'&&exact(q,['targetRef','offerId','offerDigest','expectedDigest','requestId','proof']))
         result=admitEnrollment(q,request.credential);
+      else if(request.operation==='gas7.authorityRole'&&exact(q,['targetRef','accountId']))
+        result=readAuthorityRole(q,request.credential);
       else if(request.operation==='gas7.authorityMutate'&&exact(q,['targetRef','operation','requestId','expectedDigest','request','proof'])&&
         exact(q.proof,['challengeId','idToken','signature'])&&typeof q.proof.challengeId==='string'&&/^[A-Za-z0-9_-]{43}$/.test(q.proof.challengeId)&&
         typeof q.proof.idToken==='string'&&q.proof.idToken.length<=16384&&typeof q.proof.signature==='string'&&q.proof.signature.length<=108)

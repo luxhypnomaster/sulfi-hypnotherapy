@@ -68,9 +68,9 @@ class P22R1Wire {
       return const P22R1Wire._(prefix + 'admin/lookup', null, null, null);
     }
     if (route == 'admin/iam-role') {
-      final action = <String, dynamic>{'operation': 'ROLE_SET', 'request': request};
-      return P22R1Wire._(prefix + 'admin/mutate', action,
-          prefix + 'admin/stepup', action);
+      // MVP role mutation is independently admitted by the existing GAS7
+      // client; R1 SQL admin/mutate is disabled. Never silently fall back.
+      throw const FormatException('IAM_R1_ROLE_REQUIRES_GAS7');
     }
     var needsProof = _protected.contains(route);
     if (route == 'transfer/admit' || route == 'transfer/finish-package') {
