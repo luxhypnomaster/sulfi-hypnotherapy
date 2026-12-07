@@ -64,7 +64,7 @@ class Gas7PassiveClient {
   // exact release.update preview/confirm/status contract must be accepted
   // by GAS7 and REL before setting this flag. Existing recovery is unchanged.
   static const releaseBranch='release/protocol22';
-  bool get releaseUpdateEnabled=>managed&&_prepareArchive!=null&&const bool.fromEnvironment('SULFI_GAS7_RELEASE_UPDATE');
+  bool get releaseUpdateEnabled=>managed&&const bool.fromEnvironment('SULFI_GAS7_RELEASE_UPDATE');
   static const _terminal={'PASS','FAIL','CANCELLED'};
   static String newRequestId() {
     final r=Random.secure(),b=List<int>.generate(16,(_)=>r.nextInt(256));
@@ -151,18 +151,19 @@ class Gas7PassiveClient {
     if(!releaseUpdateEnabled)throw const FormatException('GAS7_RELEASE_PREPARATION_DISABLED');
     final r=await _independent('gas7.releasePreparationStatus',{'targetRef':targetRef});
     if(!const {'NEEDS_ARCHIVE','PREPARED','IN_PROGRESS'}.contains(r['state'])||
+       !const {'ONREZA_AUTO','MASTER_NATIVE'}.contains(r['deliveryMode'])||
        !_validRequestId(r['operationId'])||!_validSha(r['commitSha'])||
        r['validUntil'] is! int||r['validUntil']<=DateTime.now().millisecondsSinceEpoch||
        r['previous'] is! Map||!_validSha(r['previous']['commitSha']))throw const FormatException('GAS7_RELEASE_PREPARATION_INVALID');
     return r;
   }
   Future<void> prepareReleaseArchive(Map<String,dynamic> draft) async {
-    if(!releaseUpdateEnabled||draft['state']!='NEEDS_ARCHIVE'||!_validRequestId(draft['operationId'])||!_validSha(draft['commitSha']))
+    if(!releaseUpdateEnabled||_prepareArchive==null||draft['state']!='NEEDS_ARCHIVE'||!_validRequestId(draft['operationId'])||!_validSha(draft['commitSha']))
       throw const FormatException('GAS7_RELEASE_PREPARATION_INVALID');
     final fence=identityFence,owner=_boundOwner();
     final result=await _prepareArchive!(draft['operationId'] as String,draft['commitSha'] as String);
     if(fence!=identityFence||owner!=_boundOwner()||result['state']!='PREPARED'||
-       result['operationId']!=draft['operationId']||result['commitSha']!=draft['commitSha'])
+       result['operationId']!=draft['operationId']||result['commitSha']!=draft['commitSha']||result['deliveryMode']!=draft['deliveryMode'])
       throw const FormatException('GAS7_RELEASE_PREPARATION_UNKNOWN');
   }
   Future<Map<String,dynamic>> previewRecovery(String action,String? requestId) async {

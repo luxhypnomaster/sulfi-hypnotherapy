@@ -110,12 +110,18 @@ class _Gas7ManualPanelState extends State<Gas7ManualPanel>{
         setState(()=>_message='GAS7: подготовка выполняется или её результат пока неизвестен. Проверьте состояние повторно.');
         return;
       }
+      if(draft['state']=='PREPARED'&&draft['deliveryMode']=='ONREZA_AUTO'){
+        setState(()=>_message='Архив и допуск готовы для штатного автодеплоя ONREZA. Ручная отправка не требуется.');
+        return;
+      }
       if(draft['state']=='NEEDS_ARCHIVE'){
         if(!await _ask('Резервирование перед обновлением','Версия: ${draft['commitSha']}\nСоздать и проверить резервную копию. Развёртывание не запускается.'))return;
         if(!current)return;
         await c.prepareReleaseArchive(draft);
         if(!current)return;
-        setState(()=>_message='Архив подготовлен. Повторно откройте подготовку обновления для независимого чтения допуска.');
+        setState(()=>_message=draft['deliveryMode']=='ONREZA_AUTO'
+          ?'Архив подготовлен для штатного автодеплоя. Проверьте допуск; GAS7 не отправляет развёртывание.'
+          :'Архив подготовлен. Повторно откройте подготовку обновления для независимого чтения допуска.');
         return;
       }
     }
@@ -169,7 +175,7 @@ class _Gas7ManualPanelState extends State<Gas7ManualPanel>{
     final canPrepare=same&&_loaded&&!unresolved&&!_busy;
     return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       const Text('Ручное управление GAS7',style:TextStyle(fontWeight:FontWeight.bold)),
-      const Text('AUTO OFF. Все действия требуют текущего подтверждения GAS7.'),
+      const Text('GAS7 AUTO OFF. Штатный автодеплой ONREZA сохраняется. Ручные действия требуют подтверждения.'),
       if(!same||!_loaded)OutlinedButton(onPressed:_busy?null:()=>_run(_load),child:const Text('Прочитать локальную операцию')),
       if(p!=null)Text('Операция: ${p['intent']['requestId']} · ${p['state']}'),
       if(p!=null)OutlinedButton(key:const Key('gas6-status'),onPressed:_busy?null:()=>_run(_status),child:const Text('Проверить состояние операции')),

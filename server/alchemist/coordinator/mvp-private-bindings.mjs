@@ -95,12 +95,13 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   const v=property(admissionKey),old=v?.previous;
   if(!exact(v,['version','sourceSha','targetRef','scope','epoch','operationId','commitSha','authorityDigest','previous','backupReceiptDigest','drainEvidenceRef','deliveryEvidenceRef','deliveryMode','releaseRef','promotionEvidenceRef','cutoverEvidenceRef','rollbackEvidenceRef','validUntil'])||
    v.version!==1||v.sourceSha!==sourceSha||v.targetRef!==p.targetRef||v.scope!==a.scope||v.epoch!==a.epoch||
-   v.deliveryMode!=='MASTER_NATIVE'||v.releaseRef!=='refs/heads/release/protocol22'||
+   !['MASTER_NATIVE','ONREZA_AUTO'].includes(v.deliveryMode)||v.releaseRef!=='refs/heads/release/protocol22'||
    p.provider.branch!=='release/protocol22'||!['release/protocol22','refs/heads/release/protocol22'].includes(p.provider.sourceRef)||
    !uuid7(v.operationId)||!git(v.commitSha)||!exact(old,['deploymentId','releaseId','generation','commitSha'])||
    !uuid(old.deploymentId)||!uuid(old.releaseId)||!gen(old.generation)||!git(old.commitSha)||v.commitSha===old.commitSha||
    ![v.deliveryEvidenceRef,v.promotionEvidenceRef,v.cutoverEvidenceRef,v.rollbackEvidenceRef].every(id)||
-   !Number.isSafeInteger(v.validUntil)||v.validUntil<=clock()||!providerKey('write')||
+   !Number.isSafeInteger(v.validUntil)||v.validUntil<=clock()||
+   !providerKey('read')||v.deliveryMode==='MASTER_NATIVE'&&!providerKey('write')||
    !(v.authorityDigest===null&&v.backupReceiptDigest===null&&v.drainEvidenceRef===null||
      sha(v.authorityDigest)&&sha(v.backupReceiptDigest)&&id(v.drainEvidenceRef)))fail('UPDATE_PREPARATION_REQUIRED');
   if(v.authorityDigest!==null&&v.authorityDigest!==current.digest)fail('UPDATE_ADMISSION_REQUIRED');
@@ -110,7 +111,7 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   const v=nativeDraft(current);
   return {pin:v,state:v.backupReceiptDigest===null?'NEEDS_ARCHIVE':'PREPARED'};
  }
- function exactPreparation(v){return {operationId:v.operationId,commitSha:v.commitSha,previous:v.previous,validUntil:v.validUntil};}
+ function exactPreparation(v){return {operationId:v.operationId,commitSha:v.commitSha,previous:v.previous,validUntil:v.validUntil,deliveryMode:v.deliveryMode};}
  function commitNativePreparation({current,claim,operationId,commitSha,evidence}){
   const v=nativeDraft(current);
   if(v.backupReceiptDigest!==null||v.operationId!==operationId||v.commitSha!==commitSha||
@@ -144,13 +145,13 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   // A published unexpired native admission is the existing durable
   // quiescence pin. All R1 writers remain fenced from archive through claim.
   // Expiry invalidates the unused admission, never an active effect.
-  if(v?.deliveryMode==='MASTER_NATIVE'&&sha(v.backupReceiptDigest)&&
+  if(['MASTER_NATIVE','ONREZA_AUTO'].includes(v?.deliveryMode)&&sha(v.backupReceiptDigest)&&
    (!Number.isSafeInteger(v.validUntil)||v.validUntil>clock()))fail('COMMON_EFFECT_BUSY');
   return true;
  }
  function retireNativePreparation(operationId){
   const v=property(admissionKey);
-  if(v?.deliveryMode!=='MASTER_NATIVE'||v.operationId!==operationId||!sha(v.backupReceiptDigest))fail('UPDATE_ADMISSION_REQUIRED');
+  if(!['MASTER_NATIVE','ONREZA_AUTO'].includes(v?.deliveryMode)||v.operationId!==operationId||!sha(v.backupReceiptDigest))fail('UPDATE_ADMISSION_REQUIRED');
   if(v.validUntil<=clock())return;
   const raw=JSON.stringify({...v,validUntil:clock()-1});storePort.set(admissionKey,raw);
   if(storePort.get(admissionKey)!==raw)fail('UPDATE_PREPARATION_WRITE_UNKNOWN');
@@ -162,7 +163,9 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
    const v=property(admissionKey);
    if(v?.operationId!==parent.operationId||v.authorityDigest!==current.digest||parent.binding!=='deploy:'+v.commitSha||
     storePort.sha256(storePort.get(backupKey)??'')!==v.backupReceiptDigest)fail('DEPLOY_BACKUP_REQUIRED');
-   return {mode:v.deliveryMode==='MASTER_NATIVE'?'MASTER_NATIVE':'PROTECTED',operationId:parent.operationId,receipt:b};
+   // MASTER_NATIVE denotes the existing native archive/ledger proof format,
+   // not the provider delivery channel. ONREZA_AUTO uses the same capture.
+   return {mode:['MASTER_NATIVE','ONREZA_AUTO'].includes(v.deliveryMode)?'MASTER_NATIVE':'PROTECTED',operationId:parent.operationId,receipt:b};
   }
   return {mode:'PROTECTED',operationId:null,receipt:b};
  }
@@ -179,7 +182,8 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  function deployPin({current,operationId,binding,phase,native}){
   const v=property('gas7.mvp.deployAdmission.v1'),old=v?.previous;
   const keys=['version','sourceSha','targetRef','scope','epoch','operationId','commitSha','authorityDigest','previous','backupReceiptDigest','drainEvidenceRef','deliveryEvidenceRef'];
-  if(native)keys.push('deliveryMode','releaseRef','promotionEvidenceRef','cutoverEvidenceRef','rollbackEvidenceRef','validUntil');
+  const auto=!native&&v?.deliveryMode==='ONREZA_AUTO';
+  if(native||auto)keys.push('deliveryMode','releaseRef','promotionEvidenceRef','cutoverEvidenceRef','rollbackEvidenceRef','validUntil');
   if(!exact(v,keys)||
     v.version!==1||v.sourceSha!==sourceSha||v.targetRef!==p.targetRef||v.scope!==a.scope||v.epoch!==a.epoch||
     !id(v.operationId)||(!(native&&phase==='PREVIEW'&&operationId===null)&&v.operationId!==operationId)||
@@ -187,15 +191,17 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
     !sha(v.authorityDigest)||!sha(v.backupReceiptDigest)||![v.drainEvidenceRef,v.deliveryEvidenceRef].every(id)||
     !exact(old,['deploymentId','releaseId','generation','commitSha'])||!uuid(old.deploymentId)||!uuid(old.releaseId)||
     !gen(old.generation)||!git(old.commitSha))fail('DEPLOY_ADMISSION_REQUIRED');
-  if(native&&(!uuid7(v.operationId)||v.deliveryMode!=='MASTER_NATIVE'||v.releaseRef!=='refs/heads/release/protocol22'||
+  if((native||auto)&&(!uuid7(v.operationId)||v.deliveryMode!==(auto?'ONREZA_AUTO':'MASTER_NATIVE')||v.releaseRef!=='refs/heads/release/protocol22'||
     p.provider.branch!=='release/protocol22'||!['release/protocol22','refs/heads/release/protocol22'].includes(p.provider.sourceRef)||
     v.commitSha===old.commitSha||![v.promotionEvidenceRef,v.cutoverEvidenceRef,v.rollbackEvidenceRef].every(id)||
-    !Number.isSafeInteger(v.validUntil)||(phase!=='SETTLEMENT'&&v.validUntil<=clock())))fail('UPDATE_ADMISSION_REQUIRED');
+    !Number.isSafeInteger(v.validUntil)||(['CLAIM','PREVIEW'].includes(phase)&&v.validUntil<=clock())))fail('UPDATE_ADMISSION_REQUIRED');
   if(native&&phase!=='SETTLEMENT'&&!providerKey('write'))fail('UPDATE_WRITE_CREDENTIAL_REQUIRED');
   if(phase==='CLAIM'||phase==='PREVIEW'){
-    // Actual current archive, old writer drain and exclusive delivery.
-    // The protected admission refs must come from real promotion/cutover/
-    // drain/rollback evidence; this loader does not manufacture those facts.
+    // Actual archive, writer drain and coordinated delivery evidence.
+    // ONREZA_AUTO: protected claim before triggering Git promotion; no
+    // provider POST by GAS7. MASTER_NATIVE: qualified manual fallback.
+    // Neither mode grants permission to disable provider auto-deploy.
+    // Protected refs must name real evidence, not inferred exclusivity.
     const raw=storePort.get('gas7.mvp.backupReceipt.v1');
     if(current.digest!==v.authorityDigest||typeof raw!=='string'||storePort.sha256(raw)!==v.backupReceiptDigest||
        readVerifiedBackupStatus({targetRef:p.targetRef,now:clock()})?.state!=='PASS')fail('DEPLOY_BACKUP_REQUIRED');

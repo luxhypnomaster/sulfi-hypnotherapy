@@ -385,7 +385,10 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       if(c.kind!=='DEPLOY'||c.principal!==pin.principal||c.floor?.digest!==pin.authorityDigest)fail('DEPLOY_IDENTITY_DENIED');
       // Exact already-persisted terminal receipt is a readback, not a new effect.
       const last=effect.read().last;
-      if(last&&canonical(last)===canonical({claim:c,outcome:q.outcome,receiptId:q.receiptId}))return last;
+      if(last&&canonical(last)===canonical({claim:c,outcome:q.outcome,receiptId:q.receiptId})){
+        if(pin.deliveryMode==='ONREZA_AUTO')retireNativePreparation?.(c.operationId);
+        return last;
+      }
       effect.assertClaim(current,c);
       const proof=readDeploySettlement(pin,{outcome:q.outcome,receiptId:q.receiptId});
       const d=proof.delivery;
@@ -401,7 +404,9 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
           !confirmServing(deliveryInspector.inspectDelivery(proof.rollback.deploymentId,proof.rollback.commitSha),proof.rollback))
           fail('DEPLOY_ROLLBACK_UNCONFIRMED');
       }
-      return effect.finish(current,c,{outcome:q.outcome,receiptId:q.receiptId});
+      const terminal=effect.finish(current,c,{outcome:q.outcome,receiptId:q.receiptId});
+      if(pin.deliveryMode==='ONREZA_AUTO')retireNativePreparation?.(c.operationId);
+      return terminal;
     });
   }
   function effectStatus(q,credential){
