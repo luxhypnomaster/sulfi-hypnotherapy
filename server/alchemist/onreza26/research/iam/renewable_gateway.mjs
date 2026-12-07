@@ -18,12 +18,12 @@ const routes=new Map([
 const exact=(q,required,optional=[])=>q&&typeof q==='object'&&!Array.isArray(q)&&
  required.every(k=>Object.hasOwn(q,k))&&Object.keys(q).every(k=>required.includes(k)||optional.includes(k));
 export class RenewableGateway {
- constructor({enrollment,resume,codec,catalog,rateGate,admin=null,trustLogout=null,application=null,adminReadOnly=false}){
+ constructor({enrollment,resume,codec,catalog,rateGate,admin=null,trustLogout=null,application=null,adminReadOnly=false,withCurrent=null}){
   if(!enrollment||!resume||!codec||!catalog||typeof rateGate?.admit!=='function')throw Error('IAM_GATEWAY_ADAPTERS_REQUIRED');
   if(trustLogout!==null&&typeof trustLogout!=='function')throw Error('IAM_LOGOUT_ADAPTER_INVALID');
   if(application!==null&&(typeof application.handles!=='function'||typeof application.handle!=='function'||typeof application.maxBytes!=='function'))throw Error('IAM_APPLICATION_INVALID');
-  if(typeof adminReadOnly!=='boolean')throw Error('IAM_ADMIN_MODE');
-  Object.assign(this,{enrollment,resume,codec,catalog,rateGate,admin,trustLogout,application,adminReadOnly});
+  if(typeof adminReadOnly!=='boolean'||withCurrent!==null&&typeof withCurrent!=='function')throw Error('IAM_ADMIN_MODE');
+  Object.assign(this,{enrollment,resume,codec,catalog,rateGate,admin,trustLogout,application,adminReadOnly,withCurrent});
  }
  maxBytes(path){return this.application?.handles(path)?this.application.maxBytes(path):path==='/_iam/r1/enroll/complete'?128*1024:32*1024;}
  handles(path){
@@ -32,7 +32,14 @@ export class RenewableGateway {
   (path!=='/_iam/r1/session/logout'||!!this.trustLogout);}
  async handle({method,path,body,bearer,trustedPeer}){
   if(method!=='POST'||!this.handles(path))fail('NOT_FOUND',404);
-  if(this.application?.handles(path))return this.application.handle({path,body,claims:this.codec.verify(bearer),rateGate:this.rateGate,trustedPeer});
+  // Validate the local token before obtaining the cross-server interlock.
+  // Anonymous enrollment/resume attempts are rate-limited and shape-checked
+  // before requesting current authority.
+  const run=fn=>this.withCurrent===null?fn():this.withCurrent({kind:'request',path},fn);
+  if(this.application?.handles(path)){
+   const claims=this.codec.verify(bearer);
+   return run(()=>this.application.handle({path,body,claims,rateGate:this.rateGate,trustedPeer}));
+  }
   if(path.startsWith('/_iam/r1/admin/')&&!this.admin)fail('NOT_FOUND',404);
   const rate=routes.get(path);
   if(rate&&await this.rateGate.admit(rate,trustedPeer)!==true)fail('IAM_RATE_LIMITED',429);
@@ -40,37 +47,37 @@ export class RenewableGateway {
   switch(path){
    case '/_iam/r1/enroll/challenge':
     if(!exact(q,['purpose','iid','product']))break;
-    return this.enrollment.issue(q);
+    return run(()=>this.enrollment.issue(q));
    case '/_iam/r1/enroll/complete':{
     if(!exact(q,['challengeId','idToken','spki','signature','secret'],['attestation']))break;
-    const r=await this.enrollment.complete(q);return {...this.response(r.session),familyId:r.familyId};
+    return run(async()=>{const r=await this.enrollment.complete(q);return {...this.response(r.session),familyId:r.familyId};});
    }
    case '/_iam/r1/resume/challenge':
     if(!exact(q,['familyId','secret']))break;
-    return this.resume.issue(q);
+    return run(()=>this.resume.issue(q));
    case '/_iam/r1/resume/complete':
     if(!exact(q,['familyId','challengeId','secret','signature']))break;
-    return this.response(await this.resume.consume(q));
+    return run(async()=>this.response(await this.resume.consume(q)));
    case '/_iam/r1/session/logout':
     if(!exact(q,[]))break;
     return this.trustLogout(this.codec.verify(bearer));
    case '/_iam/r1/admin/lookup':
     if(!exact(q,['by','value']))break;
-    return this.admin.lookup(this.codec.verify(bearer),q);
+    {const claims=this.codec.verify(bearer);return run(()=>this.admin.lookup(claims,q));}
    case '/_iam/r1/admin/stepup':
     if(!exact(q,['operation','request']))break;
-    return this.admin.issue(this.codec.verify(bearer),q);
+    {const claims=this.codec.verify(bearer);return run(()=>this.admin.issue(claims,q));}
    case '/_iam/r1/admin/mutate':
     if(!exact(q,['operation','request','proof']))break;
-    return this.admin.mutate(this.codec.verify(bearer),q);
+    {const claims=this.codec.verify(bearer);return run(()=>this.admin.mutate(claims,q));}
    case '/_iam/r1/catalog/head':
     if(!exact(q,['scope'],['acceptSchemaVersion']))break;
     if(Object.hasOwn(q,'acceptSchemaVersion')&&q.acceptSchemaVersion!==2)fail('UNSUPPORTED_SNAPSHOT_VERSION',422);
-    return {source:'authoritative-sql',head:await this.catalog.read(this.codec.verify(bearer),q)};
+    {const claims=this.codec.verify(bearer);return run(async()=>({source:'authoritative-sql',head:await this.catalog.read(claims,q)}));}
    case '/_iam/r1/catalog/snapshot':
     if(!exact(q,['scope','snapshotId'],['acceptSchemaVersion'])||typeof q.snapshotId!=='string')break;
     if(Object.hasOwn(q,'acceptSchemaVersion')&&q.acceptSchemaVersion!==2)fail('UNSUPPORTED_SNAPSHOT_VERSION',422);
-    return {source:'authoritative-sql',snapshot:await this.catalog.read(this.codec.verify(bearer),q)};
+    {const claims=this.codec.verify(bearer);return run(async()=>({source:'authoritative-sql',snapshot:await this.catalog.read(claims,q)}));}
   }
   fail('IAM_REQUEST_INVALID',422);
  }

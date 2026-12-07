@@ -78,17 +78,14 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
  // guard without enabling the former SQL role writer.
  const appPublication=mvpAuthority===null?rolePublication:{assertCurrent:(c,claims)=>catalog.actor(c,claims)};
  const application=applicationConfig===null?null:createP22Application({...applicationConfig,repository,catalog,rolePublication:appPublication,stepUp,ownerSubjects,googleAudience,clock,sessionKey});
+ // The real GAS7 interlock covers SQL commit and protected storage I/O.
+ // The gateway admits local token/rate/shape checks before acquiring it.
+ // Logout only restricts local state and remains possible during outage.
  const gateway=new RenewableGateway({enrollment,resume,codec,catalog,admin,rateGate,application,
-  adminReadOnly:mvpAuthority!==null,trustLogout:claims=>logoutControl.logout(claims)});
- // The actual GAS7 interlock must cover the entire operation, including SQL
- // commit and protected storage I/O. A fresh GET alone is not that interlock.
- // Logout may only restrict local state and remains possible during outage.
- const guarded=mvpAuthority===null?gateway:{
-  handles:path=>gateway.handles(path),maxBytes:path=>gateway.maxBytes(path),
-  handle:q=>q.path==='/_iam/r1/session/logout'?gateway.handle(q):
-   mvpAuthority.withCurrent({kind:'request',path:q.path},()=>gateway.handle(q))
- };
- const http=createRenewableHttpHandler({gateway:guarded,enabled,peerFromRequest:async req=>{
+  adminReadOnly:mvpAuthority!==null,
+  withCurrent:mvpAuthority===null?null:(purpose,fn)=>mvpAuthority.withCurrent(purpose,fn),
+  trustLogout:claims=>logoutControl.logout(claims)});
+ const http=createRenewableHttpHandler({gateway,enabled,peerFromRequest:async req=>{
   const peer=await peerFromRequest(req);
   const ctx=requests.getStore();if(ctx)ctx.peer=peer;
   return peer;
