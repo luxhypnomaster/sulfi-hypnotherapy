@@ -17,3 +17,7 @@ This repository is the **Сульфи — гипнотерапевт** Android-f
 13. Read VERSIONING.md before modifying branches, tags, release workflows or Android version numbers. Always preserve `main` as stable and use PRs for changes. Do not rewrite published Git history.
 14. Require owner approval before merging into `main` or publishing releases. For rollback, prefer a corrective new release with incremented Android versionCode; do not assume old APK can overwrite a newer version while preserving data.
 15. Preserve on-device library and recording data across upgrades. Git revisions and APK archives are not backups of personal recordings.
+
+## APK-REUSE-01
+
+Для задач на APK начните с `scripts/task27/d2/APK_RUNBOOK.md` и последнего checkpoint APK-01. Используйте подтверждённый существующий маршрут при явном допуске OWNER и статусе READY. При HOLD или BLOCKED зафиксируйте недостающий допуск.

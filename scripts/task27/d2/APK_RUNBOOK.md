@@ -1,5 +1,11 @@
 # Alchemic APK service — operational entrypoint (REVIEW, 04.12.2026)
 
+## APK-REUSE-01
+
+Основной маршрут после допуска OWNER — `.github/workflows/sulfi-d2-owner.yml` на защищённой ветке `refs/heads/release/apk-control` в GitHub. Состояние `PREPARED_NOT_ACTIVATED` действует до подтверждения A1–A6 в APK-01. Для фактического выпуска требуется отдельный допуск A7 и сверка точных source, control, workflow и approval SHA, сертификата и параметров выпуска. Для продолжения инфраструктурной активации используйте последний checkpoint APK-ACTIVATE-01.
+
+## История подготовки GitLab
+
 STATUS: BLOCKED (APK-GL-01, 04.12.2026). See the [provisioning result](PROVISION_RESULT.md) for the active checkpoint. The project is private, but the control ref, registry image pins, CI Lint, signing bindings and live end-to-end execution are NOT verified. Do not claim READY until these gates pass. This file is the stable entrypoint for every future Codex chat; use current protected ref/receipt/Drive passport, never rebuild from chat history.
 
 ## 1. One-time provisioning (engineer/Codex; no routine owner involvement)
