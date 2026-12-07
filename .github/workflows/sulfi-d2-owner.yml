@@ -1,0 +1,22 @@
+name: Alchemic D2 owner release (review)
+'on':
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [disabled, build, release]
+        default: disabled
+        required: true
+      control_sha:
+        type: string
+        required: true
+      approval_sha:
+        type: string
+        required: true
+permissions: {}
+jobs:
+  registration:
+    if: ${{ false }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: exit 0

@@ -1,0 +1,21 @@
+name: Alchemic A6 harmless draft fixture (review)
+'on':
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        type: choice
+        options:
+        - disabled
+        - TEST_D2_HARMLESS_DRAFT_ONLY
+        default: disabled
+        required: true
+      control_sha:
+        type: string
+        required: true
+permissions: {}
+jobs:
+  registration:
+    if: ${{ false }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: exit 0
