@@ -103,9 +103,7 @@ class P22R1Wire {
         proof['signature'] is! String) {
       throw const FormatException('IAM_R1_PROOF_MISMATCH');
     }
-    return action!['operation'] == 'ROLE_SET'
-        ? {...action!, 'proof': proof}
-        : {'request': request, 'proof': proof};
+    return {'request': request, 'proof': proof};
   }
 
   /// Existing UI can display only one exact, unambiguous principal.

@@ -225,6 +225,11 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
     final confirmation = _receiptText(intent, receipt);
     _notice = confirmation;
     _data = null;
+    if(intent.command==P22AdminCommand.iamRole&&receipt['source']=='gas7-authority'){
+      // Display the actual GAS7 account already read by the completed
+      // operation; do not substitute another SQL projection or re-send.
+      _lookup={'source':'gas7-authority','account':receipt['account']};
+    }
     try {
       await _read();
       if (intent.command == P22AdminCommand.iamRole && receipt['source']!='gas7-authority') {
@@ -627,6 +632,8 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
           'configured': 'Настроено OWNER',
           'registered': 'Зарегистрировано OWNER',
         }),
+      if(P22StagingClient.r1Enabled)
+        const Text('Сводка ролей и установок — SQL-проекция. Точная роль аккаунта для редактирования проверяется в GAS7.'),
       if (roles is List && roles.length <= 12)
         for (final role in roles)
           if (role is Map &&
@@ -680,7 +687,7 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
         ListTile(
           title: Text(account['accountId'] as String),
           subtitle: Text(
-            '${account['role']} · редакция прав ${account['roleVersion']}',
+            '${account['role']} · редакция прав ${account['roleVersion']}${_lookup?['source']=='gas7-authority'?' · GAS7':''}',
           ),
         ),
       if (P22StagingClient.iamWritesEnabled && _targetIam != null && _iamActor != null && _iamActor!.canEdit(_targetIam!))

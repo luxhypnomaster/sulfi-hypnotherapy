@@ -37,12 +37,9 @@ void main() {
       transferDirection: 'upload').action!['requestHash'], contentDigest(request));
   });
 
-  test('R1 role mutation uses dedicated endpoint and exact proof action', () {
+  test('MVP R1 role mutation cannot fall back to SQL admin/mutate', () {
     final request = <String, dynamic>{'requestId': 'r', 'accountId': 'u'};
-    final wire = P22R1Wire.resolve('admin/iam-role', request);
-    expect(wire.path, '/_iam/r1/admin/mutate');
-    expect(wire.stepUpPath, '/_iam/r1/admin/stepup');
-    expect(wire.action, {'operation': 'ROLE_SET', 'request': request});
+    expect(() => P22R1Wire.resolve('admin/iam-role', request), throwsFormatException);
   });
 
   test('only one exact non-truncated principal maps to current UI', () {

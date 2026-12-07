@@ -694,15 +694,17 @@ class P22StagingClient implements CatalogSnapshotTransport {
       decodeP22AdminOverview(await _authorized('admin/overview-v1', {}), _clock());
 
   Future<Map<String, dynamic>> adminDetail(P22AdminDetail detail, Map<String, dynamic> body) async {
+    final roleBinding=r1Enabled&&iamWritesEnabled&&detail==P22AdminDetail.lookup?_backupBinding():null;
     final result = await _authorized('admin/${detail.path}', body);
+    if(roleBinding!=null)_check(roleBinding);
     if (result['source'] != 'authoritative-sql') {
       throw const FormatException('P22_ADMIN_V1_DETAIL');
     }
     // Keep SQL installation diagnostics, but never present its role projection
     // as current authority in the R1 role editor.
-    if(r1Enabled&&iamWritesEnabled&&detail==P22AdminDetail.lookup&&result['account'] is Map){
+    if(roleBinding!=null&&result['account'] is Map){
       final local=P22IamAccount(result['account'] as Map);
-      final binding=_backupBinding(),gas=_roleClient();
+      final binding=roleBinding,gas=_roleClient();
       final current=await _readGas7Role(gas,binding,local.accountId);
       _check(binding);
       return {...result,'source':'gas7-authority','installationSource':'authoritative-sql',
@@ -855,7 +857,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
         throw const FormatException('GAS7_ROLE_PENDING_LEGACY_OR_CONFLICT');
       return pin;
     });
-    Map<String,dynamic> pin;
+    late Map<String,dynamic> pin;
     bool desired(P22IamAccount a)=>a.accountId==uid&&a.roleVersion==q['expectedRoleVersion']+1&&
       a.role==q['role']&&a.lead==q['canManageSubordinateRoles'];
     void validateReceipt(Map r){
@@ -877,16 +879,35 @@ class P22StagingClient implements CatalogSnapshotTransport {
         throw AlchemistFailure.server(403,'IAM_ROLE_DENIED');
       pin={'intentDigest':contentDigest(jsonDecode(encoded)),'targetRef':gas.targetRef,
         'sequence':h['sequence'],'digest':h['digest'],'before':target.toMap(),'receipt':null};
-      final r=await gas.mutateAuthority(operation:'ROLE_SET',requestId:requestId,
-        expectedDigest:pin['digest'] as String,request:q,beforeSend:() async{
-        await db.transaction((tx) async{
-          check();
-          if(await read(tx,key)!=null||await read(tx,pinKey)!=null)throw const FormatException('P22_ADMIN_PENDING');
-          await tx.insert('app_settings',{'name':key,'value':encoded});
-          await tx.insert('app_settings',{'name':pinKey,'value':jsonEncode(pin)});
-          check();
+      late Map<String,dynamic> r;
+      var journaled=false;
+      try{
+        r=await gas.mutateAuthority(operation:'ROLE_SET',requestId:requestId,
+          expectedDigest:pin['digest'] as String,request:q,beforeSend:() async{
+          await db.transaction((tx) async{
+            check();
+            if(await read(tx,key)!=null||await read(tx,pinKey)!=null)throw const FormatException('P22_ADMIN_PENDING');
+            await tx.insert('app_settings',{'name':key,'value':encoded});
+            await tx.insert('app_settings',{'name':pinKey,'value':jsonEncode(pin)});
+            check();
+          });
+          journaled=true;
         });
-      });
+      } on AlchemistFailure catch(e){
+        // Only the explicit pre-write CAS/active-claim rejection of this
+        // first and only send proves noncommit. A timeout, 503 or later
+        // status observation must never clear the unresolved record.
+        if(journaled&&e.status==409&&const {'GAS7_STATE_CONFLICT','COMMON_EFFECT_BUSY'}.contains(e.code)){
+          await db.transaction((tx) async{
+            check();
+            if(await read(tx,key)!=encoded||await read(tx,pinKey)!=jsonEncode(pin))
+              throw const FormatException('P22_ADMIN_PENDING');
+            await tx.delete('app_settings',where:'name=?',whereArgs:[key]);
+            await tx.delete('app_settings',where:'name=?',whereArgs:[pinKey]);check();
+          });
+        }
+        rethrow;
+      }
       check();validateReceipt(r);
       // Persist actual receipt before the separate fresh proof/readback. Never
       // reconstruct an SQL receipt or lose the original GAS7 ACK on later read failure.
