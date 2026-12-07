@@ -4,7 +4,7 @@ import {createReadStream} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename,join} from 'node:path';
 import archive from '../../experimental/backup22.cjs';
-import {capturePostgres,restorePostgres,securityTables} from './backup_postgres.mjs';
+import {capturePostgres,restorePostgres,securityTables,productArchiveProfile,assertProductArchive} from './backup_postgres.mjs';
 import {backupHash,emptyGroups} from './backup_storage.mjs';
 import {driveChunkBytes} from './drive_binary.mjs';
 import {digest,verifyCatalogProjectionRows,verifyCatalogProjectionSourceV2} from '../core/contracts.mjs';
@@ -40,7 +40,11 @@ function archiveUniqueIndex(rows,key,code) {
  return result;
 }
 const mediaKey=(contentId,revisionId)=>JSON.stringify([contentId,revisionId]);
-export function mediaIndex(snapshot) {
+export function mediaIndex(snapshot,{products=null}={}) {
+ // Historical archive profile is verified before any dependency scan. Product
+ // data without qualified historical/media producers cannot pass this gate.
+ if(snapshot?.migrations||Object.keys(snapshot?.tables??{}).some(n=>n.startsWith('product_rating_')||n.startsWith('product_diary_')))
+  assertProductArchive(snapshot,products,{historical:true});
  const index=new Map(),refs=new Map();
  for(const json of snapshot.tables.published_media??[]) {
   const row=JSON.parse(json);
@@ -493,13 +497,16 @@ export function retentionPlan(records,pins,now,policy={regular:7,verified:3,mont
 }
 
 export class BackupService {
- constructor({repository,storage,ledger,key,mediaStore,clock=Date.now,budget=async()=>null,criticalIntervalMs=15*60000,r1=null}) {
+ constructor({repository,storage,ledger,key,mediaStore,clock=Date.now,budget=async()=>null,criticalIntervalMs=15*60000,r1=null,products=null}) {
   if(!Buffer.isBuffer(key)||key.length!==32||!storage?.privateVerified||key.equals(ledger.key)||
      !Number.isSafeInteger(criticalIntervalMs)||criticalIntervalMs<0) fail('BACKUP_CONFIG_REQUIRED');
   if(r1!==null&&(r1.mode!=='CONTROLLED'||!id(r1.scope)||!id(r1.epoch)||
     !Array.isArray(r1.ownerSubjects)||!r1.ownerSubjects.length||
     [r1.authorize,r1.publishArchive,r1.verifyArchive].some(f=>typeof f!=='function')))fail('BACKUP_R1_CONTROL_REQUIRED',422);
-  Object.assign(this,{repository,storage,ledger,key,mediaStore,clock,budget,criticalIntervalMs,r1,
+  const selected=productArchiveProfile(products);
+  if(selected.length&&!r1)fail('BACKUP_PRODUCT_R1_REQUIRED',422);
+  const productFlags=Object.freeze({productRatings:selected.some(m=>m.id==='013'),productDiary:selected.some(m=>m.id==='014')});
+  Object.assign(this,{repository,storage,ledger,key,mediaStore,clock,budget,criticalIntervalMs,r1,products:productFlags,
    kind:r1?r1Kind:kind});
  }
 
@@ -616,8 +623,8 @@ export class BackupService {
  }
 
  async #create(claims,state,save,staging,automatic=false) {
-  const snapshot=await capturePostgres(this.repository,db=>this.#authority(claims,db),{r1:this.r1});
-  const sources=mediaIndex(snapshot);
+  const snapshot=await capturePostgres(this.repository,db=>this.#authority(claims,db),{r1:this.r1,products:this.products});
+  const sources=mediaIndex(snapshot,{products:this.products});
   const snapshotHash=digest(snapshot);
   const securityHash=this.r1?snapshot.securityDigest:digest(securityTables.map(name=>snapshot.tables[name]));
   const mediaHash=digest(sources.map(({sha256,byteLength,mime})=>({sha256,byteLength,mime})));
@@ -688,7 +695,7 @@ export class BackupService {
      (this.r1&&(groups.database?.format!=='p22-postgres-r1'||
        groups.database.roleArchive?.scope!==this.r1.scope||groups.database.roleArchive?.epoch!==this.r1.epoch))||
      'backup-'+digest(groups.database)!==record.backupId) fail('BACKUP_SCOPE_MISMATCH',422);
-  const expected=mediaIndex(groups.database);
+  const expected=mediaIndex(groups.database,{products:this.products});
   if(!Array.isArray(groups.assets) || expected.length!==groups.assets.length ||
      JSON.stringify(expected.map(a=>a.sha256))!==JSON.stringify(record.blobs)) fail('BACKUP_MEDIA_CLOSURE',422);
   for(let i=0;i<expected.length;i++) {
@@ -707,7 +714,7 @@ export class BackupService {
   try {
    const r1=this.r1?{...this.r1,verifyArchive:proof=>this.r1.verifyArchive({
     ...proof,backupId:record.backupId,reference:{...record.reference}})}:null;
-   const sql=await restorePostgres(groups.database,db,{r1});
+   const sql=await restorePostgres(groups.database,db,{r1,products:this.products});
    const target=join(root,'media');
    await mkdir(target,{mode:0o700});
    for(const asset of groups.assets) {

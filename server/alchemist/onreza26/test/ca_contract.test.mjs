@@ -1163,3 +1163,31 @@ test('C-B V3-TRACK: standalone child keeps exact root, module and program depend
   assert.equal(child.facts.nodes.some(n=>digest(n.ref)===digest(target)),true);
  }
 });
+
+ 
+// S2/S3 B: explicit archive profile and historical empty-profile closure.
+// Test-source only; physical PostgreSQL rendering/restore needs an isolated run.
+import {productArchiveProfile,assertProductArchive} from '../adapters/backup_postgres.mjs';
+test('product archive profiles are separate, exact opt-in and fail closed',()=>{
+ const flags={productRatings:true,productDiary:true};
+ const selected=productArchiveProfile(flags);
+ assert.deepEqual(productArchiveProfile(null),[]);
+ assert.deepEqual(selected.map(m=>m.id),['013','014']);
+ assert.deepEqual(selected.map(m=>m.tables.length),[10,8]);
+ assert.throws(()=>productArchiveProfile({productRatings:'true'}),/BACKUP_PRODUCT_PROFILE_INVALID/);
+ const snapshot={migrations:selected.map(({id,sha256})=>({id,sha256})),
+  tables:Object.fromEntries(selected.flatMap(m=>m.tables).map(n=>[n,[]]))};
+ assert.deepEqual(assertProductArchive(snapshot,flags).map(m=>m.id),['013','014']);
+ assert.throws(()=>assertProductArchive(snapshot,null),/BACKUP_PRODUCT_INVENTORY/);
+ const missing=structuredClone(snapshot);delete missing.tables.product_rating_targets;
+ assert.throws(()=>assertProductArchive(missing,flags),/BACKUP_PRODUCT_INVENTORY/);
+ const wrong=structuredClone(snapshot);wrong.migrations[0].sha256='0'.repeat(64);
+ assert.throws(()=>assertProductArchive(wrong,flags),/BACKUP_PRODUCT_INVENTORY/);
+ const populated=structuredClone(snapshot);populated.tables.product_diary_entries.push('{}');
+ assert.throws(()=>assertProductArchive(populated,flags),/BACKUP_PRODUCT_CLOSURE_NOT_QUALIFIED/);
+ const legacy={migrations:[{id:'001',sha256:'0'.repeat(64)}],tables:{identities:[]}};
+ assert.deepEqual(assertProductArchive(legacy,flags,{historical:true}),[]);
+ assert.throws(()=>assertProductArchive(legacy,flags),/BACKUP_PRODUCT_INVENTORY/);
+ const extra=structuredClone(legacy);extra.tables.product_diary_unknown=[];
+ assert.throws(()=>assertProductArchive(extra,flags,{historical:true}),/BACKUP_PRODUCT_INVENTORY/);
+});
