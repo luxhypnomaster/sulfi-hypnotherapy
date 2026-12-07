@@ -10,7 +10,10 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
   const greater=(a,b)=>gen(a)&&gen(b)&&(a.length>b.length||(a.length===b.length&&a>b));
   const fail=code=>{throw Error(code);};
   const p=Object.freeze({...profile});
-  const actions=['recovery.redeploy','recovery.activate-release'];
+  const actions=['recovery.redeploy','recovery.activate-release','release.update'];
+  // This is the one approved P22 delivery channel, not a configurable branch picker.
+  const fixedRelease=p.branch==='release/protocol22'&&
+    ['release/protocol22','refs/heads/release/protocol22'].includes(p.sourceRef);
   if(![p.projectId,p.environmentId,p.serviceId,p.sourceId].every(uuid)||!sha(p.approvedCommitSha)||
      typeof p.branch!=='string'||!/^[A-Za-z0-9_./-]{1,50}$/.test(p.branch)||
      typeof p.sourceRef!=='string'||!p.sourceRef||
@@ -50,13 +53,25 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     if(s.sourceType!=='GIT'||s.sourceId!==p.sourceId||s.sourceRef!==p.sourceRef||s.gitUrl!==p.gitUrl||
        s.rootDirectory!==p.rootDirectory||s.deletionRequestedAt!==null)fail('ONREZA_SERVICE_SOURCE_MISMATCH');
   }
-  function exactDeployment(id,commit){
-    if(!uuid(id)||!sha(commit))fail('ONREZA_DEPLOYMENT_REF_REQUIRED');
+  function deploymentRead(id){
+    if(!uuid(id))fail('ONREZA_DEPLOYMENT_REF_REQUIRED');
     const v=call('get','/v1/deployments/'+id,undefined,'read').value;
     if(v?.id!==id||v.projectId!==p.projectId||v.environmentId!==p.environmentId||
-       v.serviceId!==p.serviceId||v.commitSha!==commit||v.isPreview!==false||
+       v.serviceId!==p.serviceId||!sha(v.commitSha)||v.isPreview!==false||
        typeof v.status!=='string')fail('ONREZA_DEPLOYMENT_MISMATCH');
     return {deploymentId:id,commitSha:v.commitSha,status:v.status,active:v.isActive===true};
+  }
+  function exactDeployment(id,commit){
+    if(!sha(commit))fail('ONREZA_DEPLOYMENT_REF_REQUIRED');
+    const d=deploymentRead(id);
+    if(d.commitSha!==commit)fail('ONREZA_DEPLOYMENT_MISMATCH');
+    return d;
+  }
+  function servingCommit(s){
+    if(!s.converged||!uuid(s.deploymentId))fail('ONREZA_CURRENT_RELEASE_UNKNOWN');
+    const d=deploymentRead(s.deploymentId);
+    if(d.status!=='LIVE')fail('ONREZA_CURRENT_RELEASE_UNKNOWN');
+    return d.commitSha;
   }
   function retained(){
     // Activate only the configured compatible retained release, not arbitrary history.
@@ -72,14 +87,20 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     exactDeployment(p.recoveryDeploymentId,p.recoveryCommitSha);
     return p.recoveryReleaseId;
   }
-  function preview(action,requestId){
+  function preview(action,requestId,approvedUpdate=null){
     if(!uuid7(requestId)||!actions.includes(action))fail('ONREZA_ACTION_DENIED');
-    const restore=action==='recovery.activate-release';
+    const restore=action==='recovery.activate-release',update=action==='release.update';
+    if(update&&(!fixedRelease||approvedUpdate?.operationId!==requestId||!sha(approvedUpdate.commitSha)))
+      fail('ONREZA_UPDATE_ADMISSION_REQUIRED');
     checkService(restore);
     const s=serving(),releaseId=restore?retained():null;
+    const commitSha=restore?p.recoveryCommitSha:update?approvedUpdate.commitSha:
+      fixedRelease?servingCommit(s):p.approvedCommitSha;
+    if(update&&(s.generation!==approvedUpdate.previous.generation||
+       s.deploymentId!==approvedUpdate.previous.deploymentId||servingCommit(s)!==approvedUpdate.previous.commitSha||
+       commitSha===approvedUpdate.previous.commitSha))fail('ONREZA_UPDATE_PREDECESSOR_CHANGED');
     return Object.freeze({action,requestId,projectId:p.projectId,environmentId:p.environmentId,
-      serviceId:p.serviceId,expectedGeneration:s.generation,
-      commitSha:restore?p.recoveryCommitSha:p.approvedCommitSha,releaseId});
+      serviceId:p.serviceId,expectedGeneration:s.generation,commitSha,releaseId});
   }
   function dispatch(intent,grant){
     // The existing durable claim must already be committed. admitEffect is a real
@@ -89,12 +110,17 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
        intent.serviceId!==p.serviceId||!actions.includes(intent.action))fail('ONREZA_INTENT_DENIED');
     const keys=['action','requestId','projectId','environmentId','serviceId','expectedGeneration','commitSha','releaseId'];
     if(Object.keys(intent).length!==keys.length||keys.some(k=>!Object.prototype.hasOwnProperty.call(intent,k)))fail('ONREZA_INTENT_DENIED');
-    const restore=intent.action==='recovery.activate-release';
+    const restore=intent.action==='recovery.activate-release',update=intent.action==='release.update';
     if(restore?(intent.releaseId!==p.recoveryReleaseId||intent.commitSha!==p.recoveryCommitSha):
-       (intent.releaseId!==null||intent.commitSha!==p.approvedCommitSha))fail('ONREZA_INTENT_DENIED');
+       (intent.releaseId!==null||!sha(intent.commitSha)||update&&!fixedRelease||
+         !update&&!fixedRelease&&intent.commitSha!==p.approvedCommitSha))fail('ONREZA_INTENT_DENIED');
     checkService(restore);
     const s=serving();
     if(s.generation!==intent.expectedGeneration)fail('ONREZA_GENERATION_CHANGED');
+    if(!restore&&fixedRelease){
+      const live=servingCommit(s);
+      if(update?live===intent.commitSha:live!==intent.commitSha)fail('ONREZA_CURRENT_RELEASE_CHANGED');
+    }
     if(restore&&retained()!==intent.releaseId)fail('ONREZA_RETAINED_RELEASE_UNVERIFIED');
     const credential=readCredential('write');
     if(admitEffect(intent,grant)!==true)fail('ONREZA_OWNER_CONFIRMATION_REQUIRED');
@@ -111,7 +137,7 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     }
     r=call('post','/v1/deployments/set',{projectId:p.projectId,environmentId:p.environmentId,
       expectedGeneration:intent.expectedGeneration,idempotencyKey:intent.requestId,
-      selection:{kind:'SERVICES',services:[{serviceId:p.serviceId,branch:p.branch,commitSha:p.approvedCommitSha}]}},'write',credential);
+      selection:{kind:'SERVICES',services:[{serviceId:p.serviceId,branch:p.branch,commitSha:intent.commitSha}]}},'write',credential);
     const v=r.value;
     if(r.status!==200||!uuid(v?.operationId)||!greater(v.generation,intent.expectedGeneration)||
        !['PENDING','ACCEPTED'].includes(v.status)||typeof v.replayed!=='boolean'||
@@ -120,19 +146,29 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     return {kind:'ACCEPTED',operationId:v.operationId,generation:v.generation,
       deploymentId:v.deployments[0].id,releaseId:null,commitSha:intent.commitSha};
   }
-  function observe(receipt){
+  function observe(receipt,intent=null){
     // The receipt is from the persisted dispatch result, not the mobile request.
     if(!receipt||receipt.kind!=='ACCEPTED'||!uuid(receipt.operationId)||!gen(receipt.generation)||
        !uuid(receipt.deploymentId)||!sha(receipt.commitSha)||
        !(receipt.releaseId===null||uuid(receipt.releaseId)))fail('ONREZA_RECEIPT_REQUIRED');
-    if(receipt.releaseId===null?receipt.commitSha!==p.approvedCommitSha:
+    // For a fixed release channel, status is bound to the immutable persisted
+    // job intent, not a later promotion or mutable approvedCommitSha.
+    const update=intent?.action==='release.update';
+    if(receipt.releaseId===null?(fixedRelease?
+       (!intent||!['release.update','recovery.redeploy'].includes(intent.action)||
+        intent.projectId!==p.projectId||intent.environmentId!==p.environmentId||intent.serviceId!==p.serviceId||
+        intent.releaseId!==null||receipt.commitSha!==intent.commitSha||!greater(receipt.generation,intent.expectedGeneration)):
+       receipt.commitSha!==p.approvedCommitSha):
        (receipt.releaseId!==p.recoveryReleaseId||receipt.deploymentId!==p.recoveryDeploymentId||receipt.commitSha!==p.recoveryCommitSha))fail('ONREZA_RECEIPT_MISMATCH');
     const s=serving(),d=exactDeployment(receipt.deploymentId,receipt.commitSha);
     const exact=s.operationId===receipt.operationId&&s.generation===receipt.generation&&
        s.deploymentId===receipt.deploymentId&&(receipt.releaseId===null||s.observedReleaseId===receipt.releaseId);
     return {observedAt:s.observedAt,operationId:receipt.operationId,deploymentId:d.deploymentId,
       providerStatus:d.status,generation:s.generation,
-      state:!exact?'UNKNOWN':s.converged&&d.status==='LIVE'?'SERVING_CONFIRMED':
+      // A terminal failed update can be observed after rollback; settlement
+      // still requires the separate exact rollback proof in DEPLOY admission.
+      state:update&&['FAILED','CANCELLED'].includes(d.status)?'PROVIDER_FAILED':
+        !exact?'UNKNOWN':s.converged&&d.status==='LIVE'?'SERVING_CONFIRMED':
         ['FAILED','CANCELLED'].includes(d.status)?'PROVIDER_FAILED':'IN_PROGRESS',
       applicationReadiness:'NOT_ATTESTED'};
   }

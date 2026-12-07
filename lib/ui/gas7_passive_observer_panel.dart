@@ -103,7 +103,7 @@ class _Gas7ManualPanelState extends State<Gas7ManualPanel>{
   @override
   void initState(){super.initState();WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_run(_load);});}
   Future<void> _prepare(String action) async{
-    final p=await c.previewRecovery(action,Gas7PassiveClient.newRequestId());
+    final p=await c.previewRecovery(action,action=='release.update'?null:Gas7PassiveClient.newRequestId());
     if(current)setState(()=>_preview=p);
   }
   Future<bool> _ask(String title,String details) async{
@@ -118,7 +118,7 @@ class _Gas7ManualPanelState extends State<Gas7ManualPanel>{
     final intent=_preview;if(intent==null||!current)return;
     final update=intent['action']=='release.update';
     final details=update
-        ?'Ветка: ${intent['branch']}\nСейчас: ${intent['servingCommitSha']}\nУтверждённая версия: ${intent['commitSha']}\nОткат: ${intent['rollbackCommitSha']}\nПоколение: ${intent['expectedGeneration']}\nДанные сохраняются; сервер проверяет допуск и архив.'
+        ?'Ветка: ${Gas7PassiveClient.releaseBranch}\nУтверждённая версия: ${intent['commitSha']}\nПоколение: ${intent['expectedGeneration']}\nGAS7 проверяет фактический архив, допуск и возможность отката.'
         :'Действие: ${intent['action']}\nВерсия: ${intent['commitSha']}\nПоколение: ${intent['expectedGeneration']}';
     if(!await _ask(update?'Управляемое обновление Protocol22':'Ручное восстановление',details))return;
     if(!current)return;
@@ -163,9 +163,7 @@ class _Gas7ManualPanelState extends State<Gas7ManualPanel>{
         OutlinedButton(onPressed:canPrepare?()=>_run(()=>_prepare('release.update')):null,child:const Text('Подготовить обновление Protocol22')),
       if(preview!=null)...[
         if(preview['action']=='release.update')...[
-          Text('Ветка: ${preview['branch']}'),
-          Text('Текущая версия: ${preview['servingCommitSha']}'),
-          Text('Версия отката: ${preview['rollbackCommitSha']}'),
+          const Text('Ветка: release/protocol22'),
         ],
         Text('Версия: ${preview['commitSha']} · поколение: ${preview['expectedGeneration']}'),
         OutlinedButton(onPressed:_busy?null:()=>_run(_confirm),child:const Text('Подтвердить точное действие')),

@@ -6,6 +6,7 @@ const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(x);
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const git=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const gen=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(x);
+const uuid7=x=>uuid(x)&&x[14]==='7'&&/[89ab]/.test(x[19]);
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.prototype.hasOwnProperty.call(v,x));
 const documentId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4',parentId='0ABrLaZRM6rT6Uk9PVA';
@@ -94,21 +95,47 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
     verifyMachineIdentity(credential,owner,initialConfig.ciAudience)!==owner)fail('DEPLOY_IDENTITY_DENIED');
   const account=current.record.authority.accounts.find(x=>x.subject===owner&&x.role==='OWNER');
   if(!account||account.blocked)fail('DEPLOY_IDENTITY_DENIED');
+  const v=deployPin({current,operationId,binding,phase,native:false});
+  return {...v,principal:owner};
+ }
+ // The existing protected admission slot is shared. Native approval is not
+ // a CI bearer and cannot be consumed by the ordinary GitHub delivery route.
+ function deployPin({current,operationId,binding,phase,native}){
   const v=property('gas7.mvp.deployAdmission.v1'),old=v?.previous;
-  if(!exact(v,['version','sourceSha','targetRef','scope','epoch','operationId','commitSha','authorityDigest','previous','backupReceiptDigest','drainEvidenceRef','deliveryEvidenceRef'])||
+  const keys=['version','sourceSha','targetRef','scope','epoch','operationId','commitSha','authorityDigest','previous','backupReceiptDigest','drainEvidenceRef','deliveryEvidenceRef'];
+  if(native)keys.push('deliveryMode','releaseRef','promotionEvidenceRef','cutoverEvidenceRef','rollbackEvidenceRef','validUntil');
+  if(!exact(v,keys)||
     v.version!==1||v.sourceSha!==sourceSha||v.targetRef!==p.targetRef||v.scope!==a.scope||v.epoch!==a.epoch||
-    !id(v.operationId)||v.operationId!==operationId||!git(v.commitSha)||binding!=='deploy:'+v.commitSha||
+    !id(v.operationId)||(!(native&&phase==='PREVIEW'&&operationId===null)&&v.operationId!==operationId)||
+    !git(v.commitSha)||(!(native&&phase==='PREVIEW'&&binding===null)&&binding!=='deploy:'+v.commitSha)||
     !sha(v.authorityDigest)||!sha(v.backupReceiptDigest)||![v.drainEvidenceRef,v.deliveryEvidenceRef].every(id)||
     !exact(old,['deploymentId','releaseId','generation','commitSha'])||!uuid(old.deploymentId)||!uuid(old.releaseId)||
     !gen(old.generation)||!git(old.commitSha))fail('DEPLOY_ADMISSION_REQUIRED');
-  if(phase==='CLAIM'){
-    // Exact current head, actual pre-update encrypted backup readback, old
-    // writer drain and exclusive authorized GitHub delivery evidence.
+  if(native&&(!uuid7(v.operationId)||v.deliveryMode!=='MASTER_NATIVE'||v.releaseRef!=='refs/heads/release/protocol22'||
+    p.provider.branch!=='release/protocol22'||!['release/protocol22','refs/heads/release/protocol22'].includes(p.provider.sourceRef)||
+    v.commitSha===old.commitSha||![v.promotionEvidenceRef,v.cutoverEvidenceRef,v.rollbackEvidenceRef].every(id)||
+    !Number.isSafeInteger(v.validUntil)||(phase!=='SETTLEMENT'&&v.validUntil<=clock())))fail('UPDATE_ADMISSION_REQUIRED');
+  if(native&&phase!=='SETTLEMENT'&&!providerKey('write'))fail('UPDATE_WRITE_CREDENTIAL_REQUIRED');
+  if(phase==='CLAIM'||phase==='PREVIEW'){
+    // Actual current archive, old writer drain and exclusive delivery.
+    // The protected admission refs must come from real promotion/cutover/
+    // drain/rollback evidence; this loader does not manufacture those facts.
     const raw=storePort.get('gas7.mvp.backupReceipt.v1');
     if(current.digest!==v.authorityDigest||typeof raw!=='string'||storePort.sha256(raw)!==v.backupReceiptDigest||
        readVerifiedBackupStatus({targetRef:p.targetRef,now:clock()})?.state!=='PASS')fail('DEPLOY_BACKUP_REQUIRED');
   }
-  return {...v,principal:owner};
+  return v;
+ }
+ function authorizeNativeUpdate({current,owner:actor,requestId,intent,phase}){
+  // INTERNAL only: caller has just verified independent MASTER action proof
+  // under the authority lock. Re-derive the exact current OWNER from the registry.
+  const account=current.record.authority.accounts.find(x=>x.subject===owner&&x.role==='OWNER');
+  if(!account||account.blocked||actor?.role!=='OWNER'||actor.principalRef!==account.uid||
+     !['PREVIEW','CLAIM','SETTLEMENT'].includes(phase))fail('DEPLOY_IDENTITY_DENIED');
+  const pin=deployPin({current,operationId:requestId,binding:intent?'deploy:'+intent.commitSha:null,phase,native:true});
+  if(current.digest!==pin.authorityDigest||intent&&(intent.action!=='release.update'||
+    intent.expectedGeneration!==pin.previous.generation||intent.commitSha!==pin.commitSha))fail('UPDATE_ADMISSION_REQUIRED');
+  return pin;
  }
  function readDeploySettlement(pin,{outcome,receiptId}){
   const v=property('gas7.mvp.deploySettlement.v1'),d=v?.delivery,r=v?.rollback;
@@ -135,5 +162,5 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   return {verified:true,jobId:job.id,fence:job.fence,providerReceipt:v.providerReceipt,correlationRef:v.correlationRef};
  }
  return Object.freeze({sourceSha,profile:p,admitBootstrap,readProviderCredential,admitProviderRead,readVerifiedBackupStatus,
-   authorizeDeploy,readDeploySettlement,readLostManualReceipt,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
+   authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
 }
