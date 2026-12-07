@@ -73,5 +73,14 @@ var AlchemistJwt = (function () {
     if(c.nonce!==expectedNonce)AlchemistCatalog.fail(401,'IAM_ENROLLMENT_DENIED');
     return {iss:'https://accounts.google.com',aud:c.aud,sub:c.sub,nonce:c.nonce,emailVerified:c.email_verified,exp:c.exp,iat:c.iat};
   }
-  return {verify:verify,verifyR1Identity:verifyR1Identity};
+  // Exact separately configured Google workload identity; no role or
+  // Drive write grant, only the machine effect claim/finish ingress.
+  function verifyMachineIdentity(token,subject,audience) {
+    if(typeof subject!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(subject)||
+       typeof audience!=='string'||!audience||audience.length>512)AlchemistCatalog.fail(503,'AUTH_CONFIGURATION_REQUIRED');
+    var c=verifyIdentity(token,[audience]);
+    if(c.sub!==subject)AlchemistCatalog.fail(403,'AUTHORITY_ACTOR_DENIED');
+    return c.sub;
+  }
+  return {verify:verify,verifyR1Identity:verifyR1Identity,verifyMachineIdentity:verifyMachineIdentity};
 })();

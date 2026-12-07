@@ -85,6 +85,8 @@ export function buildMvpOverlay(sourceSha){
     +moduleSource('drive-authority.mjs','Gas7DriveAuthority',[],['createGas7AuthorityStore'])
     +moduleSource('onreza-manual.mjs','Gas7OnrezaManual',[],['createOnrezaManualControl'])
     +moduleSource('r1-authority-codec.mjs','Gas7R1Authority',[],['createR1AuthorityCodec'])
+    +moduleSource('gas7-effect-protocol.mjs','Gas7EffectProtocol',[],['createGas7EffectState'])
+    +moduleSource('gas7-master-proof.mjs','Gas7MasterProof',[],['createGas7MasterProof','createGas7ProofPrimitives'])
     +moduleSource('mvp-manual-runtime.mjs','Gas7MvpManual',[
       ["import {createCoordinatorCore} from './core.mjs';","const {createCoordinatorCore}=Gas7Core;"],
       ["import {createSnapshotStore} from './storage.mjs';","const {createSnapshotStore}=Gas7Storage;"],
@@ -97,10 +99,12 @@ export function buildMvpOverlay(sourceSha){
       ["import {createCf1Contract} from './cf1-contract.mjs';","const {createCf1Contract}=Gas7Cf1Contract;"],
       ["import {createCf1Diagnostics} from './cf1-diagnostics.mjs';","const {createCf1Diagnostics}=Gas7Cf1Diagnostics;"],
       ["import {createMvpManualRuntime} from './mvp-manual-runtime.mjs';","const {createMvpManualRuntime}=Gas7MvpManual;"],
-      ["import {createR1AuthorityCodec} from './r1-authority-codec.mjs';","const {createR1AuthorityCodec}=Gas7R1Authority;"]
+      ["import {createR1AuthorityCodec} from './r1-authority-codec.mjs';","const {createR1AuthorityCodec}=Gas7R1Authority;"],
+      ["import {createGas7EffectState} from './gas7-effect-protocol.mjs';","const {createGas7EffectState}=Gas7EffectProtocol;"],
+      ["import {createGas7MasterProof,createGas7ProofPrimitives} from './gas7-master-proof.mjs';","const {createGas7MasterProof,createGas7ProofPrimitives}=Gas7MasterProof;"]
     ],['createMvpGasRuntime']);
   const bridge='var GAS7_MVP_SOURCE = '+JSON.stringify(sourceSha)+';\n'+
-    'function gas7MvpRuntime_(){if(typeof gas7MvpPrivateBindings_!=="function")throw Error("GAS7_BINDING_REQUIRED");var b=gas7MvpPrivateBindings_();if(!b||b.sourceSha!==GAS7_MVP_SOURCE)throw Error("GAS7_BINDING_REQUIRED");var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});return Gas7MvpRuntime.createMvpGasRuntime(Object.assign({},b,{Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:port}));}\n'+
+    'function gas7MvpRuntime_(){if(typeof gas7MvpPrivateBindings_!=="function")throw Error("GAS7_BINDING_REQUIRED");var b=gas7MvpPrivateBindings_();if(!b||b.sourceSha!==GAS7_MVP_SOURCE)throw Error("GAS7_BINDING_REQUIRED");var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});return Gas7MvpRuntime.createMvpGasRuntime(Object.assign({},b,{Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:port,proofPrimitives:Gas7MasterProof.createGas7ProofPrimitives({Utilities:Utilities,KJUR:KJUR,KEYUTIL:KEYUTIL,nonceSeed:b.nonceSeed}),verifyGoogle:AlchemistJwt.verifyR1Identity,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity}));}\n'+
     'function gas7MvpStatus_(r){try{return gas7MvpRuntime_().dispatch(r);}catch(_){return {ok:false,status:503,error:{code:"GAS7_BINDING_REQUIRED"}};}}\n';
   const files=[{name:'CoordinatorMvpBundle',type:'SERVER_JS',source:bundle+bridge}];
   return {sourceSha,profile:'gas7-mvp-overlay-v1',files,hashes:files.map(f=>({name:f.name,type:f.type,sha256:hash(f.source)}))};

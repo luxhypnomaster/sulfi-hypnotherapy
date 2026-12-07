@@ -7,19 +7,57 @@ import {createCf1Contract} from './cf1-contract.mjs';
 import {createCf1Diagnostics} from './cf1-diagnostics.mjs';
 import {createMvpManualRuntime} from './mvp-manual-runtime.mjs';
 import {createR1AuthorityCodec} from './r1-authority-codec.mjs';
+import {createGas7EffectState} from './gas7-effect-protocol.mjs';
+import {createGas7MasterProof,createGas7ProofPrimitives} from './gas7-master-proof.mjs';
 const documentId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4';
 const parentId='0ABrLaZRM6rT6Uk9PVA';
 const fail=code=>{throw Error(code);};
 const unavailable=()=>({ok:false,status:503,error:{code:'GAS7_BINDING_REQUIRED'}});
 export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profile,
-  admitBootstrap,admitEnrollmentMutation,verifyMaster,verifyAuthorityActor,admitAuthorityMutationFence,
+  admitBootstrap,admitEnrollmentMutation,proofPrimitives,verifyGoogle,verifyMachineIdentity,
   readProviderCredential,admitProviderRead,readVerifiedBackupStatus,manualBindings,clock=()=>Date.now()}){
   if(profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
-    profile.authority?.parentId!==parentId||typeof verifyMaster!=='function'||
+    profile.authority?.parentId!==parentId||typeof verifyMachineIdentity!=='function'||
     typeof readProviderCredential!=='function'||typeof admitProviderRead!=='function'||
     typeof clock!=='function')fail('GAS7_BINDING_REQUIRED');
   const codec=createR1AuthorityCodec({ownerSubject:profile.authority.ownerSubject});
   const canonical=x=>JSON.stringify(x);
+  const effect=createGas7EffectState({storePort,scope:profile.authority.scope,epoch:profile.authority.epoch,targetRef:profile.targetRef});
+  const proofPort=createGas7MasterProof({storePort,environment:profile.r1Environment,audience:profile.r1Audience,
+    googleAudience:profile.googleAudience,primitives:proofPrimitives,verifyGoogle,clock});
+  const action=(operation,request)=>({operation,request});
+  const verifyMaster=({credential,current})=>proofPort.verify({current,credential,
+    action:action('gas7.status',{targetRef:profile.targetRef}),consume:true});
+  const verifyAuthorityActor=({phase,current,action:a,credential,stepUp,requestId,expectedDigest})=>
+    proofPort.verify({current,credential,stepUp,consume:phase==='COMMIT',action:action('gas7.authorityMutate',{
+      targetRef:profile.targetRef,operation:a.operation,requestId,expectedDigest,request:a.request})});
+  const admitAuthorityMutationFence=()=>effect.assertIdle();
+  function authorizeManual({current,phase,action:a,proof}){
+    const op=phase==='PREVIEW'?'gas7.recoveryPreview':phase==='STATUS'?'gas7.recoveryStatus':'gas7.recoveryConfirm';
+    const request=phase==='PREVIEW'?{targetRef:profile.targetRef,action:a.action,requestId:a.requestId}:
+      phase==='STATUS'?{targetRef:profile.targetRef,requestId:a.requestId}:{targetRef:profile.targetRef,intent:a};
+    if(phase==='QUEUE_INITIALIZE')fail('MANUAL_QUEUE_PRIVATE_BOOTSTRAP_REQUIRED');
+    return proofPort.verify({current,credential:proof.credential,stepUp:proof.stepUp,
+      action:action(op,request),consume:phase!=='CONFIRM_PREPARE'});
+  }
+  function claimCommonEffect({current,job,intent}){
+    const claim=effect.claim(current,{operationId:intent.requestId,kind:'MANUAL',principal:job.principalRef,
+      binding:'manual:'+job.id+':'+job.fence});
+    return {verified:true,jobId:job.id,fence:job.fence,targetRef:profile.targetRef,currentDigest:current.digest,claim};
+  }
+  function assertCommonEffect({claim,current,job,intent}){
+    return claim?.jobId===job.id&&claim.fence===job.fence&&claim.claim?.operationId===intent.requestId&&
+      effect.assertClaim(current,claim.claim);
+  }
+  function finalizeCommonEffect({current,job,observation,receipt}){
+    const claim=effect.read().active??effect.read().last?.claim;
+    if(!claim||claim.kind!=='MANUAL'||claim.operationId!==job.request.requestId||claim.principal!==job.principalRef||
+      claim.binding!=='manual:'+job.id+':'+job.fence||receipt.jobId!==job.id||receipt.fence!==job.fence||
+      receipt.runRef!==job.runRef||receipt.final!==true||
+      (observation.state==='SERVING_CONFIRMED'?'PASS':observation.state==='PROVIDER_FAILED'?'FAIL':null)!==receipt.status)fail('MANUAL_COMMON_FENCE_REQUIRED');
+    effect.finish(current,claim,{outcome:receipt.status,receiptId:receipt.receiptId});
+    return {verified:true,safeToRelease:true,receiptId:receipt.receiptId,jobId:job.id,fence:job.fence,status:receipt.status,runRef:job.runRef};
+  }
   function checkedActor(current,verified){return codec.resolveMaster(current.record.authority,verified,clock());}
   // Final mutation admission happens inside the existing authority lock, after
   // CAS predecessor check. Exact R1 proof and cross-server interlock are real bindings.
@@ -65,7 +103,11 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       return {plan,digest:current.digest,record:{version:1,state:'ACTIVE',scope:current.record.scope,epoch:current.record.epoch,
         sequence:current.record.sequence+1,previous:current.digest,operationId:q.requestId,authority:plan.authority}};
     });
-    if(!p.plan.changed)return {...p.plan.result,sequence:p.record.sequence,digest:p.digest};
+    if(!p.plan.changed){
+      authority.withCurrent(current=>{if(current.digest!==p.digest)fail('AUTHORITY_VERSION_CONFLICT');
+        effect.assertIdle();verifyAuthorityActor({phase:'COMMIT',current,action,credential,stepUp:q.proof,requestId:q.requestId,expectedDigest:q.expectedDigest});});
+      return {...p.plan.result,sequence:p.record.sequence,digest:p.digest};
+    }
     const committed=authority.replace(p.digest,p.record,proof);
     return {...p.plan.result,...committed};
   }
@@ -103,24 +145,35 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   }
   // No effect path is constructed unless all real private binding ports exist.
   let manual=null;
-  if(manualBindings!==undefined&&manualBindings!==null&&typeof manualBindings.authorizeOwner!=='function')fail('MANUAL_BINDING_REQUIRED');
+  if(manualBindings!==undefined&&manualBindings!==null&&typeof manualBindings.readManualCredential!=='function')fail('MANUAL_BINDING_REQUIRED');
   if(manualBindings!==undefined&&manualBindings!==null)manual=createMvpManualRuntime({
     authority,storePort,UrlFetchApp,profile,clock,
     readManualCredential:manualBindings.readManualCredential,
-    authorizeOwner:x=>checkedActor(x.current,manualBindings.authorizeOwner(x)),claimCommonEffect:manualBindings.claimCommonEffect,
-    assertCommonEffect:manualBindings.assertCommonEffect,finalizeCommonEffect:manualBindings.finalizeCommonEffect});
+    authorizeOwner:x=>checkedActor(x.current,authorizeManual(x)),claimCommonEffect,
+    assertCommonEffect,finalizeCommonEffect});
   function dispatch(request){
     if(request?.operation==='gas7.status')return status(request);
     const denied=()=>({ok:false,status:403,error:{code:'GAS7_OPERATION_DENIED'}});
     const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.prototype.hasOwnProperty.call(v,x));
-    if(request?.version!==1||typeof request.credential!=='string'||request.credential.length<1||
-      request.credential.length>8192||Object.keys(request).some(k=>!['version','operation','credential','parameters','traceId'].includes(k))||
+    if(request?.version!==1||(request.operation!=='gas7.masterChallenge'&&(typeof request.credential!=='string'||request.credential.length<1||
+      request.credential.length>32768))||Object.keys(request).some(k=>!['version','operation','credential','parameters','traceId'].includes(k))||
       ('traceId' in request&&(typeof request.traceId!=='string'||!/^[a-f0-9]{32}$/.test(request.traceId)))||
       !request.parameters||request.parameters.targetRef!==profile.targetRef)return denied();
     const q=request.parameters,proof={credential:request.credential,stepUp:null};
     try{
       let result;
-      if(request.operation==='gas7.authorityMutate'&&exact(q,['targetRef','operation','requestId','expectedDigest','request','proof'])&&
+      if(request.operation==='gas7.masterChallenge'&&exact(q,['targetRef','uid','iid','actionHash']))
+        result=authority.withCurrent(current=>proofPort.issue(current,q));
+      else if(request.operation==='gas7.effectClaim'&&exact(q,['targetRef','operationId','binding'])){
+        const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
+        if(principal!==profile.effectMachineSubject||typeof q.binding!=='string'||
+          !/^(startup|request:\/_iam\/r1\/[a-zA-Z0-9_/-]{1,180}|backup:(create|verify|restore-test|list))$/.test(q.binding))return denied();
+        result=authority.withCurrent(current=>effect.claim(current,{operationId:q.operationId,kind:'P22',principal,binding:q.binding}));
+      }else if(request.operation==='gas7.effectFinish'&&exact(q,['targetRef','claim','outcome','receiptId'])){
+        const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
+        if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||q.claim?.kind!=='P22')return denied();
+        result=authority.withCurrent(current=>effect.finish(current,q.claim,{outcome:q.outcome,receiptId:q.receiptId}));
+      }else if(request.operation==='gas7.authorityMutate'&&exact(q,['targetRef','operation','requestId','expectedDigest','request','proof'])&&
         exact(q.proof,['challengeId','idToken','signature'])&&typeof q.proof.challengeId==='string'&&/^[A-Za-z0-9_-]{43}$/.test(q.proof.challengeId)&&
         typeof q.proof.idToken==='string'&&q.proof.idToken.length<=16384&&typeof q.proof.signature==='string'&&q.proof.signature.length<=108)
         result=mutateAuthority(q,request.credential);
@@ -138,6 +191,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       else return denied();
       return {ok:true,status:200,result};
     }catch(e){
+      if(e?.message==='COMMON_EFFECT_BUSY')return {ok:false,status:409,error:{code:'COMMON_EFFECT_BUSY'}};
       if(['AUTHORITY_VERSION_CONFLICT','AUTHORITY_CONFLICT','AUTHORITY_STATE_CONFLICT','IDEMPOTENCY_CONFLICT'].includes(e?.message))
         return {ok:false,status:409,error:{code:'GAS7_STATE_CONFLICT'}};
       return ['MANUAL_OWNER_REQUIRED','MANUAL_OWNER_CHANGED','MANUAL_ACTION_DENIED','MANUAL_TARGET_DENIED','NATIVE_INTENT_INVALID','MANUAL_JOB_NOT_FOUND',
@@ -149,7 +203,10 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     initializeManualQueue:proof=>{if(!manual)fail('MANUAL_BINDING_REQUIRED');return manual.initializeQueue(proof);},
     // INTERNAL ONLY: bootstrap and mutation each check the actual proof and CAS in authority.
     // No HTTP mapping until the exact R1 proof contract is bound.
-    initializeAuthority:(record,proof)=>authority.initialize(record,proof),
+    initializeAuthority:(record,proof)=>{
+      const receipt=authority.initialize(record,proof);
+      authority.withCurrent(()=>effect.initialize());return receipt;
+    },
     replaceAuthority:(expectedDigest,record,proof)=>authority.replace(expectedDigest,record,proof),
     withCurrentAuthority:fn=>authority.withCurrent(fn)});
 }
