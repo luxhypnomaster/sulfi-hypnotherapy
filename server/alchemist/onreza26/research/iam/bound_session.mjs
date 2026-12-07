@@ -34,7 +34,7 @@ export async function assertBoundSession(client,claims,now,{assertCurrentBuildPo
   method:row.verification_method,policyRevision:Number(row.verification_policy_revision)})!==true)denied();
  if(!includeAuthorityBinding)return {product:row.product};
  const versions=[row.trust_revision,row.user_generation,row.installation_generation,row.key_version].map(v=>v==null?'':String(v));
- if(!versions.every(v=>/^[1-9][0-9]{0,18}$/.test(v))||! /^[a-f0-9]{64}$/.test(row.key_fingerprint??''))denied();
+ if(!versions.every((v,i)=>(i===2?/^(0|[1-9][0-9]{0,18})$/:/^[1-9][0-9]{0,18}$/).test(v))||! /^[a-f0-9]{64}$/.test(row.key_fingerprint??''))denied();
  return {product:row.product,keyFingerprint:row.key_fingerprint,trustRevision:versions[0],
   userGeneration:versions[1],installationGeneration:versions[2],keyVersion:versions[3]};
 }

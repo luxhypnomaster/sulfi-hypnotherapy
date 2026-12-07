@@ -123,11 +123,17 @@ export class EnrollmentRepository {
    let user=(await c.query('SELECT uid FROM '+S+'identities WHERE issuer=$1 AND subject=$2 FOR UPDATE',[identity.iss,identity.sub])).rows[0];
    const isNew=!user;
    // The verified external account assignment precedes SQL identity creation.
-   const admittedUid=this.resolveAdmission===null?null:await this.resolveAdmission({
+   const grant=this.resolveAdmission===null?null:await this.resolveAdmission({
     issuer:identity.iss,subject:identity.sub,existingUid:user?.uid??null,
-    product:ch.product,iid:ch.iid,keyFingerprint:fingerprint,
+    product:ch.product,iid:ch.iid,keyFingerprint:fingerprint,publicKeySpki:spki,evidence,
     keyVersion:String(installation?.key_version??1),purpose:ch.purpose,scope:'client:public'});
-   if(this.resolveAdmission!==null&&(!validId(admittedUid)||user&&user.uid!==admittedUid))deny();
+   const admittedUid=grant?.uid??null;
+   if(this.resolveAdmission!==null&&(!validId(admittedUid)||user&&user.uid!==admittedUid||
+     !['OWNER','ADMIN','EDITOR','AUTHOR','CLIENT'].includes(grant.role)||
+     !Number.isSafeInteger(grant.roleVersion)||grant.roleVersion<1||
+     typeof grant.canManageSubordinateRoles!=='boolean'||
+     ![grant.userGeneration,grant.trustRevision,grant.keyVersion].every(v=>typeof v==='string'&&/^[1-9][0-9]{0,18}$/.test(v))||
+     typeof grant.installationGeneration!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(grant.installationGeneration)))deny();
    if(!user){
     if(!this.allowNew)deny();
     await c.query('INSERT INTO '+S+'identities(uid,issuer,subject) VALUES($1,$2,$3) ON CONFLICT(issuer,subject) DO NOTHING',[admittedUid??randomUUID(),identity.iss,identity.sub]);
@@ -139,30 +145,48 @@ export class EnrollmentRepository {
    if(this.recordEnrollment)await this.recordEnrollment(c,uid,{isNew,verified:identity});
    await c.query('INSERT INTO '+S+'iam_user_security(uid) VALUES($1) ON CONFLICT DO NOTHING',[uid]);
    const us=(await c.query('SELECT blocked,generation FROM '+S+'iam_user_security WHERE uid=$1 FOR UPDATE',[uid])).rows[0];
-   const role=(await c.query('SELECT role_version FROM '+S+'authority WHERE uid=$1 FOR SHARE',[uid])).rows[0];
+   const role=(await c.query('SELECT role,role_version,can_manage_subordinate_roles FROM '+S+'authority WHERE uid=$1 FOR UPDATE',[uid])).rows[0];
    if(!us||us.blocked!==false||!role)deny();
+   if(grant){
+    // SQL is a projection of the fenced external grant. Never overwrite a
+    // locally blocked account or roll a local revocation generation backward.
+    if(BigInt(us.generation)>BigInt(grant.userGeneration)||BigInt(role.role_version)>BigInt(grant.roleVersion))deny();
+    if(!isNew&&BigInt(role.role_version)===BigInt(grant.roleVersion)&&
+     (role.role!==grant.role||role.can_manage_subordinate_roles!==grant.canManageSubordinateRoles)&&
+     !(grant.role==='OWNER'&&role.role==='CLIENT'&&!role.can_manage_subordinate_roles))deny();
+    await c.query('UPDATE '+S+'authority SET role=$2,role_version=$3,can_manage_subordinate_roles=$4 WHERE uid=$1',
+     [uid,grant.role,grant.roleVersion,grant.canManageSubordinateRoles]);
+    await c.query('UPDATE '+S+'iam_user_security SET generation=$2 WHERE uid=$1',[uid,grant.userGeneration]);
+    us.generation=grant.userGeneration;role.role_version=grant.roleVersion;
+   }
    if(ch.purpose==='REGISTER'){
     // After isolated 010 cutover: installations has only its stable iid anchor.
     await c.query('INSERT INTO '+S+'installations(iid) VALUES($1)',[ch.iid]);
-    await c.query('INSERT INTO '+S+'installation_security(iid,blocked,generation) VALUES($1,false,1)',[ch.iid]);
+    await c.query('INSERT INTO '+S+'installation_security(iid,blocked,generation) VALUES($1,false,$2)',[ch.iid,grant?.installationGeneration??1]);
     await c.query(`INSERT INTO p22_stage26.iam_installation_identity
      (iid,product,device_mode,key_id,public_key_spki,key_fingerprint,verification_method,verification_policy_revision,
       package_name,signer_sha256,verified_at)
      VALUES($1,$2,'PERSONAL',$3,$4,$5,$6,$7,$8,$9,CURRENT_TIMESTAMP)`,
      [ch.iid,ch.product,randomUUID(),Buffer.from(spki,'base64url'),fingerprint,evidence.method,evidence.policyRevision,evidence.packageName,evidence.signerSha256]);
-    installation={generation:1,key_version:1};
+    installation={generation:grant?.installationGeneration??1,key_version:1};
+   }else if(grant){
+    if(BigInt(installation.generation)>BigInt(grant.installationGeneration))deny();
+    await c.query('UPDATE '+S+'installation_security SET generation=$2 WHERE iid=$1',[ch.iid,grant.installationGeneration]);
+    installation.generation=grant.installationGeneration;
    }
-   const prior=(await c.query('SELECT status FROM '+S+'iam_trust_links WHERE uid=$1 AND iid=$2 FOR UPDATE',[uid,ch.iid])).rows[0];
+   const prior=(await c.query('SELECT status,revision FROM '+S+'iam_trust_links WHERE uid=$1 AND iid=$2 FOR UPDATE',[uid,ch.iid])).rows[0];
    if(prior?.status==='BLOCKED')deny(); // explicit admin block is not ordinary logout.
+   if(grant&&prior&&(BigInt(prior.revision)>BigInt(grant.trustRevision)||
+     prior.status!=='ACTIVE'&&BigInt(prior.revision)===BigInt(grant.trustRevision)))deny();
    await c.query(`UPDATE p22_stage26.iam_trust_links SET status='REVOKED',revision=revision+1,revoked_at=CURRENT_TIMESTAMP
     WHERE iid=$1 AND uid<>$2 AND status='ACTIVE'`,[ch.iid,uid]);
    await c.query(`UPDATE p22_stage26.iam_session_families SET revoked_at=CURRENT_TIMESTAMP WHERE iid=$1 AND revoked_at IS NULL`,[ch.iid]);
    await c.query('UPDATE '+S+'sessions SET revoked=true,version=version+1 WHERE iid=$1 AND NOT revoked',[ch.iid]);
    const linked=(await c.query(`INSERT INTO p22_stage26.iam_trust_links
-    (uid,iid,product,device_mode,status,confirmed_at) VALUES($1,$2,$3,'PERSONAL','ACTIVE',CURRENT_TIMESTAMP)
-    ON CONFLICT(uid,iid) DO UPDATE SET status='ACTIVE',revision=iam_trust_links.revision+1,
+    (uid,iid,product,device_mode,status,revision,confirmed_at) VALUES($1,$2,$3,'PERSONAL','ACTIVE',COALESCE($4::bigint,1),CURRENT_TIMESTAMP)
+    ON CONFLICT(uid,iid) DO UPDATE SET status='ACTIVE',revision=COALESCE($4::bigint,iam_trust_links.revision+1),
       confirmed_at=CURRENT_TIMESTAMP,revoked_at=NULL
-    WHERE iam_trust_links.status<>'BLOCKED' RETURNING revision`,[uid,ch.iid,ch.product])).rows[0];
+    WHERE iam_trust_links.status<>'BLOCKED' RETURNING revision`,[uid,ch.iid,ch.product,grant?.trustRevision??null])).rows[0];
    if(!linked)deny();
    const consumed=await c.query(`UPDATE p22_stage26.iam_enrollment_challenges SET consumed_at=$2
     WHERE challenge_id=$1 AND consumed_at IS NULL AND created_at<=$2 AND expires_at>$2 RETURNING challenge_id`,[challengeId,now]);
