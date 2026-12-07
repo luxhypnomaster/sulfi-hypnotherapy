@@ -162,6 +162,19 @@ async function captureRows(db,names,profile) {
  return tables;
 }
 
+// Same exact security digest as the existing encrypted R1 archive. Startup
+// uses the caller's SERIALIZABLE READ ONLY transaction, never a restore,
+// migration, separate writer or a pretend independent SQL proof.
+export async function captureR1StartupEvidence(db,r1) {
+ const profile=await archiveProfile(r1);
+ const ro=(await db.query('SHOW transaction_read_only')).rows[0]?.transaction_read_only;
+ if(ro!=='on')fail('IAM_MVP_STARTUP_READ_ONLY_REQUIRED');
+ await db.query("SET LOCAL TIME ZONE 'UTC'");
+ const names=[...new Set([...securityTables,...profile.sensitive,'receipts'])];
+ const tables=await captureRows(db,names,profile);
+ const roleArchive=await profile.captureR1RoleArchiveEvidence(db,r1);
+ return {roleArchive,securityDigest:r1Digest({tables},profile)};
+}
 export async function capturePostgres(repository,authorize,{r1=null,products=null}={}) {
  const profile=await archiveProfile(r1,products);
  const db=await repository.pool.connect();

@@ -191,7 +191,7 @@ function listen(env,application) {
 export async function start(env=process.env,{mvpBindings=null}={}) {
  if(env.P22_IAM_R1==='enabled'){
   // Exclusive real R1 launch; never mount the legacy serving profile.
-  if(!mvpBindings||env.P22_ENVIRONMENT!=='staging'||
+  if(env.P22_ENVIRONMENT!=='staging'||
    env.P22_STAGING_SYNTHETIC==='enabled'||env.P22_STAGING_GOOGLE==='enabled'||
    env.P22_E0_PROFILE||env.P22_DRIVE_BOOTSTRAP==='enabled'||env.P22_MIGRATION_MODE==='window'||
    env.P22_ADMIN_IAM_WRITES==='enabled')fail('IAM_R1_HOSTED_ADMISSION_REQUIRED');
@@ -203,6 +203,12 @@ export async function start(env=process.env,{mvpBindings=null}={}) {
   const {createHostedMvpRuntime}=await import('./research/iam/p22_iam_candidate.mjs');
   const pool=new Pool({connectionString:env.P22_STAGE26_DATABASE_URL,max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:1000});
   try{
+   // The ordinary compute entry uses protected deployment configuration.
+   // Explicit internal bindings remain available to the controlled executor.
+   if(mvpBindings===null){
+    const {createHostedMvpBindings}=await import('./research/iam/mvp_host_bindings.mjs');
+    mvpBindings=await createHostedMvpBindings(env,{pool,expectedDatabase});
+   }
    const candidate=createHostedMvpRuntime(env,{...mvpBindings,pool,expectedDatabase});
    await candidate.admit();
    const server=listen(env,handler({iamR1:candidate}));

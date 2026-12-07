@@ -221,6 +221,7 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  const effect=createGas7EffectClient({...authorityConfig.effect,scope,epoch});
  const authority=createGas7AuthorityReader({...authorityConfig,...createGas7R1Bindings(ownerSubjects[0]),withFence:effect.withFence,offerEnrollment:effect.offerEnrollment});
  const config=createStagingBackupConfig(env,{pool,budget});
+ if(env.P22_BACKUP_PRIVATE_FOLDER_ID!=='1WwvrZWNmldIB6zQG67cVxdxH4B-_-_gc')err('IAM_MVP_BACKUP_DESTINATION');
  const mediaKey=secret(env.P22_DRIVE_VAULT_KEY);
  const legacySessionKey=secret(env.P22_GOOGLE_SESSION_KEY);
  const applicationConfig={store:config.sourceStore,mediaKey,

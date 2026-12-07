@@ -18,6 +18,7 @@ const iamFiles=[
  'r1-authority-codec.mjs',
  'gas7_r1_bindings.mjs',
  'gas7_effect_client.mjs',
+ 'mvp_host_bindings.mjs',
  'strict_runtime.mjs',
  'p22_application.mjs',
  'p22_r1_operations.mjs',
