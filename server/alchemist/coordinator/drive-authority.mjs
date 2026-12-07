@@ -2,7 +2,7 @@
 // Uses provider revision CAS + existing GAS script lock + protected current head.
 // The IAM payload codec and admission are the actual IAM-47 implementation,
 // not a new identity provider. No SQL, no new signer or external service.
-export function createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,profile,normalizeAuthority,admitBootstrap,admitMutation}){
+export function createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,profile,normalizeAuthority,admitBootstrap,admitMutation,afterMutation=null}){
   const fail=code=>{throw Error(code);};
   const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(x);
   const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -13,6 +13,7 @@ export function createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,
   if(![p.documentId,p.parentId,p.ownerPermissionId,p.scope,p.epoch].every(id)||
      !(p.readerPermissionId===null||id(p.readerPermissionId))||p.readerPermissionId===p.ownerPermissionId||
      [normalizeAuthority,admitBootstrap,admitMutation,storePort?.withLock,storePort?.get,storePort?.set,storePort?.sha256].some(x=>typeof x!=='function')||
+     (afterMutation!==null&&typeof afterMutation!=='function')||
      typeof Drive?.Files?.get!=='function'||typeof Drive?.Permissions?.list!=='function'||
      typeof UrlFetchApp?.fetch!=='function'||typeof ScriptApp?.getOAuthToken!=='function')fail('AUTHORITY_CONFIG');
   const hash=s=>{const h=storePort.sha256(s);if(!digest(h))fail('AUTHORITY_DIGEST');return h;};
@@ -116,7 +117,11 @@ export function createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,
         if(expectedDigest!==old.digest||next.record.previous!==old.digest||
            next.record.sequence!==old.record.sequence+1||next.record.operationId===old.record.operationId)fail('AUTHORITY_CONFLICT');
         if(admitMutation(old.record,next.record,proof)!==true)fail('AUTHORITY_MUTATION_DENIED');
-        return commit({revision:old.revision,raw:old.canonical},next);
+        const receipt=commit({revision:old.revision,raw:old.canonical},next);
+        // Trusted internal completion, after exact Docs and protected floor
+        // readback, still inside the existing lock. Never a request callback.
+        if(afterMutation!==null)afterMutation(old,next,proof,receipt);
+        return receipt;
       });
     }
   };

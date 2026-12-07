@@ -152,9 +152,9 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       assertReleaseWritesAllowed?.();effect.assertClaim(current,c);
       const plan=offers.firstOwnerPlan(current,c);
       if(!plan?.changed||canonical(plan.authority)!==canonical(next.authority))return false;
-      // SQL rollback acknowledged by the existing workload. Finish the old
-      // floor before publishing the new one; both inside the same ScriptLock.
-      effect.finish(current,c,{outcome:proof.outcome,receiptId:proof.receiptId});
+      // SQL rollback is acknowledged by the verified workload. The
+      // common claim stays active until the new Docs head and floor are
+      // durably read back in the same lock (afterMutation below).
       return true;
     }
     if(proof?.kind!=='R1_VERIFIED_ENROLLMENT')return false;
@@ -174,7 +174,14 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       if(storePort.get('gas7.iam.effect.v1')===null)effect.initialize();
       else{const s=effect.read();if(s.active!==null||s.last!==null)fail('COMMON_EFFECT_BOOTSTRAP_NOT_VIRGIN');}
       return true;
-    },admitMutation});
+    },admitMutation,afterMutation:(old,next,proof,receipt)=>{
+      if(proof?.kind!=='FIRST_OWNER_DEVICE')return;
+      if(receipt.operationId!==proof.claim.operationId||receipt.digest!==next.digest||
+        next.record.previous!==old.digest)fail('AUTHORITY_ENROLLMENT_WRITE_UNKNOWN');
+      // Deliberately settle against the exact predecessor floor of this
+      // one claim, not a fresh permit from the newly published authority.
+      effect.finish(old,proof.claim,{outcome:proof.outcome,receiptId:proof.receiptId});
+    }});
   // Actual verifier must establish identity/device/proof (never a role boolean).
   // Role, scope and generations are rederived from the current external record.
   function readActor(credential,ctx,current){return checkedActor(current,verifyMaster({credential,context:ctx,current}));}
