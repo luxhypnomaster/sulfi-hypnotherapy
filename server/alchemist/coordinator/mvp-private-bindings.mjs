@@ -109,6 +109,8 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  }
  function nativePreparation(current){
   const v=nativeDraft(current);
+  if(v.backupReceiptDigest!==null&&(storePort.sha256(storePort.get(backupKey)??'')!==v.backupReceiptDigest||
+   readVerifiedBackupStatus({targetRef:p.targetRef,now:clock()})?.state!=='PASS'))fail('DEPLOY_BACKUP_REQUIRED');
   return {pin:v,state:v.backupReceiptDigest===null?'NEEDS_ARCHIVE':'PREPARED'};
  }
  function exactPreparation(v){return {operationId:v.operationId,commitSha:v.commitSha,previous:v.previous,validUntil:v.validUntil,deliveryMode:v.deliveryMode};}

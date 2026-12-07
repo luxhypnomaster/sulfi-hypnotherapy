@@ -64,6 +64,16 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     checkService(environmentWide);
     const before=serving();
     if(!before.known||before.generation!==expectedGeneration)fail('ONREZA_DELIVERY_UNKNOWN');
+    if(!before.converged){
+      // A nonconverged desired release is not proof of failure. Only an
+      // explicit retained-release recovery may proceed on exact terminal
+      // provider evidence for the desired deployment; otherwise status only.
+      if(!environmentWide||!uuid(before.desiredReleaseId))fail('ONREZA_DELIVERY_UNKNOWN');
+      const releases=call('get',envPath+'/releases',undefined,'read').value;
+      const matches=Array.isArray(releases?.releases)?releases.releases.filter(r=>r.releaseId===before.desiredReleaseId):[];
+      if(matches.length!==1||!uuid(matches[0].deploymentId)||
+        !['FAILED','CANCELLED'].includes(deploymentRead(matches[0].deploymentId).status))fail('ONREZA_DELIVERY_UNKNOWN');
+    }
     const seen=new Set(),limit=100;
     let offset=0,total=null;
     for(let page=0;page<10;page++){

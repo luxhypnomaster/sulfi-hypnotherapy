@@ -93,10 +93,6 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
         return prepareUpdate({current,owner:prepared.owner,requestId:r.requestId,intent:r.nativeIntent,phase:'CLAIM'});
       }):null);
     if(!equal(live,r.nativeIntent))fail('MANUAL_PROVIDER_STATE_CHANGED');
-    if(r.operation==='release.update')authority.withCurrent(current=>{
-      if(current.digest!==prepared.digest)fail('MANUAL_AUTHORITY_CHANGED');
-      prepareUpdate({current,owner:prepared.owner,requestId:r.requestId,intent:r.nativeIntent,phase:'CLAIM'});
-    });
     const a={verified:true,mode:'MANUAL',role:'OWNER',principalRef:prepared.owner.principalRef,
       policyRevision:prepared.revision,expiresAt:prepared.owner.expiresAt,serverId:r.serverId,
       environment:r.environment,requestId:r.requestId,operation:r.operation,targetRef:r.targetRef,
