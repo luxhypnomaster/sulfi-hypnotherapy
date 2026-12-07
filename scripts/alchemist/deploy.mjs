@@ -95,7 +95,12 @@ try{
         // script is acceptable; historical static ACL metadata is not enough.
         const a=gas7Approval.aclReadback,at=Date.parse(a?.checkedAt||''),now=Date.now();
         if(!a||a.scriptId!==id||a.evidenceRef!==gas7Approval.aclEvidenceRef||a.ownerSubject!==identity.sub||
-          a.ownerOnly!==true||a.shared!==false||!Number.isFinite(at)||at>now||now-at>24*60*60*1000)
+          a.ownerOnly!==true||
+          // Actual complete owner-only permission readback is authoritative;
+          // Drive's shared summary can be true even for the verified private script.
+          !(a.shared===false||a.completePermissions===true&&a.permissionCount===1&&
+            a.privateVerified===true&&typeof a.sharedSummaryFlag==='boolean')||
+          !Number.isFinite(at)||at>now||now-at>24*60*60*1000)
           throw Error('GAS7_CURRENT_SCRIPT_ACL_REQUIRED');
       }else freshPrivateAcl(target,identity.email);
       checkpoint({stage:'SCRIPT_ACL_VERIFIED_EXTERNAL_READBACK',scriptId:id});return {title:project.title,owned:true,private:true};}
@@ -201,7 +206,7 @@ try{
         provisioning.plan.providerWrite!==null&&after.providerWritePresent!==true)
        throw Error('GAS7_PROVISION_READBACK_UNKNOWN');
       const observed=await call({phase:'inspect',plan:provisioning.plan});
-      if(observed.state!=='INSPECTED'||observed.sourceConfigured!==true||observed.nonceMissing!==false||observed.profilePresent!==true||
+      if(observed.state!=='INSPECTED'||observed.complete!==true||observed.sourceConfigured!==true||observed.nonceMissing!==false||observed.profilePresent!==true||
         observed.registryState!==after.registryState||observed.bootstrapPresent!==after.bootstrapPresent||
         observed.providerReadPresent!==after.providerReadPresent||observed.providerWritePresent!==after.providerWritePresent)
        throw Error('GAS7_PROVISION_READBACK_UNKNOWN');

@@ -157,7 +157,7 @@ export function provisionGas7({storePort,sourceSha,initialConfig,parameters,insp
   if(oldSeal===null)writes.set(sealKey,c.gas7ProvisioningDigest);
   if(apply)for(const [k,v] of writes){set(k,v);if(get(k)!==v)fail('GAS7_PROVISION_READBACK_UNKNOWN');}
   return {state:apply?'CONFIGURED':'INSPECTED',sourceSha,registryState:registry.state,
-    sourceConfigured:apply||oldSeal!==null,
+    sourceConfigured:apply||oldSeal!==null,complete:apply||writes.size===0,
     nonceMissing:apply?false:nonceMissing,providerReadPresent:present.read,providerWritePresent:present.write,
     profilePresent:apply||old!==null,bootstrapPresent:apply&&registry.state==='UNINITIALIZED'||pin!==null};
  });
