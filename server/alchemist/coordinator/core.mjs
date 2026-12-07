@@ -1,6 +1,6 @@
 /** GAS7 portable coordinator kernel. No IO, secrets, live authority or deployment. */
 export function createCoordinatorCore({cf1Controlled=false}={}) {
-  const OPS = new Set(["backup.tick","backup.create","backup.verify","backup.restore-test","backup.maintenance","recovery.redeploy","recovery.restore","recovery.failover","recovery.activate-release"]);
+  const OPS = new Set(["backup.tick","backup.create","backup.verify","backup.restore-test","backup.maintenance","recovery.redeploy","recovery.restore","recovery.failover","recovery.activate-release","release.update"]);
   // Only the isolated CF1 aggregate opts into planned work; legacy entry stays unchanged.
   if(cf1Controlled===true) for(const op of ["planned.update","planned.test","planned.maintenance"]) OPS.add(op);
   const FINAL = new Set(["PASS","FAIL",...(cf1Controlled?["NOT_EXECUTED","REJECTED","CANCELLED_REMOTE"]:[])]);
@@ -36,11 +36,11 @@ export function createCoordinatorCore({cf1Controlled=false}={}) {
   const exact=(v,k)=>obj(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.prototype.hasOwnProperty.call(v,x));
   function normalizeNativeIntent(n,r){
     const keys=['action','requestId','projectId','environmentId','serviceId','expectedGeneration','commitSha','releaseId'];
-    if(!exact(n,keys)||!['recovery.redeploy','recovery.activate-release'].includes(n.action)||
+    if(!exact(n,keys)||!['recovery.redeploy','recovery.activate-release','release.update'].includes(n.action)||
       n.action!==r.operation||!uuid7(n.requestId)||n.requestId!==r.requestId||
       ![n.projectId,n.environmentId,n.serviceId].every(uuid)||!generation(n.expectedGeneration)||
       !commit(n.commitSha)||n.commitSha!==r.releaseSha||r.backupId!==undefined||
-      (n.action==='recovery.redeploy'?n.releaseId!==null:!uuid(n.releaseId)))FAIL('NATIVE_INTENT_INVALID');
+      (n.action==='recovery.activate-release'?!uuid(n.releaseId):n.releaseId!==null))FAIL('NATIVE_INTENT_INVALID');
     return Object.fromEntries(keys.map(k=>[k,n[k]]));
   }
   function normalizeNativeReceipt(v,r){
@@ -56,13 +56,13 @@ export function createCoordinatorCore({cf1Controlled=false}={}) {
     for(const k of ["targetRef","incidentId"]) if(r[k]!==undefined&&!id(r[k])) FAIL("INVALID_REQUEST");
     if(r.releaseSha!==undefined&&!commit(r.releaseSha)) FAIL("INVALID_RELEASE");
     if(r.backupId!==undefined&&!hash(r.backupId?.startsWith?.("backup-")?r.backupId.slice(7):null)) FAIL("INVALID_BACKUP_ID");
-    const isRecovery=r.operation.startsWith("recovery.");
+    const isRecovery=r.operation.startsWith("recovery.")||r.operation==="release.update";
     if(isRecovery&&(!r.targetRef||!r.incidentId)) FAIL("RECOVERY_TARGET_REQUIRED");
-    if(r.operation==="recovery.redeploy"&&!r.releaseSha) FAIL("RELEASE_REQUIRED");
+    if(["recovery.redeploy","release.update"].includes(r.operation)&&!r.releaseSha) FAIL("RELEASE_REQUIRED");
     if(["recovery.restore","backup.verify","backup.restore-test","backup.maintenance"].includes(r.operation)&&!r.backupId) FAIL("BACKUP_REQUIRED");
     if(!isRecovery&&(r.targetRef!==undefined||r.incidentId!==undefined||r.releaseSha!==undefined)) FAIL("UNEXPECTED_RECOVERY_FIELDS");
     if(["backup.tick","backup.create","recovery.redeploy"].includes(r.operation)&&r.backupId!==undefined) FAIL("UNEXPECTED_BACKUP");
-    if(r.operation==="recovery.activate-release"&&r.nativeIntent===undefined)FAIL("NATIVE_INTENT_REQUIRED");
+    if(["recovery.activate-release","release.update"].includes(r.operation)&&r.nativeIntent===undefined)FAIL("NATIVE_INTENT_REQUIRED");
     const normalized=Object.fromEntries(fields.filter(k=>r[k]!==undefined).map(k=>[k,r[k]]));
     if(r.nativeIntent!==undefined)normalized.nativeIntent=normalizeNativeIntent(r.nativeIntent,r);
     return normalized;
@@ -74,7 +74,7 @@ export function createCoordinatorCore({cf1Controlled=false}={}) {
     else FAIL("MODE_DENIED");
     if(r.nativeIntent&&(a.mode!=="MANUAL"||a.role!=="OWNER"||JSON.stringify(a.nativeIntent)!==JSON.stringify(r.nativeIntent)))FAIL("NATIVE_OWNER_REQUIRED");
     // All fields on this object are produced by a trusted admission adapter, never request JSON.
-    if(r.operation.startsWith("recovery.")&&(a.recoveryAdmitted!==true||a.targetRef!==r.targetRef||a.incidentId!==r.incidentId||a.releaseSha!==r.releaseSha||a.backupId!==r.backupId)) FAIL("RECOVERY_POLICY_REQUIRED");
+    if((r.operation.startsWith("recovery.")||r.operation==="release.update")&&(a.recoveryAdmitted!==true||a.targetRef!==r.targetRef||a.incidentId!==r.incidentId||a.releaseSha!==r.releaseSha||a.backupId!==r.backupId)) FAIL("RECOVERY_POLICY_REQUIRED");
   }
   function planDue(projections,now,limit=20) {
     if(!Array.isArray(projections)||!time(now)||!Number.isSafeInteger(limit)||limit<1||limit>100) FAIL("INVALID_SCHEDULE");

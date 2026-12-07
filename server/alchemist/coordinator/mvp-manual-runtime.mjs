@@ -11,7 +11,7 @@ const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const uuid7=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(x);
 const intentKeys=['action','requestId','projectId','environmentId','serviceId','expectedGeneration','commitSha','releaseId'];
 export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
-  readManualCredential,authorizeOwner,claimCommonEffect,assertCommonEffect,finalizeCommonEffect,readLostReceipt,clock=()=>Date.now()}){
+  readManualCredential,authorizeOwner,claimCommonEffect,assertCommonEffect,finalizeCommonEffect,readLostReceipt,prepareUpdate,clock=()=>Date.now()}){
   const p=profile;
   if(![p?.serverId,p?.environment,p?.targetRef].every(id)||!p.provider||
     p.provider.environmentId!==p.environmentId||
@@ -39,7 +39,10 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
   function normalize(intent){
     if(!exact(intent,intentKeys)||intent.projectId!==p.provider.projectId||
       intent.environmentId!==p.provider.environmentId||intent.serviceId!==p.provider.serviceId)fail('MANUAL_TARGET_DENIED');
-    if(intent.action==='recovery.redeploy'?(intent.commitSha!==p.provider.approvedCommitSha||intent.releaseId!==null):
+    const fixed=p.provider.branch==='release/protocol22'&&
+      ['release/protocol22','refs/heads/release/protocol22'].includes(p.provider.sourceRef);
+    if(intent.action==='release.update'?(!fixed||intent.releaseId!==null||typeof prepareUpdate!=='function'):
+      intent.action==='recovery.redeploy'?(!fixed&&intent.commitSha!==p.provider.approvedCommitSha||intent.releaseId!==null):
       (intent.action!=='recovery.activate-release'||intent.commitSha!==p.provider.recoveryCommitSha||intent.releaseId!==p.provider.recoveryReleaseId))fail('MANUAL_TARGET_DENIED');
     const r=core.normalizeRequest({version:1,requestId:intent.requestId,serverId:p.serverId,environment:p.environment,
       operation:intent.action,targetRef:p.targetRef,releaseSha:intent.commitSha,incidentId:'manual',nativeIntent:intent});
@@ -50,7 +53,7 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
   function project(j,observation=null){
     return {requestId:j.request.requestId,action:j.request.operation,targetRef:p.targetRef,
       state:j.status==='CLAIMED'?'UNKNOWN':j.status,providerReceipt:j.providerReceipt,
-      observation,applicationReadiness:'NOT_ATTESTED'};
+      observation,applicationReadiness:j.request.operation==='release.update'&&j.status==='PASS'?'STARTUP_CONFIRMED':'NOT_ATTESTED'};
   }
   function uncertain(job){
     // Durable CLAIMED already forbids repeat POST if the following write fails.
@@ -62,10 +65,12 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
     }catch(_){return {requestId:job.request.requestId,action:job.request.operation,targetRef:p.targetRef,state:'UNKNOWN',providerReceipt:null,observation:null,applicationReadiness:'NOT_ATTESTED'};}
   }
   function preview(action,requestId,proof){
-    if(!uuid7(requestId)||!['recovery.redeploy','recovery.activate-release'].includes(action))fail('MANUAL_ACTION_DENIED');
+    if(!uuid7(requestId)||!['recovery.redeploy','recovery.activate-release','release.update'].includes(action))fail('MANUAL_ACTION_DENIED');
     return authority.withCurrent(current=>{
-      actor(current,'PREVIEW',{action,requestId},proof);
-      return native.preview(action,requestId);
+      const owner=actor(current,'PREVIEW',{action,requestId},proof);
+      const pin=action==='release.update'?(typeof prepareUpdate==='function'?
+        prepareUpdate({current,owner,requestId,phase:'PREVIEW'}):fail('UPDATE_BINDING_REQUIRED')):null;
+      return native.preview(action,requestId,pin);
     });
   }
   function confirm(intent,proof){
@@ -76,6 +81,10 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
       if(!equal(j.request,r)||j.principalRef!==prepared.owner.principalRef)fail('IDEMPOTENCY_CONFLICT');
       return project(j); // readback only, no second send on duplicate confirmation
     }
+    if(r.operation==='release.update')authority.withCurrent(current=>{
+      if(current.digest!==prepared.digest)fail('MANUAL_AUTHORITY_CHANGED');
+      prepareUpdate({current,owner:prepared.owner,requestId:r.requestId,intent:r.nativeIntent,phase:'CLAIM'});
+    });
     const a={verified:true,mode:'MANUAL',role:'OWNER',principalRef:prepared.owner.principalRef,
       policyRevision:prepared.revision,expiresAt:prepared.owner.expiresAt,serverId:r.serverId,
       environment:r.environment,requestId:r.requestId,operation:r.operation,targetRef:r.targetRef,
@@ -134,12 +143,12 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
           proof=readLostReceipt({current,job:j});
           if(!proof||proof.verified!==true||proof.jobId!==j.id||proof.fence!==j.fence)return {observation:null};
           const receipt=core.normalizeNativeReceipt(proof.providerReceipt,j.request);
-          observation=native.observe(receipt);
+          observation=native.observe(receipt,j.request.nativeIntent);
           if(observation.state==='UNKNOWN')return {observation:null};
           return {observation,recovered:{...proof,providerReceipt:receipt}};
         }catch(_){return {observation:null};}
       }
-      let observation;try{observation=native.observe(j.providerReceipt);}catch(_){return {observation:null};}
+      let observation;try{observation=native.observe(j.providerReceipt,j.request.nativeIntent);}catch(_){return {observation:null};}
       if(!['SERVING_CONFIRMED','PROVIDER_FAILED'].includes(observation.state))return {observation};
       const status=observation.state==='SERVING_CONFIRMED'?'PASS':'FAIL';
       const receipt={receiptId:'manual-'+storePort.sha256(JSON.stringify([j.id,j.fence,j.runRef,status])),jobId:j.id,
