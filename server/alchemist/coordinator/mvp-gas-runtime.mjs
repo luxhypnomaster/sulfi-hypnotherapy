@@ -17,7 +17,8 @@ const fail=code=>{throw Error(code);};
 const unavailable=()=>({ok:false,status:503,error:{code:'GAS7_BINDING_REQUIRED'}});
 export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profile,
   admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
-  readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings,clock=()=>Date.now()}){
+  readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings,
+  nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,clock=()=>Date.now()}){
   if(profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
     profile.authority?.parentId!==parentId||typeof verifyMachineIdentity!=='function'||
     typeof readProviderCredential!=='function'||typeof admitProviderRead!=='function'||
@@ -34,7 +35,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   const verifyAuthorityActor=({phase,current,action:a,credential,stepUp,requestId,expectedDigest})=>
     proofPort.verify({current,credential,stepUp,consume:phase==='COMMIT',action:action('gas7.authorityMutate',{
       targetRef:profile.targetRef,operation:a.operation,requestId,expectedDigest,request:a.request})});
-  const admitAuthorityMutationFence=()=>effect.assertIdle();
+  const admitAuthorityMutationFence=()=>{assertReleaseWritesAllowed?.();return effect.assertIdle();};
   function authorizeManual({current,phase,action:a,proof}){
     const op=phase==='PREVIEW'?'gas7.recoveryPreview':phase==='STATUS'?'gas7.recoveryStatus':'gas7.recoveryConfirm';
     const request=phase==='PREVIEW'?{targetRef:profile.targetRef,action:a.action,requestId:a.requestId}:
@@ -60,6 +61,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   }
   function claimCommonEffect({current,job,intent}){
     const kind=jobKind(job),binding=jobBinding(job);
+    if(kind!=='DEPLOY')assertReleaseWritesAllowed?.();
     if(kind==='DEPLOY')prepareUpdate({current,owner:{role:'OWNER',principalRef:job.principalRef},
       requestId:intent.requestId,intent,phase:'CLAIM'});
     let claim;
@@ -123,6 +125,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       }
     }
     effect.finish(current,claim,{outcome:receipt.status,receiptId:receipt.receiptId});
+    if(kind==='DEPLOY')retireNativePreparation?.(claim.operationId);
     return {verified:true,safeToRelease:true,receiptId:receipt.receiptId,jobId:job.id,fence:job.fence,status:receipt.status,runRef:job.runRef};
   }
   function checkedActor(current,verified){return codec.resolveMaster(current.record.authority,verified,clock());}
@@ -144,7 +147,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     if(proof?.kind!=='R1_VERIFIED_ENROLLMENT')return false;
     const current={record:old,digest:storePort.sha256(canonical(old))};
     if(current.digest!==proof.request.expectedDigest||next.operationId!==proof.request.requestId)return false;
-    effect.assertIdle();
+    assertReleaseWritesAllowed?.();effect.assertIdle();
     const a=checkedActor(current,proofPort.verify({current,credential:proof.credential,stepUp:proof.stepUp,
       action:action('gas7.enrollmentAdmit',proof.request),consume:true}));
     const plan=offers.plan(current,a,proof.request);
@@ -214,7 +217,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       !/^[a-f0-9]{64}$/.test(q.offerDigest??'')||!/^[a-f0-9]{64}$/.test(q.expectedDigest??''))fail('AUTHORITY_ACTION_INVALID');
     const p=authority.withCurrent(current=>{
       if(current.digest!==q.expectedDigest)fail('AUTHORITY_VERSION_CONFLICT');
-      effect.assertIdle();
+      assertReleaseWritesAllowed?.();effect.assertIdle();
       const a=checkedActor(current,proofPort.verify({current,credential,stepUp:q.proof,
        action:action('gas7.enrollmentAdmit',request)}));
       const plan=offers.plan(current,a,request);
@@ -289,6 +292,42 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     return s.converged===true&&s.deploymentId===want.deploymentId&&s.observedReleaseId===want.releaseId&&
       s.desiredReleaseId===want.releaseId&&s.generation===want.generation&&d.status==='LIVE'&&
       d.commitSha===want.commitSha&&(!want.operationId||s.operationId===want.operationId);
+  }
+  const preparationPath='request:/_iam/r1/p22/admin/release-prepare';
+  function validatePrevious(pin){
+    const old=deliveryInspector.inspectDelivery(pin.previous.deploymentId,pin.previous.commitSha);
+    if(!confirmServing(old,pin.previous))fail('DEPLOY_PREVIOUS_RELEASE_CHANGED');
+    deliveryInspector.inspectRetainedRelease(pin.previous);
+  }
+  function preparationStatus(q,credential){
+    return authority.withCurrent(current=>{
+      const actor=checkedActor(current,proofPort.verify({current,credential,consume:true,
+        action:action('gas7.releasePreparationStatus',{targetRef:profile.targetRef})}));
+      if(actor.role!=='OWNER')fail('MANUAL_OWNER_REQUIRED');
+      const v=nativePreparation(current),s=effect.read();
+      if(s.active)return {...exactPreparation(v.pin),state:'IN_PROGRESS'};
+      validatePrevious(v.pin);
+      return {...exactPreparation(v.pin),state:v.state};
+    });
+  }
+  function machinePreparation(q,credential,operation){
+    const principal=verifyMachineIdentity(credential,profile.effectMachineSubject,profile.effectMachineAudience);
+    if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||q.claim?.kind!=='P22')fail('AUTHORITY_ACTOR_DENIED');
+    return authority.withCurrent(current=>{
+      effect.assertClaim(current,q.claim);
+      if(operation==='gas7.startupBackup'){
+        if(q.claim.binding!=='startup')fail('AUTHORITY_ACTOR_DENIED');
+        const s=effect.read(),parent=s.active?.operationId===q.claim.operationId?null:s.active;
+        return startupBackup(current,parent);
+      }
+      if(q.claim.binding!==preparationPath)fail('AUTHORITY_ACTOR_DENIED');
+      if(operation==='gas7.releasePreparationReadback')return readNativePreparationReceipt(current,q.claim,q.operationId,q.commitSha);
+      const v=nativePreparation(current);
+      if(v.state!=='NEEDS_ARCHIVE'||v.pin.operationId!==q.operationId||v.pin.commitSha!==q.commitSha)fail('UPDATE_PREPARATION_REQUIRED');
+      validatePrevious(v.pin);
+      if(operation==='gas7.releasePreparationDraft')return {...exactPreparation(v.pin),state:v.state};
+      return commitNativePreparation({current,claim:q.claim,operationId:q.operationId,commitSha:q.commitSha,evidence:q.evidence});
+    });
   }
   function deployClaim(q,credential){
     if(typeof authorizeDeploy!=='function')fail('DEPLOY_BINDING_REQUIRED');
@@ -369,7 +408,10 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
         if(principal!==profile.effectMachineSubject||typeof q.binding!=='string'||
           !/^(startup|request:\/_iam\/r1\/[a-zA-Z0-9_/-]{1,180}|backup:(create|verify|restore-test|list))$/.test(q.binding))return denied();
-        result=authority.withCurrent(current=>effect.claim(current,{operationId:q.operationId,kind:'P22',principal,binding:q.binding}));
+        result=authority.withCurrent(current=>{
+          if(q.binding!=='startup')assertReleaseWritesAllowed?.();
+          return effect.claim(current,{operationId:q.operationId,kind:'P22',principal,binding:q.binding});
+        });
       }else if(request.operation==='gas7.effectFinish'&&exact(q,['targetRef','claim','outcome','receiptId'])){
         if(q.claim?.kind==='DEPLOY')return {ok:true,status:200,result:deployFinish(q,request.credential)};
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
@@ -377,6 +419,13 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
         result=authority.withCurrent(current=>effect.finish(current,q.claim,{outcome:q.outcome,receiptId:q.receiptId}));
       }else if(request.operation==='gas7.effectStatus'&&exact(q,['targetRef','operationId']))
         result=effectStatus(q,request.credential);
+      else if(request.operation==='gas7.releasePreparationStatus'&&exact(q,['targetRef']))
+        result=preparationStatus(q,request.credential);
+      else if((request.operation==='gas7.releasePreparationDraft'||request.operation==='gas7.releasePreparationReadback')&&
+        exact(q,['targetRef','claim','operationId','commitSha'])||
+        request.operation==='gas7.releasePreparationPublish'&&exact(q,['targetRef','claim','operationId','commitSha','evidence'])||
+        request.operation==='gas7.startupBackup'&&exact(q,['targetRef','claim']))
+        result=machinePreparation(q,request.credential,request.operation);
       else if(request.operation==='gas7.enrollmentOffer'&&exact(q,['targetRef','claim','offer'])){
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
         if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||

@@ -69,15 +69,14 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
     x.installations.some(d=>!x.links.some(l=>l.iid===d.iid)))return false;
   return true;
  }
- function readVerifiedBackupStatus({targetRef,now}){
-  // This is a protected projection of the existing D1-P archive/ledger
-  // receipt after real decrypt/integrity readback and rollback qualification.
-  // No HTTP writer, no synthetic receipt; absent or expired evidence -> UNKNOWN.
-  const b=property('gas7.mvp.backupReceipt.v1'),r=b?.reference;
+ function readVerifiedBackupStatus({targetRef,now,receipt=null}){
+  // Only private callers may supply a proposed receipt for validation under
+  // an exact authenticated backup claim. No generic property setter.
+  const b=receipt??property('gas7.mvp.backupReceipt.v1'),r=b?.reference;
   if(!exact(b,['version','targetRef','scope','epoch','folderId','backupId','reference','ledgerRef','readbackRef','rollbackRef','observedAt','validUntil'])||
     b.version!==1||targetRef!==p.targetRef||b.targetRef!==targetRef||b.scope!==a.scope||b.epoch!==a.epoch||b.folderId!==backupFolderId||
     typeof b.backupId!=='string'||!/^backup-[a-f0-9]{64}$/.test(b.backupId)||
-    !r||!id(r.id)||!sha(r.sha256)||!sha(r.manifestHash)||!Number.isSafeInteger(r.bytes)||r.bytes<1||
+    !exact(r,['id','sha256','bytes','manifestHash'])||!id(r.id)||!sha(r.sha256)||!sha(r.manifestHash)||!Number.isSafeInteger(r.bytes)||r.bytes<1||r.bytes>67108864||
     ![b.ledgerRef,b.readbackRef,b.rollbackRef].every(id)||!Number.isSafeInteger(b.observedAt)||
     !Number.isSafeInteger(b.validUntil)||b.observedAt>now||b.validUntil<=now)return null;
   // Read back current private archive and parent metadata without contacting P22.
@@ -89,6 +88,86 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
     !priv(o)||o.id!==r.id||o.parents?.length!==1||o.parents[0]!==backupFolderId||
     o.sha256Checksum!==r.sha256||String(o.size)!==String(r.bytes))return null;
   return {targetRef,verified:true,state:'PASS',observedAt:b.observedAt,validUntil:b.validUntil};
+ }
+ // The same protected admission slot has a draft form: authorized release
+ // promotion/cutover/rollback/exclusive delivery evidence is supplied by the
+ // existing privileged operator. Only the exact three capture-derived fields
+ // are null. A draft NEVER permits a provider POST.
+ const admissionKey='gas7.mvp.deployAdmission.v1',backupKey='gas7.mvp.backupReceipt.v1';
+ function nativeDraft(current){
+  const v=property(admissionKey),old=v?.previous;
+  if(!exact(v,['version','sourceSha','targetRef','scope','epoch','operationId','commitSha','authorityDigest','previous','backupReceiptDigest','drainEvidenceRef','deliveryEvidenceRef','deliveryMode','releaseRef','promotionEvidenceRef','cutoverEvidenceRef','rollbackEvidenceRef','validUntil'])||
+   v.version!==1||v.sourceSha!==sourceSha||v.targetRef!==p.targetRef||v.scope!==a.scope||v.epoch!==a.epoch||
+   v.deliveryMode!=='MASTER_NATIVE'||v.releaseRef!=='refs/heads/release/protocol22'||
+   p.provider.branch!=='release/protocol22'||!['release/protocol22','refs/heads/release/protocol22'].includes(p.provider.sourceRef)||
+   !uuid7(v.operationId)||!git(v.commitSha)||!exact(old,['deploymentId','releaseId','generation','commitSha'])||
+   !uuid(old.deploymentId)||!uuid(old.releaseId)||!gen(old.generation)||!git(old.commitSha)||v.commitSha===old.commitSha||
+   ![v.deliveryEvidenceRef,v.promotionEvidenceRef,v.cutoverEvidenceRef,v.rollbackEvidenceRef].every(id)||
+   !Number.isSafeInteger(v.validUntil)||v.validUntil<=clock()||!providerKey('write')||
+   !(v.authorityDigest===null&&v.backupReceiptDigest===null&&v.drainEvidenceRef===null||
+     sha(v.authorityDigest)&&sha(v.backupReceiptDigest)&&id(v.drainEvidenceRef)))fail('UPDATE_PREPARATION_REQUIRED');
+  if(v.authorityDigest!==null&&v.authorityDigest!==current.digest)fail('UPDATE_ADMISSION_REQUIRED');
+  return v;
+ }
+ function nativePreparation(current){
+  const v=nativeDraft(current);
+  return {pin:v,state:v.backupReceiptDigest===null?'NEEDS_ARCHIVE':'PREPARED'};
+ }
+ function exactPreparation(v){return {operationId:v.operationId,commitSha:v.commitSha,previous:v.previous,validUntil:v.validUntil};}
+ function commitNativePreparation({current,claim,operationId,commitSha,evidence}){
+  const v=nativeDraft(current);
+  if(v.backupReceiptDigest!==null||v.operationId!==operationId||v.commitSha!==commitSha||
+   !exact(evidence,['backupId','reference','ledgerRef','readbackRef','observedAt','claimDigest'])||
+   !sha(evidence.ledgerRef)||!sha(evidence.readbackRef)||!sha(evidence.claimDigest)||
+   evidence.claimDigest!==storePort.sha256(JSON.stringify(claim))||
+   !Number.isSafeInteger(evidence.observedAt)||evidence.observedAt>clock()||clock()-evidence.observedAt>300000)
+   fail('UPDATE_ARCHIVE_EVIDENCE_REQUIRED');
+  const b={version:1,targetRef:p.targetRef,scope:a.scope,epoch:a.epoch,folderId:backupFolderId,
+   backupId:evidence.backupId,reference:evidence.reference,ledgerRef:evidence.ledgerRef,readbackRef:evidence.readbackRef,
+   rollbackRef:v.rollbackEvidenceRef,observedAt:evidence.observedAt,validUntil:v.validUntil};
+  if(readVerifiedBackupStatus({targetRef:p.targetRef,now:clock(),receipt:b})?.state!=='PASS')fail('DEPLOY_BACKUP_REQUIRED');
+  const raw=JSON.stringify(b),next={...v,authorityDigest:current.digest,backupReceiptDigest:storePort.sha256(raw),drainEvidenceRef:evidence.claimDigest};
+  // Existing authority lock covers both writes and the still-active P22
+  // preparation claim. Partial/unknown write never permits deployment.
+  storePort.set(backupKey,raw);
+  if(storePort.get(backupKey)!==raw)fail('UPDATE_PREPARATION_WRITE_UNKNOWN');
+  const encoded=JSON.stringify(next);storePort.set(admissionKey,encoded);
+  if(storePort.get(admissionKey)!==encoded)fail('UPDATE_PREPARATION_WRITE_UNKNOWN');
+  return {...exactPreparation(next),state:'PREPARED',backupReceiptDigest:next.backupReceiptDigest};
+ }
+ function readNativePreparationReceipt(current,claim,operationId,commitSha){
+  const v=nativeDraft(current);
+  if(v.operationId!==operationId||v.commitSha!==commitSha||v.drainEvidenceRef!==storePort.sha256(JSON.stringify(claim))||
+   !sha(v.backupReceiptDigest)||storePort.sha256(storePort.get(backupKey)??'')!==v.backupReceiptDigest||
+   readVerifiedBackupStatus({targetRef:p.targetRef,now:clock()})?.state!=='PASS')fail('UPDATE_PREPARATION_WRITE_UNKNOWN');
+  return {...exactPreparation(v),state:'PREPARED',backupReceiptDigest:v.backupReceiptDigest};
+ }
+ function assertReleaseWritesAllowed(){
+  const v=property(admissionKey);
+  // A published unexpired native admission is the existing durable
+  // quiescence pin. All R1 writers remain fenced from archive through claim.
+  // Expiry invalidates the unused admission, never an active effect.
+  if(v?.deliveryMode==='MASTER_NATIVE'&&sha(v.backupReceiptDigest)&&
+   (!Number.isSafeInteger(v.validUntil)||v.validUntil>clock()))fail('COMMON_EFFECT_BUSY');
+  return true;
+ }
+ function retireNativePreparation(operationId){
+  const v=property(admissionKey);
+  if(v?.deliveryMode!=='MASTER_NATIVE'||v.operationId!==operationId||!sha(v.backupReceiptDigest))fail('UPDATE_ADMISSION_REQUIRED');
+  if(v.validUntil<=clock())return;
+  const raw=JSON.stringify({...v,validUntil:clock()-1});storePort.set(admissionKey,raw);
+  if(storePort.get(admissionKey)!==raw)fail('UPDATE_PREPARATION_WRITE_UNKNOWN');
+ }
+ function startupBackup(current,parent){
+  const b=property(backupKey);
+  if(readVerifiedBackupStatus({targetRef:p.targetRef,now:clock()})?.state!=='PASS')fail('DEPLOY_BACKUP_REQUIRED');
+  if(parent?.kind==='DEPLOY'){
+   const v=property(admissionKey);
+   if(v?.operationId!==parent.operationId||v.authorityDigest!==current.digest||parent.binding!=='deploy:'+v.commitSha||
+    storePort.sha256(storePort.get(backupKey)??'')!==v.backupReceiptDigest)fail('DEPLOY_BACKUP_REQUIRED');
+   return {mode:v.deliveryMode==='MASTER_NATIVE'?'MASTER_NATIVE':'PROTECTED',operationId:parent.operationId,receipt:b};
+  }
+  return {mode:'PROTECTED',operationId:null,receipt:b};
  }
  function authorizeDeploy({credential,current,operationId,binding,phase}){
   if(!initialConfig||initialConfig.ownerSubject!==owner||!initialConfig.ciAudience||
@@ -162,5 +241,6 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   return {verified:true,jobId:job.id,fence:job.fence,providerReceipt:v.providerReceipt,correlationRef:v.correlationRef};
  }
  return Object.freeze({sourceSha,profile:p,admitBootstrap,readProviderCredential,admitProviderRead,readVerifiedBackupStatus,
-   authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
+   authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,
+   nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
 }

@@ -173,10 +173,21 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
       applicationReadiness:'NOT_ATTESTED'};
   }
   // Trusted protected delivery/reconciliation readback only. No write permit.
+  function inspectRetainedRelease(previous){
+    if(!uuid(previous?.releaseId)||!uuid(previous.deploymentId)||!sha(previous.commitSha))fail('ONREZA_RECOVERY_NOT_CONFIGURED');
+    checkService(true);
+    const v=call('get',envPath+'/releases',undefined,'read').value;
+    const matches=Array.isArray(v?.releases)?v.releases.filter(r=>r.releaseId===previous.releaseId):[];
+    const d=matches[0]?.contentDigest;
+    if(matches.length!==1||matches[0].deploymentId!==previous.deploymentId||!['SHA256','BLAKE3'].includes(d?.algorithm)||
+      !/^[a-f0-9]{64}$/.test(d?.value??''))fail('ONREZA_RETAINED_RELEASE_UNVERIFIED');
+    exactDeployment(previous.deploymentId,previous.commitSha);
+    return {releaseId:previous.releaseId,deploymentId:previous.deploymentId,commitSha:previous.commitSha,contentDigest:d};
+  }
   function inspectDelivery(deploymentId,commitSha){
     checkService(false);
     const s=serving(),d=exactDeployment(deploymentId,commitSha);
     return {serving:s,deployment:d};
   }
-  return {serving,preview,dispatch,observe,inspectDelivery};
+  return {serving,preview,dispatch,observe,inspectDelivery,inspectRetainedRelease};
 }
