@@ -84,6 +84,7 @@ export function buildMvpOverlay(sourceSha){
     +moduleSource('passive-gas-runtime.mjs','Gas7PassiveRuntime',[],['createPassiveGasRuntime'])
     +moduleSource('drive-authority.mjs','Gas7DriveAuthority',[],['createGas7AuthorityStore'])
     +moduleSource('onreza-manual.mjs','Gas7OnrezaManual',[],['createOnrezaManualControl'])
+    +moduleSource('r1-authority-codec.mjs','Gas7R1Authority',[],['createR1AuthorityCodec'])
     +moduleSource('mvp-manual-runtime.mjs','Gas7MvpManual',[
       ["import {createCoordinatorCore} from './core.mjs';","const {createCoordinatorCore}=Gas7Core;"],
       ["import {createSnapshotStore} from './storage.mjs';","const {createSnapshotStore}=Gas7Storage;"],
@@ -95,7 +96,8 @@ export function buildMvpOverlay(sourceSha){
       ["import {createPassiveObserver} from './passive-observer.mjs';","const {createPassiveObserver}=Gas7PassiveObserver;"],
       ["import {createCf1Contract} from './cf1-contract.mjs';","const {createCf1Contract}=Gas7Cf1Contract;"],
       ["import {createCf1Diagnostics} from './cf1-diagnostics.mjs';","const {createCf1Diagnostics}=Gas7Cf1Diagnostics;"],
-      ["import {createMvpManualRuntime} from './mvp-manual-runtime.mjs';","const {createMvpManualRuntime}=Gas7MvpManual;"]
+      ["import {createMvpManualRuntime} from './mvp-manual-runtime.mjs';","const {createMvpManualRuntime}=Gas7MvpManual;"],
+      ["import {createR1AuthorityCodec} from './r1-authority-codec.mjs';","const {createR1AuthorityCodec}=Gas7R1Authority;"]
     ],['createMvpGasRuntime']);
   const bridge='var GAS7_MVP_SOURCE = '+JSON.stringify(sourceSha)+';\n'+
     'function gas7MvpRuntime_(){if(typeof gas7MvpPrivateBindings_!=="function")throw Error("GAS7_BINDING_REQUIRED");var b=gas7MvpPrivateBindings_();if(!b||b.sourceSha!==GAS7_MVP_SOURCE)throw Error("GAS7_BINDING_REQUIRED");var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});return Gas7MvpRuntime.createMvpGasRuntime(Object.assign({},b,{Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:port}));}\n'+
