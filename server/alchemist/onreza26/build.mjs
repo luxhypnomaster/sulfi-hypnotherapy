@@ -14,6 +14,7 @@ const iamFiles=[
  '011_iam_operations_preview.sql',
  '012_iam_auth_ephemeral_preview.sql',
  'p22_iam_candidate.mjs',
+ 'gas7_authority_reader.mjs',
  'strict_runtime.mjs',
  'p22_application.mjs',
  'p22_r1_operations.mjs',
