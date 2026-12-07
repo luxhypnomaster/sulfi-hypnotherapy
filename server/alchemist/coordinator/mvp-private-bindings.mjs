@@ -12,13 +12,152 @@ const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).len
 const documentId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4',parentId='0ABrLaZRM6rT6Uk9PVA';
 const backupFolderId='1WwvrZWNmldIB6zQG67cVxdxH4B-_-_gc';
 const scriptId='1810esAOGDfsUf6EYdT9y7uY5_v0dzBmb5YSfwPZkxtZJsKw_ByEre0Vc';
+// The existing deploy approval pins this typed, non-secret plan by digest.
+// No arbitrary property names, owner identity, or credentials in the plan.
+const profileKey='gas7.mvp.profile.v1',bootstrapKey='gas7.mvp.bootstrap.v1',seedKey='gas7.mvp.nonceSeed.v1';
+const seed=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(v);
+const token=v=>typeof v==='string'&&/^nrz_[A-Za-z0-9]{32}$/.test(v);
+const shortId=x=>id(x)&&x.length<=128&&!['constructor','prototype','__proto__'].includes(x);
+const safeText=x=>typeof x==='string'&&x.length>0&&x.length<=512&&!/[\u0000-\u0020\u007f]/.test(x)&&!token(x);
+const canonical=v=>JSON.stringify(sort(v));
+function sort(v){if(Array.isArray(v))return v.map(sort);if(v&&typeof v==='object')return Object.fromEntries(Object.keys(v).sort().map(k=>[k,sort(v[k])]));return v;}
+function same(a,b){return canonical(a)===canonical(b);}
+function metadata(m,p,kind){
+ if(m===null)return;
+ if(!exact(m,['projectId','environmentId','permissions','credentialSha256','evidenceRef','validUntil'])||
+   m.projectId!==p.projectId||m.environmentId!==p.environmentId||!sha(m.credentialSha256)||!shortId(m.evidenceRef)||
+   !Number.isSafeInteger(m.validUntil)||m.validUntil<=0||!Array.isArray(m.permissions)||
+   new Set(m.permissions).size!==m.permissions.length||
+   m.permissions.some(x=>!['projects.read','deployments.read',...(kind==='write'?['deployments.write']:[])].includes(x))||
+   !m.permissions.includes(kind==='write'?'deployments.write':'deployments.read'))fail('GAS7_PROVISION_PROVIDER_METADATA');
+}
+export function deriveGas7Provisioning(plan,config,sourceSha){
+ if(!git(sourceSha)||config?.fullSourceVerified!==true||!shortId(config.ownerSubject)||
+   !safeText(config.ownerEmail)||!/^[\w-]+\.apps\.googleusercontent\.com$/.test(config.ciAudience??'')||
+   !/^[\w-]+\.apps\.googleusercontent\.com$/.test(config.androidWebAudience??'')||
+   !exact(plan,['ownerUid','genesisOperationId','verificationRef','profile','providerRead','providerWrite'])||
+   ![plan.ownerUid,plan.genesisOperationId,plan.verificationRef].every(shortId))fail('GAS7_PROVISION_PLAN_INVALID');
+ const p=plan.profile,a=p?.authority,v=p?.provider;
+ if(!exact(p,['mode','authority','r1Environment','r1Audience','googleAudience','serverId','environment','targetRef','environmentId','effectMachineSubject','effectMachineAudience','provider'])||
+   p.mode!=='MVP_MANUAL'||p.googleAudience!==config.androidWebAudience||
+   ![p.r1Environment,p.r1Audience,p.serverId,p.environment,p.targetRef,p.effectMachineSubject].every(shortId)||
+   !safeText(p.effectMachineAudience)||p.effectMachineSubject===config.ownerSubject||
+   !exact(a,['documentId','parentId','ownerPermissionId','readerPermissionId','scope','epoch','ownerSubject'])||
+   a.documentId!==documentId||a.parentId!==parentId||a.ownerSubject!==config.ownerSubject||
+   ![a.ownerPermissionId,a.scope,a.epoch].every(shortId)||
+   !(a.readerPermissionId===null||shortId(a.readerPermissionId))||a.readerPermissionId===a.ownerPermissionId||
+   !exact(v,['projectId','environmentId','serviceId','sourceId','branch','sourceRef','gitUrl','rootDirectory','approvedCommitSha','recoveryReleaseId','recoveryDeploymentId','recoveryCommitSha','recoveryDigestAlgorithm','recoveryDigest'])||
+   ![v.projectId,v.environmentId,v.serviceId,v.sourceId].every(uuid)||v.environmentId!==p.environmentId||
+   !['deploy/task26-hobby-context','release/protocol22'].includes(v.branch)||
+   ![v.branch,'refs/heads/'+v.branch].includes(v.sourceRef)||
+   !['https://github.com/luxhypnomaster/sulfi-hypnotherapy','https://github.com/luxhypnomaster/sulfi-hypnotherapy.git'].includes(v.gitUrl)||
+   typeof v.rootDirectory!=='string'||v.rootDirectory.length>256||!/^[A-Za-z0-9_./-]*$/.test(v.rootDirectory)||
+   !git(v.approvedCommitSha)||
+   !([v.recoveryReleaseId,v.recoveryDeploymentId,v.recoveryCommitSha,v.recoveryDigestAlgorithm,v.recoveryDigest].every(x=>x===null)||
+      uuid(v.recoveryReleaseId)&&uuid(v.recoveryDeploymentId)&&git(v.recoveryCommitSha)&&
+      ['SHA256','BLAKE3'].includes(v.recoveryDigestAlgorithm)&&sha(v.recoveryDigest)))fail('GAS7_PROVISION_PROFILE_INVALID');
+ metadata(plan.providerRead,v,'read');metadata(plan.providerWrite,v,'write');
+ if(plan.providerWrite!==null&&(plan.providerRead===null||
+   plan.providerRead.credentialSha256===plan.providerWrite.credentialSha256))fail('GAS7_PROVISION_PROVIDER_METADATA');
+ const record={version:1,state:'ACTIVE',scope:a.scope,epoch:a.epoch,sequence:1,previous:'0'.repeat(64),
+   operationId:plan.genesisOperationId,authority:{schemaVersion:1,securityRevision:'0',accounts:[{
+     uid:plan.ownerUid,issuer:'https://accounts.google.com',subject:config.ownerSubject,role:'OWNER',
+     roleVersion:1,canManageSubordinateRoles:false,blocked:false,userGeneration:'1'}],installations:[],links:[]}};
+ return {profile:{version:1,sourceSha,profile:p,providerRead:plan.providerRead,providerWrite:plan.providerWrite},record};
+}
+// Internal existing system.initialize handler. Caller has authenticated the
+// CI OWNER, and the same approved source pins the plan digest. Only missing
+// fields are filled, never a generic property setter or registry mutation.
+export function provisionGas7({storePort,sourceSha,initialConfig,parameters,inspectRegistry,clock=()=>Date.now()}){
+ const q=parameters,c=initialConfig;
+ const inspect=q?.phase==='inspect',apply=q?.phase==='apply';
+ if(!(inspect&&exact(q,['phase','plan'])||apply&&exact(q,['phase','plan','nonceSeed','providerReadKey','providerWriteKey']))||
+   !sha(c?.gas7ProvisioningDigest)||c.sourceSha!==sourceSha||
+   storePort.sha256(JSON.stringify(q.plan))!==c.gas7ProvisioningDigest||
+   typeof inspectRegistry!=='function')fail('GAS7_PROVISION_PLAN_DENIED');
+ const plan=q.plan,derived=deriveGas7Provisioning(plan,c,sourceSha);
+ return storePort.withLock(()=>{
+  const get=storePort.get,set=storePort.set;
+  const parse=k=>{const raw=get(k);if(raw===null)return null;try{return JSON.parse(raw);}catch{fail('GAS7_PROVISION_STATE_INVALID');}};
+  const old=parse(profileKey),next=derived.profile;
+  const legacy={ALCHEMIST_OWNER_SUB:c.ownerSubject,ALCHEMIST_OWNER_EMAIL:c.ownerEmail,
+   ALCHEMIST_PROJECT_FOLDER_ID:c.projectFolderId,ALCHEMIST_GOOGLE_AUDIENCES:JSON.stringify([c.androidWebAudience]),
+   ALCHEMIST_GOOGLE_WEB_CLIENT_ID:c.androidWebAudience};
+  const writes=new Map();
+  function missing(k,value){const prior=get(k);if(prior===null)writes.set(k,value);else if(prior!==value)fail('GAS7_PROVISION_EXISTING_CONFLICT');}
+  for(const [k,v] of Object.entries(legacy))missing(k,v);
+  // Preserve the legacy GAS6 source marker (including on rollback).
+  if(get('ALCHEMIST_SOURCE_SHA')===null)writes.set('ALCHEMIST_SOURCE_SHA',sourceSha);
+  else if(!git(get('ALCHEMIST_SOURCE_SHA')))fail('GAS7_PROVISION_EXISTING_CONFLICT');
+  if(old!==null){
+   if(!exact(old,['version','sourceSha','profile','providerRead','providerWrite'])||old.version!==1||!git(old.sourceSha))
+    fail('GAS7_PROVISION_EXISTING_CONFLICT');
+   // One explicitly allowed monotonic ACL addition, verified below against
+   // the actual Docs permissions. All other established target/identity
+   // fields and existing credential metadata remain immutable.
+   const before=old.profile,after=next.profile;
+   if(!before?.authority)fail('GAS7_PROVISION_EXISTING_CONFLICT');
+   const expected={...before,authority:{...before.authority,readerPermissionId:
+      before.authority.readerPermissionId??after.authority.readerPermissionId}};
+   if(!same(expected,after))fail('GAS7_PROVISION_EXISTING_CONFLICT');
+   next.sourceSha=old.sourceSha; // provenance, not a per-version mutable lock
+   for(const kind of ['providerRead','providerWrite']){
+    if(old[kind]!==null){
+     if(next[kind]!==null&&!same(old[kind],next[kind]))fail('GAS7_PROVISION_EXISTING_CONFLICT');
+     next[kind]=old[kind];
+    }
+   }
+  }
+  const registry=inspectRegistry(next.profile.authority);
+  if(!['UNINITIALIZED','ACTIVE'].includes(registry?.state))fail('GAS7_PROVISION_REGISTRY_UNKNOWN');
+  if(registry.state==='ACTIVE'){
+   const owners=registry.record.authority.accounts.filter(x=>x.role==='OWNER');
+   if(owners.length!==1||owners[0].uid!==plan.ownerUid||owners[0].subject!==c.ownerSubject||
+     old===null)fail('GAS7_PROVISION_EXISTING_CONFLICT');
+  }
+  const pin=parse(bootstrapKey);
+  if(registry.state==='UNINITIALIZED'){
+   const a=next.profile.authority;
+   const want={version:1,sourceSha:next.sourceSha,documentId,scope:a.scope,epoch:a.epoch,ownerSubject:c.ownerSubject,
+    recordDigest:storePort.sha256(JSON.stringify(derived.record)),verificationRef:plan.verificationRef};
+   if(pin!==null&&!same(pin,want))fail('GAS7_PROVISION_EXISTING_CONFLICT');
+   if(pin===null)writes.set(bootstrapKey,JSON.stringify(want));
+  }
+  const priorSeed=get(seedKey),nonceMissing=priorSeed===null;
+  if(!nonceMissing&&!seed(priorSeed)||nonceMissing&&registry.state!=='UNINITIALIZED')
+    fail('GAS7_PROVISION_NONCE_STATE');
+  if(nonceMissing&&apply){if(!seed(q.nonceSeed))fail('GAS7_PROVISION_NONCE_REQUIRED');writes.set(seedKey,q.nonceSeed);}
+  else if(apply&&q.nonceSeed!==null&&!seed(q.nonceSeed))fail('GAS7_PROVISION_NONCE_STATE');
+  const present={};
+  for(const [kind,m,provided] of [['read',next.providerRead,q.providerReadKey],['write',next.providerWrite,q.providerWriteKey]]){
+   const key='gas7.mvp.provider.'+kind+'.v1',prior=get(key);
+   metadata(m,next.profile.provider,kind);
+   if(m===null){if(prior!==null||apply&&provided!==null)fail('GAS7_PROVISION_EXISTING_CONFLICT');present[kind]=false;continue;}
+   if(prior!==null&&(!token(prior)||storePort.sha256(prior)!==m.credentialSha256)||
+      apply&&provided!==null&&(!token(provided)||storePort.sha256(provided)!==m.credentialSha256||prior!==null&&provided!==prior))
+     fail('GAS7_PROVISION_PROVIDER_KEY_CONFLICT');
+   if(prior===null&&m.validUntil<=clock())fail('GAS7_PROVISION_PROVIDER_METADATA');
+   if(apply&&prior===null){if(!token(provided))fail('GAS7_PROVISION_PROVIDER_KEY_REQUIRED');writes.set(key,provided);}
+   present[kind]=prior!==null||apply;
+  }
+  if(next.providerWrite!==null&&(next.providerRead===null||
+     next.providerRead.credentialSha256===next.providerWrite.credentialSha256))fail('GAS7_PROVISION_PROVIDER_METADATA');
+  if(old===null||!same(old,next))writes.set(profileKey,JSON.stringify(next));
+  // Profile last. All conflicts have been checked before the first write.
+  // Readback on every write; repeat only via a fresh authenticated inspect.
+  if(apply)for(const [k,v] of writes){set(k,v);if(get(k)!==v)fail('GAS7_PROVISION_READBACK_UNKNOWN');}
+  return {state:apply?'CONFIGURED':'INSPECTED',sourceSha,registryState:registry.state,
+    nonceMissing:apply?false:nonceMissing,providerReadPresent:present.read,providerWritePresent:present.write,
+    profilePresent:apply||old!==null,bootstrapPresent:apply&&registry.state==='UNINITIALIZED'||pin!==null};
+ });
+}
 export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,verifyMachineIdentity,initialConfig,primitives,clock=()=>Date.now()}){
  if(ScriptApp.getScriptId()!==scriptId||typeof sourceSha!=='string'||!/^[a-f0-9]{40}$/.test(sourceSha)||typeof verifyMachineIdentity!=='function'||
    [storePort?.get,storePort?.sha256,primitives?.verifyKey].some(f=>typeof f!=='function'))fail('GAS7_BINDING_REQUIRED');
  function property(name){const raw=storePort.get(name);if(raw===null)return null;try{return JSON.parse(raw);}catch{fail('GAS7_PRIVATE_CONFIG_INVALID');}}
  const c=property('gas7.mvp.profile.v1'),p=c?.profile,a=p?.authority;
  const owner=storePort.get('ALCHEMIST_OWNER_SUB'),aud=storePort.get('ALCHEMIST_GOOGLE_WEB_CLIENT_ID');
- if(!exact(c,['version','sourceSha','profile','providerRead','providerWrite'])||c.version!==1||c.sourceSha!==sourceSha||
+ if(!exact(c,['version','sourceSha','profile','providerRead','providerWrite'])||c.version!==1||!git(c.sourceSha)||
     p?.mode!=='MVP_MANUAL'||!id(owner)||a?.ownerSubject!==owner||!aud||p.googleAudience!==aud||
     a.documentId!==documentId||a.parentId!==parentId||!id(a.ownerPermissionId)||
     !(a.readerPermissionId===null||id(a.readerPermissionId))||a.readerPermissionId===a.ownerPermissionId||
@@ -52,7 +191,7 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  function admitBootstrap(record,proof){
   const pin=property('gas7.mvp.bootstrap.v1');
   if(!exact(pin,['version','sourceSha','documentId','scope','epoch','ownerSubject','recordDigest','verificationRef'])||
-    pin.version!==1||pin.sourceSha!==sourceSha||pin.documentId!==documentId||pin.scope!==a.scope||pin.epoch!==a.epoch||
+    pin.version!==1||pin.sourceSha!==c.sourceSha||pin.documentId!==documentId||pin.scope!==a.scope||pin.epoch!==a.epoch||
     pin.ownerSubject!==owner||!sha(pin.recordDigest)||!id(pin.verificationRef)||
     storePort.sha256(JSON.stringify(record))!==pin.recordDigest||
     !initialConfig||initialConfig.ownerSubject!==owner||!initialConfig.ciAudience||

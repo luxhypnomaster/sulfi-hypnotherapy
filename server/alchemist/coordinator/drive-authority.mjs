@@ -102,6 +102,18 @@ export function createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,
     // record; do not reacquire the same script lock inside the callback.
     withCurrent(fn){if(typeof fn!=='function')fail('AUTHORITY_INTERNAL');return storePort.withLock(()=>fn(current()));},
     read(){return storePort.withLock(current);},
+    // Internal commissioning inspection: same fixed object/ACL and floor,
+    // no mutation or automatic genesis. Caller may already hold the lock.
+    inspectProvisioning(){return storePort.withLock(()=>{
+      const d=rawRead();
+      if(d.raw===empty){
+       if(storePort.get(floorKey)!==null)fail('AUTHORITY_HEAD_MISMATCH');
+       return {state:'UNINITIALIZED'};
+      }
+      const v=decode(d.raw);
+      if(storePort.get(floorKey)!==floorFor(v))fail('AUTHORITY_HEAD_MISMATCH');
+      return {state:'ACTIVE',record:v.record};
+    });},
     initialize(record,proof){
       return storePort.withLock(()=>{
         const old=rawRead();

@@ -2,12 +2,18 @@
    owner subject/email AND its exact OAuth audience. Config contains no tokens. */
 var AlchemistBootstrap=(function(){
  function guarded(stage,fn){try{return fn();}catch(e){if(e.status&&e.code)throw e;var m=String(e.message||''),suffix=/API has not been used|accessNotConfigured|SERVICE_DISABLED|API.*disabled/i.test(m)?'SERVICE_DISABLED':/Authorization is required|not have permission|insufficient.*scope/i.test(m)?'PERMISSION_REQUIRED':/Invalid number of arguments|parameters.*match|Invalid argument/i.test(m)?'INVALID_API_ARGUMENT':/not defined/i.test(m)?'API_UNAVAILABLE':'FAILED';AlchemistCatalog.fail(503,stage+'_'+suffix);}}
- function initialize(credential){
+ function verifiedOwner(credential){
   if(typeof AlchemistInitialConfig==='undefined'||AlchemistInitialConfig.fullSourceVerified!==true)AlchemistCatalog.fail(503,'BUILD_NOT_READY');
   var c=AlchemistInitialConfig;
   if(!c.ownerSubject||!c.ownerEmail||!c.ciAudience||!c.projectFolderId)AlchemistCatalog.fail(503,'BOOTSTRAP_CONFIG_MISSING');
   var actor=guarded('BOOTSTRAP_IDENTITY',function(){return AlchemistJwt.verify(credential,{audience:c.ciAudience,ownerSubject:c.ownerSubject});});
   if(actor.roles.indexOf('owner')<0||actor.email!==c.ownerEmail)AlchemistCatalog.fail(403,'OWNER_REQUIRED');
+  return actor;
+ }
+ function initialize(credential,parameters){
+  // Same existing CI OWNER route. GAS7 never invokes legacy folder creation.
+  if(typeof gas7Provision_==='function')return gas7Provision_(credential,parameters);
+  var actor=verifiedOwner(credential),c=AlchemistInitialConfig;
   var p=PropertiesService.getScriptProperties(),lock=LockService.getScriptLock();
   if(!lock.tryLock(10000))AlchemistCatalog.fail(503,'BUSY');
   try{
@@ -27,5 +33,5 @@ var AlchemistBootstrap=(function(){
   if(actor.sub!==c.ownerSubject||actor.email!==c.ownerEmail)AlchemistCatalog.fail(403,'OWNER_REQUIRED');
   return AlchemistPilotAuthorization.status(PropertiesService.getScriptProperties());
  }
- return {initialize:initialize,authorizationStatus:authorizationStatus};
+ return {initialize:initialize,authorizationStatus:authorizationStatus,verifiedOwner:verifiedOwner};
 })();

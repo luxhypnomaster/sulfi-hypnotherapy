@@ -16,7 +16,7 @@ function doPost(e){
   }
   if(request.operation.indexOf('gas7.')===0)AlchemistCatalog.fail(403,'GAS7_OPERATION_DENIED');
   if(request.operation==='system.authorizationStatus')return output({ok:true,status:200,result:AlchemistBootstrap.authorizationStatus(request.credential)});
-  if(request.operation==='system.initialize')return output({ok:true,status:200,result:AlchemistBootstrap.initialize(request.credential)});
+  if(request.operation==='system.initialize')return output({ok:true,status:200,result:AlchemistBootstrap.initialize(request.credential,request.parameters)});
   actor=request.credential?AlchemistJwt.verify(request.credential):null;
   AlchemistRateLimit.check(actor);
   if(request.operation==='storage.bootstrap')return output({ok:true,status:200,result:AlchemistGasFolders.bootstrap(actor)});
