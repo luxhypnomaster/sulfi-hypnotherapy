@@ -154,9 +154,15 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
   authorize:(claims,c)=>c?authorizeIn(c,claims):repository.transaction(db=>authorizeIn(db,claims))
  }});
  let admitted=false,busy=false;
- const check=()=>authority.withCurrent({kind:'startup'},()=>repository.transaction(async c=>{
+ const check=()=>authority.withCurrent({kind:'startup'},()=>actual.transaction(async c=>{
+  // GAS7 r4 permits only this read/check under an active DEPLOY/MANUAL
+  // parent. PostgreSQL itself enforces READ ONLY; no migration, row locks,
+  // publication, archive creation or recovery writes in this callback.
+  await verifySchemaTarget(c,expectedDatabase);
   await assertR1Inventory(c);
-  const revision=await lockSecurityRevision(c),head=authority.currentHead();
+  const state=(await c.query("SELECT revision,recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows;
+  if(state.length!==1||state[0].recovery_status!=='READY')err('IAM_RECOVERY_CLOSED');
+  const revision=String(state[0].revision),head=authority.currentHead();
   if(head.scope!==scope||head.epoch!==epoch||!hash(head.digest))err('IAM_MVP_CURRENT_HEAD_REQUIRED');
   // Actual local evidence and verified archive/rollback are bound by the
   // protected executor. Never infer them from the external grant alone.
@@ -167,16 +173,23 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
    evidence.registerDigest!==head.digest||!hash(evidence.securityDigest)||
    evidence.verified!==true)err('IAM_MVP_STARTUP_PROOF_REQUIRED');
   return true;
- }));
+ },{readOnly:true,applyFailureInjection:false}));
  async function admit(){
-  if(busy)err('IAM_R1_STARTUP_BUSY');
+  if(busy||admitted)err('IAM_R1_STARTUP_BUSY');
   admitted=false;busy=true;
   try{await check();admitted=true;return {status:'MVP_ADMITTED'};}
   finally{busy=false;}
  }
  async function readiness(){
+  // Startup admission is a single process-lifetime check, not an anonymous
+  // /readyz-triggered startup subclaim. Every protected request still obtains
+  // a fresh current external grant. This health projection grants no rights.
   if(!admitted||busy)return false;
-  try{await check();return admitted&&!busy;}catch{admitted=false;return false;}
+  try{return await actual.transaction(async c=>{
+   await verifySchemaTarget(c,expectedDatabase);
+   const state=(await c.query("SELECT recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows;
+   return admitted&&!busy&&state.length===1&&state[0].recovery_status==='READY';
+  },{readOnly:true,applyFailureInjection:false});}catch{return false;}
  }
  const http=async(req,res)=>{
   if(!admitted||busy){res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});

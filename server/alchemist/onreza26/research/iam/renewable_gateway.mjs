@@ -35,14 +35,19 @@ export class RenewableGateway {
   // Validate the local token before obtaining the cross-server interlock.
   // Anonymous enrollment/resume attempts are rate-limited and shape-checked
   // before requesting current authority.
-  const run=fn=>this.withCurrent===null?fn():this.withCurrent({kind:'request',path},fn);
+  const rate=routes.get(path);
+  const admitted=async fn=>{
+   if(rate&&await this.rateGate.admit(rate,trustedPeer)!==true)fail('IAM_RATE_LIMITED',429);
+   return fn();
+  };
+  // SQL rate windows are writes as well. Do not let an ordinary request
+  // change them while a DEPLOY/MANUAL parent allows only read-only startup.
+  const run=fn=>this.withCurrent===null?admitted(fn):this.withCurrent({kind:'request',path},()=>admitted(fn));
   if(this.application?.handles(path)){
    const claims=this.codec.verify(bearer);
    return run(()=>this.application.handle({path,body,claims,rateGate:this.rateGate,trustedPeer}));
   }
   if(path.startsWith('/_iam/r1/admin/')&&!this.admin)fail('NOT_FOUND',404);
-  const rate=routes.get(path);
-  if(rate&&await this.rateGate.admit(rate,trustedPeer)!==true)fail('IAM_RATE_LIMITED',429);
   const q=body;
   switch(path){
    case '/_iam/r1/enroll/challenge':

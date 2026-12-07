@@ -32,10 +32,11 @@ export class PostgresRepository {
    return observed;
   }, {applyFailureInjection: false});
  }
- async transaction(fn, {applyFailureInjection = true,onSettlement=null} = {}) {
+ async transaction(fn, {applyFailureInjection = true,onSettlement=null,readOnly=false} = {}) {
+  if(typeof readOnly!=='boolean')throw Error('SQL_TRANSACTION_MODE_INVALID');
   const c=await this.pool.connect();let commitAttempted=false,committed=false;
   try {
-   await c.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+   await c.query(readOnly?'BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY':'BEGIN ISOLATION LEVEL SERIALIZABLE');
    const r=await fn(c);if(applyFailureInjection)await this.inject('beforeCommit');
    commitAttempted=true;await c.query('COMMIT');committed=true;
    onSettlement?.('COMMITTED');

@@ -31,9 +31,9 @@ async function readReply(response){
  if(v?.ok!==true||v.status!==200||!v.result)fail(v?.error?.code==='COMMON_EFFECT_BUSY'?'IAM_EFFECT_BUSY':'IAM_EFFECT_NOT_ADMITTED');
  return v.result;
 }
-// One authenticated P22 machine principal, no authority grant from its
-// credential. Fixed existing GAS7 /exec endpoint. No mutating retries.
-export function createGas7EffectClient({endpoint,targetRef,scope,epoch,principal,readCredential}){
+// Fixed existing GAS7 /exec transport. No mutating retries; CI and workload
+// use distinct actual protected identities, never a MASTER bearer.
+function createGas7Rpc({endpoint,targetRef,scope,epoch,principal,readCredential}){
  if(typeof endpoint!=='string'||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(endpoint)||
   ![targetRef,scope,epoch,principal].every(id)||typeof readCredential!=='function')fail('IAM_EFFECT_CONFIG');
  async function invoke(operation,parameters){
@@ -54,6 +54,10 @@ export function createGas7EffectClient({endpoint,targetRef,scope,epoch,principal
   }catch{fail('IAM_EFFECT_TRANSPORT_UNKNOWN');}
   return readReply(r);
  }
+ return invoke;
+}
+export function createGas7EffectClient(config){
+ const {targetRef,scope,epoch,principal}=config,invoke=createGas7Rpc(config);
  function binding(p){
   if(p?.kind==='request'&&typeof p.path==='string'&&/^\/_iam\/r1\/[a-zA-Z0-9_/-]{1,180}$/.test(p.path))return 'request:'+p.path;
   if(p?.kind==='startup')return 'startup';
@@ -80,14 +84,22 @@ export function createGas7EffectClient({endpoint,targetRef,scope,epoch,principal
    // Only a proven no-effect precondition or a narrowly classified local
    // rejection can settle normally. Unknown remote/SQL commit errors HOLD.
    if(e?.gas7NoEffect===true)outcome='NOT_STARTED';
-   else if(purpose.kind==='request'&&deniedCodes.has(e?.code)&&
+   else if((purpose.kind==='startup'||purpose.kind==='request'&&deniedCodes.has(e?.code))&&
     !state.inFlight&&!state.uncertain)outcome='DENIED';
    else throw e;
   }
   const receiptId=operationId;
-  const receipt=await invoke('gas7.effectFinish',{claim,outcome,receiptId});
-  if(!exact(receipt,['claim','outcome','receiptId'])||!equal(receipt.claim,claim)||
-     receipt.outcome!==outcome||receipt.receiptId!==receiptId)fail('IAM_EFFECT_FINISH_UNKNOWN');
+  const expected={claim,outcome,receiptId};
+  let receipt;
+  try{receipt=await invoke('gas7.effectFinish',expected);}
+  catch{
+   // Only the existing read-only status route may reconcile a lost ACK.
+   // Do not resend finish, acquire a new claim, or repeat the callback.
+   const observed=await invoke('gas7.effectStatus',{operationId});
+   if(observed?.state!=='SETTLED'||!equal(observed.claim,claim))fail('IAM_EFFECT_FINISH_UNKNOWN');
+   receipt=observed.receipt;
+  }
+  if(!exact(receipt,['claim','outcome','receiptId'])||!equal(receipt,expected))fail('IAM_EFFECT_FINISH_UNKNOWN');
   if(error)throw error;
   return value;
  }
@@ -105,4 +117,46 @@ export function createGas7EffectClient({endpoint,targetRef,scope,epoch,principal
   return receipt;
  }
  return Object.freeze({withFence,offerEnrollment});
+}
+
+// Operator-side companion for the existing GitHub delivery route only. The
+// executor must actually drain old writers, establish backup/rollback and
+// protected GAS7 admission before claim. No provider mutation here.
+export function createGas7DeployInterlock(config){
+ const {targetRef,scope,epoch,principal}=config,invoke=createGas7Rpc(config);
+ function check(c,operationId,commitSha){
+  const f=c?.floor;
+  if(!exact(c,['operationId','targetRef','kind','principal','floor','binding'])||c.operationId!==operationId||
+   c.targetRef!==targetRef||c.kind!=='DEPLOY'||c.principal!==principal||c.binding!=='deploy:'+commitSha||
+   !exact(f,['scope','epoch','sequence','digest','operationId'])||f.scope!==scope||f.epoch!==epoch||
+   !Number.isSafeInteger(f.sequence)||f.sequence<1||!sha(f.digest)||!id(f.operationId))fail('IAM_DEPLOY_CLAIM_UNKNOWN');
+  return c;
+ }
+ async function claim({operationId,commitSha}){
+  if(!id(operationId)||!(/^[a-f0-9]{40}$/).test(commitSha??''))fail('IAM_DEPLOY_PIN_REQUIRED');
+  // Caller retains operationId before request; if unknown, status only.
+  return check(await invoke('gas7.effectClaim',{operationId,binding:'deploy:'+commitSha}),operationId,commitSha);
+ }
+ async function status({operationId,commitSha}){
+  if(!id(operationId)||!(/^[a-f0-9]{40}$/).test(commitSha??''))fail('IAM_DEPLOY_PIN_REQUIRED');
+  const r=await invoke('gas7.effectStatus',{operationId}),c=check(r?.claim,operationId,commitSha);
+  if(!['ACTIVE','SETTLED'].includes(r.state)||r.state==='ACTIVE'&&r.receipt!==null||
+   r.state==='SETTLED'&&(!exact(r.receipt,['claim','outcome','receiptId'])||
+    !equal(r.receipt.claim,c)||!['PASS','FAIL'].includes(r.receipt.outcome)||!id(r.receipt.receiptId)))fail('IAM_DEPLOY_STATUS_UNKNOWN');
+  return r;
+ }
+ async function finish({claim:c,outcome,receiptId}){
+  check(c,c?.operationId,c?.binding?.slice(7));
+  if(!['PASS','FAIL'].includes(outcome)||!id(receiptId))fail('IAM_DEPLOY_SETTLEMENT_REQUIRED');
+  const expected={claim:c,outcome,receiptId};
+  let r;
+  try{r=await invoke('gas7.effectFinish',expected);}catch{
+   const observed=await status({operationId:c.operationId,commitSha:c.binding.slice(7)});
+   if(observed.state!=='SETTLED')fail('IAM_DEPLOY_SETTLEMENT_UNKNOWN');
+   r=observed.receipt;
+  }
+  if(!equal(r,expected))fail('IAM_DEPLOY_SETTLEMENT_UNKNOWN');
+  return r;
+ }
+ return Object.freeze({claim,status,finish});
 }
