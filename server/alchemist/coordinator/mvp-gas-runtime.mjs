@@ -61,7 +61,13 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   }
   function claimCommonEffect({current,job,intent}){
     const kind=jobKind(job),binding=jobBinding(job);
-    if(kind!=='DEPLOY')assertReleaseWritesAllowed?.();
+    if(kind!=='DEPLOY'){
+      assertReleaseWritesAllowed?.();
+      // Restoring a retained release uses existing qualified archive evidence
+      // without waking the failed P22 or initiating a new capture.
+      if(intent.action==='recovery.activate-release'&&readVerifiedBackupStatus?.({targetRef:profile.targetRef,now:clock()})?.state!=='PASS')
+        fail('DEPLOY_BACKUP_REQUIRED');
+    }
     if(kind==='DEPLOY')prepareUpdate({current,owner:{role:'OWNER',principalRef:job.principalRef},
       requestId:intent.requestId,intent,phase:'CLAIM'});
     let claim;
@@ -337,6 +343,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     const old=deliveryInspector.inspectDelivery(pin.previous.deploymentId,pin.previous.commitSha);
     if(!confirmServing(old,pin.previous))fail('DEPLOY_PREVIOUS_RELEASE_CHANGED');
     deliveryInspector.inspectRetainedRelease(pin.previous);
+    deliveryInspector.assertDeliveryIdle({commitSha:pin.commitSha,expectedGeneration:pin.previous.generation});
   }
   function preparationStatus(q,credential){
     return authority.withCurrent(current=>{
@@ -375,6 +382,9 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       effect.assertIdle();
       const old=deliveryInspector.inspectDelivery(pin.previous.deploymentId,pin.previous.commitSha);
       if(!confirmServing(old,pin.previous))fail('DEPLOY_PREVIOUS_RELEASE_CHANGED');
+      // For the primary automatic route this claim is obtained BEFORE the
+      // approved ref promotion that triggers the provider. No provider POST.
+      deliveryInspector.assertDeliveryIdle({commitSha:pin.commitSha,expectedGeneration:pin.previous.generation});
       return effect.claim(current,{operationId:pin.operationId,kind:'DEPLOY',principal:pin.principal,binding:q.binding});
     });
   }

@@ -53,6 +53,47 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     if(s.sourceType!=='GIT'||s.sourceId!==p.sourceId||s.sourceRef!==p.sourceRef||s.gitUrl!==p.gitUrl||
        s.rootDirectory!==p.rootDirectory||s.deletionRequestedAt!==null)fail('ONREZA_SERVICE_SOURCE_MISMATCH');
   }
+  // The provider generation fence alone does not establish that an auto
+  // build has not already been queued. Read the actual scoped project
+  // deployment inventory before manual work; incomplete/changed inventory
+  // is UNKNOWN, never permission to send. This is not a webhook lock.
+  const building=new Set(['PENDING','QUEUED','BUILDING','UPLOADING','INGESTING','SMOKE_TESTING']);
+  const settled=new Set(['SKIPPED','LIVE','STOPPED','FAILED','CANCELLED']);
+  function assertDeliveryIdle({commitSha=null,environmentWide=false,expectedGeneration}){
+    if(commitSha!==null&&!sha(commitSha)||!gen(expectedGeneration))fail('ONREZA_DELIVERY_UNKNOWN');
+    checkService(environmentWide);
+    const before=serving();
+    if(!before.known||before.generation!==expectedGeneration)fail('ONREZA_DELIVERY_UNKNOWN');
+    const seen=new Set(),limit=100;
+    let offset=0,total=null;
+    for(let page=0;page<10;page++){
+      const v=call('get','/v1/deployments/project/'+p.projectId+'?limit='+limit+'&offset='+offset+'&isPreview=false',undefined,'read').value;
+      if(!Array.isArray(v?.deployments)||!Number.isSafeInteger(v.total)||v.total<0||
+        v.total>1000||total!==null&&v.total!==total||v.deployments.length>limit||
+        offset+v.deployments.length>v.total||offset<v.total&&v.deployments.length===0)
+        fail('ONREZA_DELIVERY_UNKNOWN');
+      total=v.total;
+      for(const row of v.deployments){
+        if(!uuid(row?.id)||seen.has(row.id)||row.projectId!==p.projectId||typeof row.isPreview!=='boolean')
+          fail('ONREZA_DELIVERY_UNKNOWN');
+        seen.add(row.id);
+        if(row.isPreview)continue;
+        if(!uuid(row.environmentId)||!uuid(row.serviceId))fail('ONREZA_DELIVERY_UNKNOWN');
+        if(row.environmentId!==p.environmentId||!environmentWide&&row.serviceId!==p.serviceId)continue;
+        if(!sha(row.commitSha)||typeof row.isActive!=='boolean'||
+          !building.has(row.status)&&!settled.has(row.status))fail('ONREZA_DELIVERY_UNKNOWN');
+        if(building.has(row.status))fail('ONREZA_DELIVERY_IN_PROGRESS');
+        if(commitSha!==null&&row.commitSha===commitSha&&row.status==='LIVE'&&row.isActive)
+          fail('ONREZA_DELIVERY_ALREADY_LIVE');
+      }
+      offset+=v.deployments.length;
+      if(offset===total)break;
+    }
+    const after=serving();
+    if(total!==offset||JSON.stringify({...before,observedAt:0})!==JSON.stringify({...after,observedAt:0}))
+      fail('ONREZA_DELIVERY_UNKNOWN');
+    return after;
+  }
   function deploymentRead(id){
     if(!uuid(id))fail('ONREZA_DEPLOYMENT_REF_REQUIRED');
     const v=call('get','/v1/deployments/'+id,undefined,'read').value;
@@ -99,6 +140,8 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     if(update&&(s.generation!==approvedUpdate.previous.generation||
        s.deploymentId!==approvedUpdate.previous.deploymentId||servingCommit(s)!==approvedUpdate.previous.commitSha||
        commitSha===approvedUpdate.previous.commitSha))fail('ONREZA_UPDATE_PREDECESSOR_CHANGED');
+    const idle=assertDeliveryIdle({commitSha:update?commitSha:null,environmentWide:restore,expectedGeneration:s.generation});
+    if(restore&&idle.converged&&idle.observedReleaseId===releaseId)fail('ONREZA_DELIVERY_ALREADY_LIVE');
     return Object.freeze({action,requestId,projectId:p.projectId,environmentId:p.environmentId,
       serviceId:p.serviceId,expectedGeneration:s.generation,commitSha,releaseId});
   }
@@ -124,6 +167,13 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     if(restore&&retained()!==intent.releaseId)fail('ONREZA_RETAINED_RELEASE_UNVERIFIED');
     const credential=readCredential('write');
     if(admitEffect(intent,grant)!==true)fail('ONREZA_OWNER_CONFIRMATION_REQUIRED');
+    // Recheck after the current authority/claim/approval checks, immediately
+    // before POST. The existing provider expectedGeneration remains mandatory.
+    // A delayed external webhook still requires qualified coordination;
+    // a list snapshot by itself is not evidence that such a race is impossible.
+    const idle=assertDeliveryIdle({commitSha:update?intent.commitSha:null,environmentWide:restore,
+      expectedGeneration:intent.expectedGeneration});
+    if(restore&&idle.converged&&idle.observedReleaseId===intent.releaseId)fail('ONREZA_DELIVERY_ALREADY_LIVE');
     // Exactly one native POST. No retry after any ambiguous result.
     let r;
     if(restore){
@@ -189,5 +239,5 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     const s=serving(),d=exactDeployment(deploymentId,commitSha);
     return {serving:s,deployment:d};
   }
-  return {serving,preview,dispatch,observe,inspectDelivery,inspectRetainedRelease};
+  return {serving,preview,dispatch,observe,inspectDelivery,inspectRetainedRelease,assertDeliveryIdle};
 }

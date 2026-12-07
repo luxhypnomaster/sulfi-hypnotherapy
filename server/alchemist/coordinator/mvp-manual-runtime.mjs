@@ -85,6 +85,14 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
       if(!equal(j.request,r)||j.principalRef!==prepared.owner.principalRef)fail('IDEMPOTENCY_CONFLICT');
       return project(j); // readback only, no second send on duplicate confirmation
     }
+    // Avoid creating a durable send intent/claim when the provider is
+    // already processing an automatic deployment. Existing jobs are readback-only.
+    const live=native.preview(r.nativeIntent.action,r.nativeIntent.requestId,
+      r.operation==='release.update'?authority.withCurrent(current=>{
+        if(current.digest!==prepared.digest)fail('MANUAL_AUTHORITY_CHANGED');
+        return prepareUpdate({current,owner:prepared.owner,requestId:r.requestId,intent:r.nativeIntent,phase:'CLAIM'});
+      }):null);
+    if(!equal(live,r.nativeIntent))fail('MANUAL_PROVIDER_STATE_CHANGED');
     if(r.operation==='release.update')authority.withCurrent(current=>{
       if(current.digest!==prepared.digest)fail('MANUAL_AUTHORITY_CHANGED');
       prepareUpdate({current,owner:prepared.owner,requestId:r.requestId,intent:r.nativeIntent,phase:'CLAIM'});
