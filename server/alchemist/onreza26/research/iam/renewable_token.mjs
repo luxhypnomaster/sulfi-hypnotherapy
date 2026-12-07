@@ -90,7 +90,30 @@ export class RenewableCatalogRepository {
   // inside the same transaction. Product claim is checked against SQL as well.
   return PostgresRepository.prototype.readPublicCatalog.call({
    clock:this.clock,
-   transaction:fn=>this.transaction(fn),
+   transaction:fn=>this.transaction(async c=>{
+    if(this.assertExternalGrant===null)return fn(c);
+    // Keep v1 for the core release, but apply the current restrictive local
+    // snapshot/root/blob deny to the exact canonical material it discloses.
+    const fence=(await c.query("SELECT recovery_status FROM p22_stage26.iam_security_state WHERE scope='global' FOR SHARE")).rows;
+    if(fence.length!==1||fence[0].recovery_status!=='READY')fail('IAM_RECOVERY_CLOSED');
+    const result=await fn(c);
+    const hash=snapshotId===undefined?result.snapshotHash:snapshotId.slice(7);
+    if(!/^[a-f0-9]{64}$/.test(hash??''))fail('SNAPSHOT_INTEGRITY_FAILURE');
+    const pins=new Set();
+    if(snapshotId!==undefined){
+     if(!Array.isArray(result.items))fail('SNAPSHOT_INTEGRITY_FAILURE');
+     for(const item of result.items){
+      if(!Array.isArray(item.dependencies))fail('SNAPSHOT_INTEGRITY_FAILURE');
+      for(const pin of [item,...item.dependencies]){
+       if(!/^[a-f0-9]{64}$/.test(pin?.sha256??''))fail('SNAPSHOT_INTEGRITY_FAILURE');
+       pins.add(pin.sha256);
+      }
+     }
+    }
+    const blocked=(await c.query("SELECT 1 FROM p22_stage26.iam_content_denials WHERE (pin_kind='SNAPSHOT' AND pin_hash=$1) OR (pin_kind IN ('ROOT','BLOB') AND pin_hash=ANY($2::text[])) LIMIT 1",[hash,[...pins]])).rows;
+    if(blocked.length)fail('IAM_CONTENT_SECURITY_DENIED',403);
+    return result;
+   }),
    session:async(sid,c)=>{if(sid!==claims.sid)deny();return this.actor(c,claims);},
    catalogSnapshot:(c,head)=>this.catalogSnapshot(c,head)
   },claims,{scope,snapshotId});
