@@ -79,3 +79,73 @@ export async function deployDormant(api,{candidate,pinnedTarget,approval}){
   const result={stage:'DORMANT_VERIFIED',sourceSha:c.sourceSha,version:targetVersion,operational:false};
   await api.checkpoint(result);return result;
 }
+
+// Existing-project GAS7 MVP delivery only. The protected executor supplies
+// real current ACL / trigger / rollback evidence references and exact source
+// hashes. No project, deployment, account, trigger or credential creation.
+export async function deployMvp(api,{candidate,pinnedTarget,approval}){
+ const a=approval,c=candidate,t=pinnedTarget;
+ const refs=['aclEvidenceRef','triggerEvidenceRef','exclusiveWriterEvidenceRef','rollbackRef'];
+ if(!a||!c||c.profile!=='gas7-mvp-v1'||!hex(c.sourceSha,40)||a.sourceSha!==c.sourceSha||
+   !t||!id(t.scriptId)||a.scriptId!==t.scriptId||!id(a.deploymentId)||!version(a.previousVersion)||
+   !hex(a.previousHeadHash,64)||!hex(a.previousVersionHash,64)||!hex(a.candidateHash,64)||
+   !refs.every(k=>id(a[k])))fail('MVP_EXACT_APPROVAL_REQUIRED');
+ const fingerprint=sourceFingerprint(c.files);
+ if(fingerprint!==a.candidateHash||!['CoordinatorMvpBundle','RsaVendor','GoogleJwt','Router','InitialConfig','appsscript'].every(n=>c.files.some(f=>f.name===n)))
+   fail('MVP_CANDIDATE_MISMATCH');
+ const sid=t.scriptId,did=a.deploymentId,description='gas7-mvp:'+c.sourceSha+':'+fingerprint;
+ const inspected=await api.inspect(sid,did);
+ if(inspected.scriptId!==sid||inspected.deploymentId!==did||inspected.ownerVerified!==true||inspected.privateVerified!==true||
+   !refs.every(k=>inspected[k]===a[k]))fail('MVP_EXISTING_TARGET_UNVERIFIED');
+ const old=await api.readVersionFiles(sid,a.previousVersion);
+ if(sourceFingerprint(old)!==a.previousVersionHash||securityProfile(old)!==securityProfile(c.files))fail('MVP_PREVIOUS_VERSION_OR_SCOPE_MISMATCH');
+ // Only intended GAS7 source files may differ; preserve every unrelated live
+ // source file including InitialConfig and manifest from the prior version.
+ const allowed=new Set(['CoordinatorMvpBundle','RsaVendor','GoogleJwt','Router']);
+ const stable=files=>sourceFingerprint(files.filter(f=>!allowed.has(f.name)));
+ if(stable(old)!==stable(c.files))fail('MVP_UNRELATED_LIVE_SOURCE_CHANGED');
+ const oldHead=await api.readHeadFiles(sid),headHash=sourceFingerprint(oldHead);
+ if(headHash!==a.previousHeadHash&&headHash!==fingerprint)fail('MVP_HEAD_CHANGED');
+ if(securityProfile(oldHead)!==securityProfile(c.files))fail('MVP_SCOPE_CHANGE_NOT_APPROVED');
+ const findVersion=async()=>{
+  const matches=(await api.versions(sid)).filter(v=>v.description===description);
+  if(matches.length>1)fail('MVP_VERSION_AMBIGUOUS');
+  if(!matches.length)return null;
+  const n=matches[0].versionNumber;
+  if(!version(n)||sourceFingerprint(await api.readVersionFiles(sid,n))!==fingerprint)fail('MVP_VERSION_READBACK_MISMATCH');
+  return n;
+ };
+ let n=await findVersion();
+ const checkDep=d=>{
+  if(d.id!==did||d.executeAs!=='USER_DEPLOYING'||d.access!=='ANYONE_ANONYMOUS'||
+     (d.versionNumber!==a.previousVersion&&d.versionNumber!==n))fail('MVP_DEPLOYMENT_CHANGED');
+ };
+ checkDep(await api.readDeployment(sid,did));
+ await api.checkpoint({stage:'MVP_PREVIOUS_VERSION_VERIFIED',sourceSha:c.sourceSha,previousVersion:a.previousVersion,rollbackRef:a.rollbackRef});
+ if(headHash!==fingerprint){
+  if(sourceFingerprint(await api.readHeadFiles(sid))!==a.previousHeadHash)fail('MVP_HEAD_CHANGED');
+  checkDep(await api.readDeployment(sid,did));
+  await api.pushExistingSource(sid,c.files);
+  if(sourceFingerprint(await api.readHeadFiles(sid))!==fingerprint)fail('MVP_SOURCE_READBACK_MISMATCH');
+ }
+ await api.checkpoint({stage:'MVP_SOURCE_VERIFIED',sourceSha:c.sourceSha});
+ if(n===null){
+  n=await api.createVersion(sid,description);
+  if(!version(n)||sourceFingerprint(await api.readVersionFiles(sid,n))!==fingerprint||await findVersion()!==n)
+   fail('MVP_VERSION_READBACK_MISMATCH');
+ }
+ await api.checkpoint({stage:'MVP_VERSION_VERIFIED',version:n});
+ if(sourceFingerprint(await api.readHeadFiles(sid))!==fingerprint)fail('MVP_HEAD_CHANGED');
+ let d=await api.readDeployment(sid,did);checkDep(d);
+ if(d.versionNumber!==n)await api.updateExistingDeployment(sid,did,n,description);
+ d=await api.readDeployment(sid,did);checkDep(d);
+ if(d.versionNumber!==n||sourceFingerprint(await api.readVersionFiles(sid,n))!==fingerprint)fail('MVP_DEPLOYMENT_READBACK_MISMATCH');
+ const h=await api.health(sid,did);
+ if(h?.ok!==true||h.status!==200||h.result?.gas7SourceSha!==c.sourceSha||
+   h.result?.gas7Mode!=='MVP_MANUAL_CANDIDATE')fail('MVP_SOURCE_HEALTH_UNKNOWN');
+ // This is a source deployment readback, not registry/device/OAuth readiness.
+ // Do not call legacy system.initialize, perform recovery or auto-bootstrap.
+ const result={stage:'MVP_SOURCE_DEPLOYED_UNVERIFIED_RUNTIME',sourceSha:c.sourceSha,version:n,deploymentId:did,
+   endpoint:d.endpoint,previousVersion:a.previousVersion,rollbackRef:a.rollbackRef,operational:false};
+ await api.checkpoint(result);return result;
+}
