@@ -6,10 +6,10 @@ function doPost(e){
  try{
   if(!e||!e.postData||e.postData.type.split(';')[0]!=='application/json'||e.postData.contents.length>500000)AlchemistCatalog.fail(422,'INVALID_ENVELOPE');
   request=JSON.parse(e.postData.contents);
-  if(request.version!==1||typeof request.operation!=='string'||request.operation.length>80||!( /^[a-zA-Z]+\.[a-zA-Z]+$/.test(request.operation)||request.operation==='gas7.status')||!request.parameters||typeof request.parameters!=='object'||Array.isArray(request.parameters))AlchemistCatalog.fail(422,'INVALID_ENVELOPE');
+  if(request.version!==1||typeof request.operation!=='string'||request.operation.length>80||!( /^[a-zA-Z]+\.[a-zA-Z]+$/.test(request.operation)||['gas7.status','gas7.recoveryPreview','gas7.recoveryConfirm','gas7.recoveryStatus'].indexOf(request.operation)>=0)||!request.parameters||typeof request.parameters!=='object'||Array.isArray(request.parameters))AlchemistCatalog.fail(422,'INVALID_ENVELOPE');
   AlchemistRateLimit.checkIngress();
   // GAS7 has independent R1 admission. Never fall through to legacy role lookup.
-  if(request.operation==='gas7.status'){
+  if(['gas7.status','gas7.recoveryPreview','gas7.recoveryConfirm','gas7.recoveryStatus'].indexOf(request.operation)>=0){
    if(typeof gas7MvpStatus_!=='function')AlchemistCatalog.fail(503,'GAS7_BINDING_REQUIRED');
    return alchemistOutput(gas7MvpStatus_(request));
   }
