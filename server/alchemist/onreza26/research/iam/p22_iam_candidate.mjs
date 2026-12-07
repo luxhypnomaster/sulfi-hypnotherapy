@@ -12,7 +12,7 @@ import {RenewableCatalogRepository,RenewableTokenCodec} from './renewable_token.
 import {lockSecurityRevision} from './security_revision.mjs';
 import {createGas7AuthorityReader} from './gas7_authority_reader.mjs';
 import {createGas7R1Bindings} from './gas7_r1_bindings.mjs';
-import {createGas7EffectClient} from './gas7_effect_client.mjs';
+import {createGas7EffectClient,trackGas7Transaction} from './gas7_effect_client.mjs';
 import {createStagingBackupConfig} from '../../adapters/backup_runtime.mjs';
 import {parseOwnerSubjects} from '../../adapters/google_identity.mjs';
 import {secret} from '../../core/security.mjs';
@@ -128,6 +128,8 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
   err('IAM_MVP_CANDIDATE_CONFIG');
  const clock=runtime.clock??(()=>Math.floor(Date.now()/1000));
  const actual=new PostgresRepository(pool,{expectedDatabase,clock});
+ const transact=actual.transaction.bind(actual);
+ actual.transaction=(fn,options={})=>trackGas7Transaction(onSettlement=>transact(fn,{...options,onSettlement}));
  const repository={transaction:fn=>actual.transaction(async c=>{
   await verifySchemaTarget(c,expectedDatabase);return fn(c);
  })};

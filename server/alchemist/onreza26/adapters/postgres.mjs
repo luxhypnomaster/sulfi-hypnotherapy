@@ -32,10 +32,19 @@ export class PostgresRepository {
    return observed;
   }, {applyFailureInjection: false});
  }
- async transaction(fn, {applyFailureInjection = true} = {}) {
-  const c=await this.pool.connect();
-  try {await c.query('BEGIN ISOLATION LEVEL SERIALIZABLE');const r=await fn(c);if(applyFailureInjection)await this.inject('beforeCommit');await c.query('COMMIT');if(applyFailureInjection)await this.inject('afterCommit');return r;}
-  catch(e){try{await c.query('ROLLBACK');}catch{}throw e;}finally{c.release();}
+ async transaction(fn, {applyFailureInjection = true,onSettlement=null} = {}) {
+  const c=await this.pool.connect();let commitAttempted=false,committed=false;
+  try {
+   await c.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+   const r=await fn(c);if(applyFailureInjection)await this.inject('beforeCommit');
+   commitAttempted=true;await c.query('COMMIT');committed=true;
+   onSettlement?.('COMMITTED');
+   if(applyFailureInjection)await this.inject('afterCommit');return r;
+  }catch(e){
+   let rolledBack=false;try{await c.query('ROLLBACK');rolledBack=true;}catch{}
+   if(!committed)onSettlement?.(!commitAttempted&&rolledBack?'ROLLED_BACK':'UNKNOWN');
+   throw e;
+  }finally{c.release();}
  }
  async event(c,key,version,payload){await c.query('INSERT INTO p22_stage26.outbox(key,version,payload) VALUES($1,$2,$3) ON CONFLICT(key,version) DO NOTHING',[key,version,payload]);}
  async restore(verified,iid,requestId,{allowNew=false}={}) {

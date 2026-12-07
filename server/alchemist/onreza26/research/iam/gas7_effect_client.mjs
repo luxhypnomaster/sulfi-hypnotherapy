@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {AsyncLocalStorage} from 'node:async_hooks';
 const fail=code=>{const e=new Error(code);e.code=code;e.status=503;throw e;};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(x);
@@ -7,6 +8,19 @@ const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const deniedCodes=new Set(['AUTH_REQUIRED','SESSION_REVOKED','IAM_ENROLLMENT_DENIED','IAM_PROOF_DENIED',
  'IAM_RESUME_DENIED','IAM_STEP_UP_REQUIRED','IAM_EXTERNAL_GRANT_DENIED','IAM_REQUEST_INVALID',
  'IAM_RATE_LIMITED','PUBLISH_DENIED','ADMIN_SCOPE_DENIED','SCOPE_DENIED','IAM_CONTENT_SECURITY_DENIED']);
+const effects=new AsyncLocalStorage();
+// Trusted repository uses the actual SQL COMMIT/ROLLBACK acknowledgement;
+// never infer settlement from HTTP status or client-provided proof.
+export async function trackGas7Transaction(run){
+ const state=effects.getStore();
+ if(!state)return run(()=>{});
+ state.inFlight++;state.transactions++;
+ let settled=false;
+ try{return await run(outcome=>{
+  settled=outcome==='COMMITTED'||outcome==='ROLLED_BACK';
+  if(!settled)state.uncertain=true;
+ });}finally{state.inFlight--;if(!settled)state.uncertain=true;}
+}
 async function readReply(response){
  if(response.status!==200||!response.body)fail('IAM_EFFECT_TRANSPORT_UNKNOWN');
  const reader=response.body.getReader(),chunks=[];let n=0;
@@ -58,14 +72,16 @@ export function createGas7EffectClient({endpoint,targetRef,scope,epoch,principal
   const claim=await invoke('gas7.effectClaim',{operationId,binding:b});
   if(!validClaim(claim,operationId,b))fail('IAM_EFFECT_CLAIM_UNKNOWN');
   let value,error,outcome='SETTLED';
-  try{value=await perform(claim.floor);}
+  const state={transactions:0,inFlight:0,uncertain:false};
+  try{value=await effects.run(state,()=>perform(claim.floor));
+   if(state.inFlight||state.uncertain)fail('IAM_EFFECT_SETTLEMENT_UNKNOWN');}
   catch(e){
    error=e;
    // Only a proven no-effect precondition or a narrowly classified local
    // rejection can settle normally. Unknown remote/SQL commit errors HOLD.
    if(e?.gas7NoEffect===true)outcome='NOT_STARTED';
-   else if(deniedCodes.has(e?.code)&&
-    (e?.gas7RollbackConfirmed===true||e?.gas7BeforeTransaction===true))outcome='DENIED';
+   else if(purpose.kind==='request'&&deniedCodes.has(e?.code)&&
+    !state.inFlight&&!state.uncertain)outcome='DENIED';
    else throw e;
   }
   const receiptId=operationId;

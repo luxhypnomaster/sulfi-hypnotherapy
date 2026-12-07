@@ -382,7 +382,7 @@ object R1Native {
         val q=JSONObject(m["challenge"] as Map<*, *>)
         val iid=identity.getValue("iid")
         challenge(q,b,180)
-        demand(q.getString("sid").matches(id)&&q.getString("uid")==identity.getValue("uid")&&q.getString("iid")==iid&&
+        demand(q.getString("sid")=="gas7-"+q.getString("challengeId")&&q.getString("uid")==identity.getValue("uid")&&q.getString("iid")==iid&&
             q.getString("actionHash").matches(hashPattern)&&q.getString("actionHash")==m["actionHash"])
         val t=listOf("P22_STEPUP_V1")+fields(q,"environment","audience","challengeId","nonce","sid","uid","iid","actionHash","createdAt","expiresAt")
         val nonce=derived("P22_STEPUP_GOOGLE_V1",t)
