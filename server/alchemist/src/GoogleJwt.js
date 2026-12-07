@@ -24,6 +24,17 @@ var AlchemistJwt = (function () {
     var audience = bootstrap ? [bootstrap.audience] : webAudience ? [webAudience] : JSON.parse(properties.getProperty('ALCHEMIST_GOOGLE_AUDIENCES')||'null');
     var owner = bootstrap ? bootstrap.ownerSubject : properties.getProperty('ALCHEMIST_OWNER_SUB');
     if (!Array.isArray(audience)||!audience.length||audience.some(function(a){return typeof a!=='string'||!/^[\w-]+\.apps\.googleusercontent\.com$/.test(a);}) || !owner) AlchemistCatalog.fail(503,'AUTH_CONFIGURATION_REQUIRED');
+    var claims=verifyIdentity(token,audience);
+    // Legacy callers retain the original server-side role and revocation semantics.
+    if(bootstrap){claims.roles=claims.sub===owner?['owner']:['client'];return claims;}
+    var authConfig=JSON.parse(properties.getProperty('ALCHEMIST_AUTH_CONFIG')||'null');
+    var revoked=authConfig?authConfig.revoked:JSON.parse(properties.getProperty('ALCHEMIST_REVOKED_SUBJECTS')||'{}');
+    if(Object.prototype.hasOwnProperty.call(revoked,claims.sub)&&revoked[claims.sub]===true)AlchemistCatalog.fail(401,'IDENTITY_REVOKED');
+    claims.role=claims.sub===owner?'MASTER':'CLIENT';
+    claims.roles=claims.sub===owner?['owner']:['client'];
+    return claims;
+  }
+  function verifyIdentity(token,audience) {
     if (typeof token !== 'string' || token.length > 16384 ||
         !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) AlchemistCatalog.fail(401);
     var header, claims;
@@ -49,16 +60,18 @@ var AlchemistJwt = (function () {
         claims.exp - claims.iat > 3700 ||
         (claims.nbf !== undefined && (!Number.isInteger(claims.nbf) || claims.nbf > now)) ||
         claims.email_verified !== true || typeof claims.email !== 'string') AlchemistCatalog.fail(401);
-    // Identity is verified above. Authority comes only from server-side subjects.
-    if(bootstrap){claims.roles=claims.sub===owner?['owner']:['client'];return claims;}
-    var authConfig=JSON.parse(properties.getProperty('ALCHEMIST_AUTH_CONFIG')||'null');
-    var revoked=authConfig?authConfig.revoked:JSON.parse(properties.getProperty('ALCHEMIST_REVOKED_SUBJECTS')||'{}');
-    if(Object.prototype.hasOwnProperty.call(revoked,claims.sub)&&revoked[claims.sub]===true)AlchemistCatalog.fail(401,'IDENTITY_REVOKED');
-    // 16-A: one immutable master. Legacy grant data remains stored, but cannot
-    // promote another subject. Every other valid identity is automatically CLIENT.
-    claims.role=claims.sub===owner?'MASTER':'CLIENT';
-    claims.roles=claims.sub===owner?['owner']:['client'];
     return claims;
   }
-  return {verify: verify};
+  // Internal R1 identity component only. Expected nonce MUST originate from
+  // a trusted stored action-bound challenge, never the incoming proof.
+  // Does not grant roles, verify device PoP, consume the challenge or admit an effect.
+  function verifyR1Identity(token,expectedNonce,requestedAudience) {
+    var audience=PropertiesService.getScriptProperties().getProperty('ALCHEMIST_GOOGLE_WEB_CLIENT_ID');
+    if(typeof audience!=='string'||!/^[\w-]+\.apps\.googleusercontent\.com$/.test(audience))AlchemistCatalog.fail(503,'AUTH_CONFIGURATION_REQUIRED');
+    if(requestedAudience!==audience||typeof expectedNonce!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(expectedNonce))AlchemistCatalog.fail(401,'IAM_ENROLLMENT_DENIED');
+    var c=verifyIdentity(token,[audience]);
+    if(c.nonce!==expectedNonce)AlchemistCatalog.fail(401,'IAM_ENROLLMENT_DENIED');
+    return {iss:'https://accounts.google.com',aud:c.aud,sub:c.sub,nonce:c.nonce,emailVerified:c.email_verified,exp:c.exp,iat:c.iat};
+  }
+  return {verify:verify,verifyR1Identity:verifyR1Identity};
 })();

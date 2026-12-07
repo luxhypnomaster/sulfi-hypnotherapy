@@ -8,6 +8,12 @@ function doPost(e){
   request=JSON.parse(e.postData.contents);
   if(request.version!==1||typeof request.operation!=='string'||request.operation.length>80||! /^[a-zA-Z]+\.[a-zA-Z]+$/.test(request.operation)||!request.parameters||typeof request.parameters!=='object'||Array.isArray(request.parameters))AlchemistCatalog.fail(422,'INVALID_ENVELOPE');
   AlchemistRateLimit.checkIngress();
+  // GAS7 has independent R1 admission. Never fall through to legacy role lookup.
+  if(request.operation==='gas7.status'){
+   if(typeof gas7MvpStatus_!=='function')AlchemistCatalog.fail(503,'GAS7_BINDING_REQUIRED');
+   return alchemistOutput(gas7MvpStatus_(request));
+  }
+  if(request.operation.indexOf('gas7.')===0)AlchemistCatalog.fail(403,'GAS7_OPERATION_DENIED');
   if(request.operation==='system.authorizationStatus')return alchemistOutput({ok:true,status:200,result:AlchemistBootstrap.authorizationStatus(request.credential)});
   if(request.operation==='system.initialize')return alchemistOutput({ok:true,status:200,result:AlchemistBootstrap.initialize(request.credential)});
   actor=request.credential?AlchemistJwt.verify(request.credential):null;

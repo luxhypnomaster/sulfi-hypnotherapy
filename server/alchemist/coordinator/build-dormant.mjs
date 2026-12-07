@@ -71,11 +71,38 @@ export function buildPassive(sourceSha){
   return {sourceSha,profile:'gas7-passive-candidate-v1',files,hashes:files.map(f=>({name:f.name,type:f.type,sha256:hash(f.source)}))};
 }
 
+// MVP overlay for the EXISTING GAS source: do not replace legacy Router/manifest.
+// Use together with server/alchemist/src/Router.js from the same commit.
+// No private bindings, secret values or live deployment are generated here.
+export function buildMvpOverlay(sourceSha){
+  if(!/^[a-f0-9]{40}$/.test(sourceSha||''))fail('SOURCE_SHA_REQUIRED');
+  const bundle=moduleSource('core.mjs','Gas7Core',[],['createCoordinatorCore'])
+    +moduleSource('storage.mjs','Gas7Storage',[["import {createCoordinatorCore} from './core.mjs';","const {createCoordinatorCore}=Gas7Core;"]],['createGasStorePort','createSnapshotStore'])
+    +moduleSource('cf1-contract.mjs','Gas7Cf1Contract',[],['createCf1Contract'])
+    +moduleSource('cf1-diagnostics.mjs','Gas7Cf1Diagnostics',[],['createCf1Diagnostics'])
+    +moduleSource('passive-observer.mjs','Gas7PassiveObserver',[],['createPassiveObserver'])
+    +moduleSource('passive-gas-runtime.mjs','Gas7PassiveRuntime',[],['createPassiveGasRuntime'])
+    +moduleSource('drive-authority.mjs','Gas7DriveAuthority',[],['createGas7AuthorityStore'])
+    +moduleSource('onreza-manual.mjs','Gas7OnrezaManual',[],['createOnrezaManualControl'])
+    +moduleSource('mvp-gas-runtime.mjs','Gas7MvpRuntime',[
+      ["import {createGas7AuthorityStore} from './drive-authority.mjs';","const {createGas7AuthorityStore}=Gas7DriveAuthority;"],
+      ["import {createPassiveGasRuntime} from './passive-gas-runtime.mjs';","const {createPassiveGasRuntime}=Gas7PassiveRuntime;"],
+      ["import {createPassiveObserver} from './passive-observer.mjs';","const {createPassiveObserver}=Gas7PassiveObserver;"],
+      ["import {createCf1Contract} from './cf1-contract.mjs';","const {createCf1Contract}=Gas7Cf1Contract;"],
+      ["import {createCf1Diagnostics} from './cf1-diagnostics.mjs';","const {createCf1Diagnostics}=Gas7Cf1Diagnostics;"]
+    ],['createMvpGasRuntime']);
+  const bridge='var GAS7_MVP_SOURCE = '+JSON.stringify(sourceSha)+';\n'+
+    'function gas7MvpRuntime_(){if(typeof gas7MvpPrivateBindings_!=="function")throw Error("GAS7_BINDING_REQUIRED");var b=gas7MvpPrivateBindings_();if(!b||b.sourceSha!==GAS7_MVP_SOURCE)throw Error("GAS7_BINDING_REQUIRED");var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});return Gas7MvpRuntime.createMvpGasRuntime(Object.assign({},b,{Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:port}));}\n'+
+    'function gas7MvpStatus_(r){try{return gas7MvpRuntime_().status(r);}catch(_){return {ok:false,status:503,error:{code:"GAS7_BINDING_REQUIRED"}};}}\n';
+  const files=[{name:'CoordinatorMvpBundle',type:'SERVER_JS',source:bundle+bridge}];
+  return {sourceSha,profile:'gas7-mvp-overlay-v1',files,hashes:files.map(f=>({name:f.name,type:f.type,sha256:hash(f.source)}))};
+}
+
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
-  const out=resolve(process.argv[2]||'build/gas7-dormant'),candidate=process.argv[4]==='--passive'?buildPassive(process.argv[3]):buildDormant(process.argv[3]);
+  const out=resolve(process.argv[2]||'build/gas7-dormant'),candidate=process.argv[4]==='--mvp-overlay'?buildMvpOverlay(process.argv[3]):process.argv[4]==='--passive'?buildPassive(process.argv[3]):buildDormant(process.argv[3]);
   // Fail rather than reusing a directory with stale sources.
   mkdirSync(out,{recursive:false});mkdirSync(join(out,'source'));
   for(const f of candidate.files)writeFileSync(join(out,'source',f.name+(f.type==='JSON'?'.json':'.js')),f.source,{flag:'wx'});
   writeFileSync(join(out,'SOURCE_HASHES.json'),JSON.stringify({profile:candidate.profile,sourceSha:candidate.sourceSha,files:candidate.hashes},null,2)+'\n',{flag:'wx'});
-  console.log((candidate.profile==='gas7-dormant-v1'?'GAS7_DORMANT_BUILD_ONLY ':'GAS7_PASSIVE_BUILD_ONLY ')+candidate.sourceSha+'; no cloud access');
+  console.log((candidate.profile==='gas7-mvp-overlay-v1'?'GAS7_MVP_OVERLAY_BUILD_ONLY ':candidate.profile==='gas7-dormant-v1'?'GAS7_DORMANT_BUILD_ONLY ':'GAS7_PASSIVE_BUILD_ONLY ')+candidate.sourceSha+'; no cloud access');
 }
