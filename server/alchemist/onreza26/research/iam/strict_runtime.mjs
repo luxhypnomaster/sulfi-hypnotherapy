@@ -28,7 +28,7 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
     ![sessionKey,legacySessionKey,rateKey].every(k=>Buffer.isBuffer(k)&&k.length>=32)||
     rateKey.equals(sessionKey)||rateKey.equals(legacySessionKey))throw Error('IAM_RUNTIME_CONFIG_REQUIRED');
  if(mvpAuthority!==null&&(rolePublication!==null||
-    [mvpAuthority.withCurrent,mvpAuthority.assertGrant,mvpAuthority.admitEnrollment].some(f=>typeof f!=='function')))
+    [mvpAuthority.withCurrent,mvpAuthority.assertGrant,mvpAuthority.admitEnrollment,mvpAuthority.enrollmentDevice,mvpAuthority.offerEnrollment].some(f=>typeof f!=='function')))
   throw Error('IAM_MVP_AUTHORITY_CONFIG');
  if(mvpAuthority===null&&adminEnabled&&enabled&&(!rolePublication||typeof rolePublication.assertCurrent!=='function'||typeof rolePublication.mutate!=='function'))throw Error('REGISTER_PUBLICATION_REQUIRED');
  const necessary=['ENROLL_ISSUE','ENROLL_COMPLETE','RESUME_ISSUE','RESUME_COMPLETE',
@@ -63,6 +63,8 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
  const enrollment=new EnrollmentRepository(repository,{environment,audience,googleAudience,
   verifyGoogle,verifyAttestation,assertCurrentBuildPolicy,admitAttempt:guard('ENROLL'),allowNew,clock,
   resolveAdmission:mvpAuthority===null?null:binding=>mvpAuthority.admitEnrollment(binding),assertAccess,
+  resolveExternalDevice:mvpAuthority===null?null:binding=>mvpAuthority.enrollmentDevice(binding),
+  offerEnrollment:mvpAuthority===null?null:binding=>mvpAuthority.offerEnrollment(binding),
   recordEnrollment:applicationConfig===null?null:(c,uid,info)=>recordAccount({adminV1:true,clock,iamLookupKey:null},c,uid,info)});
  const resume=new ResumeRepository(repository,{environment,audience,assertCurrentBuildPolicy,assertAccess,clock});
  const logoutControl=new TrustControl(repository,{ownerSubjects,assertCurrentBuildPolicy,clock,assertStepUp:async()=>false});

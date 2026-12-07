@@ -6,7 +6,7 @@ const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(x);
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const deniedCodes=new Set(['AUTH_REQUIRED','SESSION_REVOKED','IAM_ENROLLMENT_DENIED','IAM_PROOF_DENIED',
- 'IAM_RESUME_DENIED','IAM_STEP_UP_REQUIRED','IAM_EXTERNAL_GRANT_DENIED','IAM_REQUEST_INVALID',
+ 'IAM_RESUME_DENIED','IAM_ENROLLMENT_PENDING','IAM_STEP_UP_REQUIRED','IAM_EXTERNAL_GRANT_DENIED','IAM_REQUEST_INVALID',
  'IAM_RATE_LIMITED','PUBLISH_DENIED','ADMIN_SCOPE_DENIED','SCOPE_DENIED','IAM_CONTENT_SECURITY_DENIED']);
 const effects=new AsyncLocalStorage();
 // Trusted repository uses the actual SQL COMMIT/ROLLBACK acknowledgement;
@@ -72,7 +72,7 @@ export function createGas7EffectClient({endpoint,targetRef,scope,epoch,principal
   const claim=await invoke('gas7.effectClaim',{operationId,binding:b});
   if(!validClaim(claim,operationId,b))fail('IAM_EFFECT_CLAIM_UNKNOWN');
   let value,error,outcome='SETTLED';
-  const state={transactions:0,inFlight:0,uncertain:false};
+  const state={claim,transactions:0,inFlight:0,uncertain:false};
   try{value=await effects.run(state,()=>perform(claim.floor));
    if(state.inFlight||state.uncertain)fail('IAM_EFFECT_SETTLEMENT_UNKNOWN');}
   catch(e){
@@ -91,5 +91,18 @@ export function createGas7EffectClient({endpoint,targetRef,scope,epoch,principal
   if(error)throw error;
   return value;
  }
- return Object.freeze({withFence});
+ async function offerEnrollment(binding){
+  const state=effects.getStore(),claim=state?.claim;
+  if(claim?.binding!=='request:/_iam/r1/enroll/complete'||binding?.purpose!=='REGISTER')fail('IAM_ENROLLMENT_OFFER_DENIED');
+  // Only actual verified enrollment evidence, never idToken, resume secret,
+  // signature or client-asserted permission. GAS7 stores a pending offer.
+  const offer={challengeId:binding.challengeId,issuer:binding.issuer,subject:binding.subject,
+   existingUid:binding.existingUid,product:binding.product,iid:binding.iid,
+   publicKeySpki:binding.publicKeySpki,keyFingerprint:binding.keyFingerprint,
+   evidence:binding.evidence};
+  const receipt=await invoke('gas7.enrollmentOffer',{claim,offer});
+  if(receipt?.offerId!==offer.challengeId||receipt.state!=='PENDING'||!sha(receipt.offerDigest))fail('IAM_ENROLLMENT_OFFER_UNKNOWN');
+  return receipt;
+ }
+ return Object.freeze({withFence,offerEnrollment});
 }

@@ -28,9 +28,9 @@ async function boundedJSON(response){
  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts)));}catch{err('IAM_REGISTRY_RESPONSE_INVALID');}
 }
 export function createGas7AuthorityReader({documentId,scope,epoch,readAccessToken,normalizeAuthority,
- verifyGrant,resolveEnrollmentUid,resolveEnrollmentGrant,withFence}){
+ verifyGrant,resolveEnrollmentUid,resolveEnrollmentGrant,resolveEnrollmentDevice,offerEnrollment,withFence}){
  if(![documentId,scope,epoch].every(id)||
-  [readAccessToken,normalizeAuthority,verifyGrant,resolveEnrollmentUid,resolveEnrollmentGrant,withFence].some(f=>typeof f!=='function'))err('IAM_REGISTRY_CONFIG');
+  [readAccessToken,normalizeAuthority,verifyGrant,resolveEnrollmentUid,resolveEnrollmentGrant,resolveEnrollmentDevice,offerEnrollment,withFence].some(f=>typeof f!=='function'))err('IAM_REGISTRY_CONFIG');
  const context=new AsyncLocalStorage();
  const endpoint='https://docs.googleapis.com/v1/documents/'+encodeURIComponent(documentId);
  async function read(floor){
@@ -85,6 +85,8 @@ export function createGas7AuthorityReader({documentId,scope,epoch,readAccessToke
  return Object.freeze({withCurrent,
   currentHead:()=>current().head,
   assertGrant:async binding=>await verifyGrant(current().record.authority,binding)===true,
+  enrollmentDevice:async binding=>resolveEnrollmentDevice(current().record.authority,binding),
+  offerEnrollment:async binding=>{current();return offerEnrollment(binding);},
   admitEnrollment:async binding=>{
    const payload=current().record.authority;
    const grant=resolveEnrollmentGrant(payload,binding);

@@ -124,6 +124,7 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
   !runtime||!Array.isArray(runtime.ownerSubjects)||!runtime.ownerSubjects.length||
   !applicationConfig||!backupConfig||
   [authority?.withCurrent,authority?.currentHead,authority?.assertGrant,authority?.admitEnrollment,
+   authority?.enrollmentDevice,authority?.offerEnrollment,
    verifyStartup,backupConfig.publishArchive,backupConfig.verifyArchive].some(f=>typeof f!=='function'))
   err('IAM_MVP_CANDIDATE_CONFIG');
  const clock=runtime.clock??(()=>Math.floor(Date.now()/1000));
@@ -205,7 +206,7 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  const ownerSubjects=[...parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS)];
  if(ownerSubjects.length!==1||authorityConfig.documentId!=='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4')err('IAM_MVP_AUTHORITY_CONFIG');
  const effect=createGas7EffectClient({...authorityConfig.effect,scope,epoch});
- const authority=createGas7AuthorityReader({...authorityConfig,...createGas7R1Bindings(ownerSubjects[0]),withFence:effect.withFence});
+ const authority=createGas7AuthorityReader({...authorityConfig,...createGas7R1Bindings(ownerSubjects[0]),withFence:effect.withFence,offerEnrollment:effect.offerEnrollment});
  const config=createStagingBackupConfig(env,{pool,budget});
  const mediaKey=secret(env.P22_DRIVE_VAULT_KEY);
  const legacySessionKey=secret(env.P22_GOOGLE_SESSION_KEY);

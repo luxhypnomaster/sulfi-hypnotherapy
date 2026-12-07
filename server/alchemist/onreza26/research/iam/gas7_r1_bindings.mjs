@@ -49,5 +49,14 @@ export function createGas7R1Bindings(ownerSubject){
    trustRevision:l.trustRevision,keyVersion:d.keyVersion};
  }
  function resolveEnrollmentUid(payload,b){return resolveEnrollmentGrant(payload,b)?.uid??null;}
- return Object.freeze({normalizeAuthority,verifyGrant,resolveEnrollmentUid,resolveEnrollmentGrant});
+ function resolveEnrollmentDevice(payload,{iid,product}){
+  const d=payload.installations.find(x=>x.iid===iid&&x.product===product);
+  if(!d||d.blocked||d.deviceMode!=='PERSONAL'||!payload.links.some(l=>l.iid===iid&&l.product===product&&l.status==='ACTIVE'&&
+    payload.accounts.some(a=>a.uid===l.uid&&!a.blocked)))return null;
+  return {iid:d.iid,product:d.product,device_mode:d.deviceMode,blocked:d.blocked,generation:d.installationGeneration,
+   key_version:d.keyVersion,public_key_spki:Buffer.from(d.publicKeySpki,'base64url'),key_fingerprint:d.keyFingerprint,
+   package_name:d.packageName,signer_sha256:d.signerSha256,verification_method:d.verificationMethod,
+   verification_policy_revision:d.verificationPolicyRevision};
+ }
+ return Object.freeze({normalizeAuthority,verifyGrant,resolveEnrollmentUid,resolveEnrollmentGrant,resolveEnrollmentDevice});
 }
