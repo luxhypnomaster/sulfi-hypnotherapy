@@ -1,9 +1,10 @@
 // Trusted-main deployment only. Credentials never enter GAS source/artifacts.
 import {existsSync,readFileSync,writeFileSync,mkdirSync,readdirSync,rmSync} from 'node:fs';
 import {resolve,join} from 'node:path';import {pathToFileURL} from 'node:url';
-import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {createHash} from 'node:crypto';
+import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {createHash,randomBytes} from 'node:crypto';
 import {deployCore,SERVER_NAME,OLD_SCRIPT} from './deploy-core.mjs';
 import {deployMvp,sourceFingerprint} from '../../server/alchemist/coordinator/deploy-dormant.mjs';
+import {deriveGas7Provisioning} from '../../server/alchemist/coordinator/mvp-private-bindings.mjs';
 import {verifiedDeployIdentity} from './deploy-identity.mjs';
 import {verifyPinnedTarget,freshPrivateAcl} from './deploy-target.mjs';
 import {readScriptAcl} from './script-acl.mjs';
@@ -46,7 +47,22 @@ try{
    ciAudience:saved.client_id,androidWebAudience:process.env.GOOGLE_WEB_CLIENT_ID||null,
    projectFolderId:'1b-FP_emjwE5LpTyx4TFzkbzlffEE7pLl',sourceSha};
  if(!config.androidWebAudience||!/^[\w-]+\.apps\.googleusercontent\.com$/.test(config.androidWebAudience))throw Error('INVALID_ANDROID_OAUTH_AUDIENCE');
- if(!gas7Approval)writeFileSync(join(work,'source','InitialConfig.js'),'var AlchemistInitialConfig='+JSON.stringify(config)+';\n');
+ let provisioning=null;
+ if(gas7Approval){
+  const q=gas7Approval.provisioning;
+  if(!q||Object.keys(q).sort().join(',')!=='plan,providerReadKey,providerWriteKey')throw Error('GAS7_PROVISION_PLAN_REQUIRED');
+  // Typed plan contains non-secret fields only. Raw provider credentials stay
+  // in memory in this trusted process, never in the generated source or evidence.
+  deriveGas7Provisioning(q.plan,config,sourceSha);
+  for(const [kind,value,m] of [['read',q.providerReadKey,q.plan.providerRead],['write',q.providerWriteKey,q.plan.providerWrite]]){
+   if(value!==null&&(typeof value!=='string'||!/^nrz_[A-Za-z0-9]{32}$/.test(value)||
+      !m||sha(value)!==m.credentialSha256||m.validUntil<=Date.now()))throw Error('GAS7_PROVISION_PROVIDER_KEY_INVALID');
+  }
+  config.gas7ProvisioningDigest=sha(JSON.stringify(q.plan));
+  provisioning=q;
+  delete gas7Approval.provisioning; // never pass secret material to the deployment state machine
+ }
+ writeFileSync(join(work,'source','InitialConfig.js'),'var AlchemistInitialConfig='+JSON.stringify(config)+';\n',{mode:0o600});
  writeFileSync(join(work,'.claspignore'),'SOURCE_HASHES.json\n**/.*\n**/node_modules/**\n');
  const files=readdirSync(join(work,'source')).filter(n=>n.endsWith('.js')||n==='appsscript.json').map(name=>({name:name.replace(/\.js$|\.json$/,''),type:name.endsWith('.js')?'SERVER_JS':'JSON',source:readFileSync(join(work,'source',name),'utf8')}));
  const description='alchemist-production:'+sourceSha;
@@ -118,9 +134,17 @@ try{
   if(sourceFingerprint(old)!==a.previousVersionHash)throw Error('GAS7_PREVIOUS_VERSION_CHANGED');
   const priorConfig=old.filter(f=>f.name==='InitialConfig'&&f.type==='SERVER_JS');
   if(priorConfig.length!==1)throw Error('GAS7_LEGACY_CONFIG_REQUIRED');
-  // Preserve the actual old configuration byte-for-byte; never run the old
-  // bootstrap that writes owner/folder properties.
-  const candidateFiles=[...files,priorConfig[0]],candidateHash=sourceFingerprint(candidateFiles);
+  // GAS6 generated this literal; do not evaluate old live source or accept
+  // changed owner/audience/folder. Only refresh the non-secret source and
+  // provisioning-plan digest. Actual previous version is retained for rollback.
+  const match=/^var AlchemistInitialConfig=(\{[^\r\n]*\});\s*$/.exec(priorConfig[0].source);
+  let previousConfig;try{previousConfig=match?JSON.parse(match[1]):null;}catch{}
+  const immutable=['fullSourceVerified','ownerSubject','ownerEmail','ciAudience','androidWebAudience','projectFolderId'];
+  if(!previousConfig||!immutable.every(k=>previousConfig[k]===config[k])||
+    !/^[a-f0-9]{40}$/.test(previousConfig.sourceSha||'')||
+    Object.keys(previousConfig).some(k=>![...immutable,'sourceSha','gas7ProvisioningDigest'].includes(k)))
+   throw Error('GAS7_LEGACY_CONFIG_CONFLICT');
+  const candidateFiles=files,candidateHash=sourceFingerprint(candidateFiles);
   if(a.candidateHash!==undefined&&a.candidateHash!==candidateHash)throw Error('GAS7_CANDIDATE_HASH_CHANGED');
   const readDeployment=async(id,deploymentId)=>{
     const d=await google('GET',scriptApi(id)+'/deployments/'+encodeURIComponent(deploymentId));
@@ -147,7 +171,45 @@ try{
       const d=await adapter.deployVersion(id,n,deploymentId,text);
       if(d.id!==deploymentId)throw Error('GAS7_EXISTING_DEPLOYMENT_REQUIRED');
     },
-    async health(id,deploymentId){const d=await readDeployment(id,deploymentId);return broker(d.endpoint+'?op=health');}
+    async health(id,deploymentId){const d=await readDeployment(id,deploymentId);return broker(d.endpoint+'?op=health');},
+    async initialize(id,deploymentId,versionNumber){
+      const d=await readDeployment(id,deploymentId);
+      if(d.versionNumber!==versionNumber)throw Error('GAS7_PROVISION_DEPLOYMENT_CHANGED');
+      // Refresh the existing lawful CI identity if necessary, not a new OAuth
+      // flow. Both phases go through the existing authenticated bootstrap route.
+      const current=await verifiedDeployIdentity(client,saved);
+      if(current.identity.sub!==config.ownerSubject||current.identity.email!==config.ownerEmail)
+       throw Error('GAS7_PROVISION_OWNER_CHANGED');
+      const call=async parameters=>{
+       const r=await broker(d.endpoint,{version:1,operation:'system.initialize',parameters,credential:current.token});
+       if(!r?.ok||r.status!==200||r.result?.sourceSha!==sourceSha)
+        throw Error('GAS7_PROVISION_'+(/^(GAS7_PROVISION_|AUTHORITY_)[A-Z_]{1,96}$/.test(r?.error?.code||'')?r.error.code:'BLOCKED'));
+       return r.result;
+      };
+      const before=await call({phase:'inspect',plan:provisioning.plan});
+      if(before.state!=='INSPECTED'||typeof before.nonceMissing!=='boolean'||
+         !['UNINITIALIZED','ACTIVE'].includes(before.registryState))throw Error('GAS7_PROVISION_INSPECTION_INVALID');
+      // Only after authenticated absence readback; existing seed is never
+      // retrieved, printed, replaced or persisted outside Script Properties.
+      const nonceSeed=before.nonceMissing?randomBytes(32).toString('base64url'):null;
+      const after=await call({phase:'apply',plan:provisioning.plan,nonceSeed,
+         providerReadKey:provisioning.providerReadKey,providerWriteKey:provisioning.providerWriteKey});
+      if(after.state!=='CONFIGURED'||after.nonceMissing!==false||after.profilePresent!==true||
+        after.registryState!==before.registryState||
+        after.registryState==='UNINITIALIZED'&&after.bootstrapPresent!==true||
+        provisioning.plan.providerRead!==null&&after.providerReadPresent!==true||
+        provisioning.plan.providerWrite!==null&&after.providerWritePresent!==true)
+       throw Error('GAS7_PROVISION_READBACK_UNKNOWN');
+      const observed=await call({phase:'inspect',plan:provisioning.plan});
+      if(observed.state!=='INSPECTED'||observed.nonceMissing!==false||observed.profilePresent!==true||
+        observed.registryState!==after.registryState||observed.bootstrapPresent!==after.bootstrapPresent||
+        observed.providerReadPresent!==after.providerReadPresent||observed.providerWritePresent!==after.providerWritePresent)
+       throw Error('GAS7_PROVISION_READBACK_UNKNOWN');
+      // Only allowlisted booleans and state reach restricted evidence.
+      return {state:'CONFIGURED',sourceSha,registryState:observed.registryState,
+        profilePresent:true,noncePresent:true,bootstrapPresent:observed.bootstrapPresent===true,
+        providerReadPresent:observed.providerReadPresent===true,providerWritePresent:observed.providerWritePresent===true};
+    }
   };
   await deployMvp(mvpAdapter,{candidate:{profile:'gas7-mvp-v1',sourceSha,files:candidateFiles},
     pinnedTarget:target,approval:{...a,candidateHash}});

@@ -99,9 +99,22 @@ export async function deployMvp(api,{candidate,pinnedTarget,approval}){
    !refs.every(k=>inspected[k]===a[k]))fail('MVP_EXISTING_TARGET_UNVERIFIED');
  const old=await api.readVersionFiles(sid,a.previousVersion);
  if(sourceFingerprint(old)!==a.previousVersionHash||securityProfile(old)!==securityProfile(c.files))fail('MVP_PREVIOUS_VERSION_OR_SCOPE_MISMATCH');
- // Only intended GAS7 source files may differ; preserve every unrelated live
- // source file including InitialConfig and manifest from the prior version.
- const allowed=new Set(['CoordinatorMvpBundle','RsaVendor','GoogleJwt','Router']);
+ // Only the intended GAS7 overlay and its existing authenticated
+ // initialization path may differ. The manifest and unrelated source stay
+ // byte-for-byte stable. Verify the generated non-secret config separately.
+ const allowed=new Set(['CoordinatorMvpBundle','RsaVendor','GoogleJwt','Router','Bootstrap','InitialConfig']);
+ function configOf(files){
+  const f=files.find(x=>x.name==='InitialConfig'&&x.type==='SERVER_JS');
+  const match=/^var AlchemistInitialConfig=(\{[^\r\n]*\});\s*$/.exec(f?.source||'');
+  try{return match?JSON.parse(match[1]):null;}catch{return null;}
+ }
+ const previousConfig=configOf(old),candidateConfig=configOf(c.files);
+ const fields=['fullSourceVerified','ownerSubject','ownerEmail','ciAudience','androidWebAudience','projectFolderId'];
+ if(!previousConfig||!candidateConfig||candidateConfig.fullSourceVerified!==true||
+    !fields.every(k=>previousConfig[k]===candidateConfig[k])||
+    candidateConfig.sourceSha!==c.sourceSha||!hex(candidateConfig.gas7ProvisioningDigest,64)||
+    Object.keys(candidateConfig).sort().join(',')!==[...fields,'sourceSha','gas7ProvisioningDigest'].sort().join(',')||
+    typeof api.initialize!=='function')fail('MVP_PROVISION_CONFIG_REQUIRED');
  const stable=files=>sourceFingerprint(files.filter(f=>!allowed.has(f.name)));
  if(stable(old)!==stable(c.files))fail('MVP_UNRELATED_LIVE_SOURCE_CHANGED');
  const oldHead=await api.readHeadFiles(sid),headHash=sourceFingerprint(oldHead);
@@ -144,9 +157,21 @@ export async function deployMvp(api,{candidate,pinnedTarget,approval}){
  const h=await api.health(sid,did);
  if(h?.ok!==true||h.status!==200||h.result?.gas7SourceSha!==c.sourceSha||
    h.result?.gas7Mode!=='MVP_MANUAL_CANDIDATE')fail('MVP_SOURCE_HEALTH_UNKNOWN');
- // This is a source deployment readback, not registry/device/OAuth readiness.
- // Do not call legacy system.initialize, perform recovery or auto-bootstrap.
- const result={stage:'MVP_SOURCE_DEPLOYED_UNVERIFIED_RUNTIME',sourceSha:c.sourceSha,version:n,deploymentId:did,
-   endpoint:d.endpoint,previousVersion:a.previousVersion,rollbackRef:a.rollbackRef,operational:false};
+ // Reuse the authenticated GAS6 initialization endpoint through the new
+ // bounded provisioning branch. Never initialize authority/queue or P22
+ // automatically. A failure leaves actual source/version and rollback known.
+ await api.checkpoint({stage:'MVP_SOURCE_DEPLOYED_UNVERIFIED_RUNTIME',sourceSha:c.sourceSha,version:n,
+   deploymentId:did,endpoint:d.endpoint,previousVersion:a.previousVersion,rollbackRef:a.rollbackRef,operational:false});
+ const setup=await api.initialize(sid,did,n);
+ if(setup?.state!=='CONFIGURED'||setup.sourceSha!==c.sourceSha||setup.profilePresent!==true||
+    setup.noncePresent!==true||!['UNINITIALIZED','ACTIVE'].includes(setup.registryState))
+  fail('MVP_PROVISION_READBACK_REQUIRED');
+ d=await api.readDeployment(sid,did);checkDep(d);
+ if(d.versionNumber!==n)fail('MVP_DEPLOYMENT_CHANGED');
+ const result={stage:'MVP_CONFIGURED_UNVERIFIED_RUNTIME',sourceSha:c.sourceSha,version:n,deploymentId:did,
+   endpoint:d.endpoint,previousVersion:a.previousVersion,rollbackRef:a.rollbackRef,operational:false,
+   configuration:{state:'CONFIGURED',registryState:setup.registryState,profilePresent:true,noncePresent:true,
+    bootstrapPresent:setup.bootstrapPresent===true,providerReadPresent:setup.providerReadPresent===true,
+    providerWritePresent:setup.providerWritePresent===true}};
  await api.checkpoint(result);return result;
 }
