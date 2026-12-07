@@ -6,6 +6,7 @@ const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(x);
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const git=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const gen=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(x);
+const uuid7=x=>uuid(x)&&x[14]==='7'&&/[89ab]/.test(x[19]);
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.prototype.hasOwnProperty.call(v,x));
 const documentId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4',parentId='0ABrLaZRM6rT6Uk9PVA';
@@ -105,14 +106,16 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   if(native)keys.push('deliveryMode','releaseRef','promotionEvidenceRef','cutoverEvidenceRef','rollbackEvidenceRef','validUntil');
   if(!exact(v,keys)||
     v.version!==1||v.sourceSha!==sourceSha||v.targetRef!==p.targetRef||v.scope!==a.scope||v.epoch!==a.epoch||
-    !id(v.operationId)||v.operationId!==operationId||!git(v.commitSha)||(binding!==null&&binding!=='deploy:'+v.commitSha)||
+    !id(v.operationId)||(!(native&&phase==='PREVIEW'&&operationId===null)&&v.operationId!==operationId)||
+    !git(v.commitSha)||(!(native&&phase==='PREVIEW'&&binding===null)&&binding!=='deploy:'+v.commitSha)||
     !sha(v.authorityDigest)||!sha(v.backupReceiptDigest)||![v.drainEvidenceRef,v.deliveryEvidenceRef].every(id)||
     !exact(old,['deploymentId','releaseId','generation','commitSha'])||!uuid(old.deploymentId)||!uuid(old.releaseId)||
     !gen(old.generation)||!git(old.commitSha))fail('DEPLOY_ADMISSION_REQUIRED');
-  if(native&&(v.deliveryMode!=='MASTER_NATIVE'||v.releaseRef!=='refs/heads/release/protocol22'||
+  if(native&&(!uuid7(v.operationId)||v.deliveryMode!=='MASTER_NATIVE'||v.releaseRef!=='refs/heads/release/protocol22'||
     p.provider.branch!=='release/protocol22'||!['release/protocol22','refs/heads/release/protocol22'].includes(p.provider.sourceRef)||
     v.commitSha===old.commitSha||![v.promotionEvidenceRef,v.cutoverEvidenceRef,v.rollbackEvidenceRef].every(id)||
     !Number.isSafeInteger(v.validUntil)||(phase!=='SETTLEMENT'&&v.validUntil<=clock())))fail('UPDATE_ADMISSION_REQUIRED');
+  if(native&&phase!=='SETTLEMENT'&&!providerKey('write'))fail('UPDATE_WRITE_CREDENTIAL_REQUIRED');
   if(phase==='CLAIM'||phase==='PREVIEW'){
     // Actual current archive, old writer drain and exclusive delivery.
     // The protected admission refs must come from real promotion/cutover/

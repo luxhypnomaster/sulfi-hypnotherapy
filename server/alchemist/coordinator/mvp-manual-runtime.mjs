@@ -65,12 +65,16 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
     }catch(_){return {requestId:job.request.requestId,action:job.request.operation,targetRef:p.targetRef,state:'UNKNOWN',providerReceipt:null,observation:null,applicationReadiness:'NOT_ATTESTED'};}
   }
   function preview(action,requestId,proof){
-    if(!uuid7(requestId)||!['recovery.redeploy','recovery.activate-release','release.update'].includes(action))fail('MANUAL_ACTION_DENIED');
+    // The OWNER may discover the single approved update through the existing
+    // preview route without knowing a protected operation ID in advance.
+    // null is legal ONLY for release.update and binds the preview proof.
+    if(!(uuid7(requestId)||action==='release.update'&&requestId===null)||
+      !['recovery.redeploy','recovery.activate-release','release.update'].includes(action))fail('MANUAL_ACTION_DENIED');
     return authority.withCurrent(current=>{
       const owner=actor(current,'PREVIEW',{action,requestId},proof);
       const pin=action==='release.update'?(typeof prepareUpdate==='function'?
         prepareUpdate({current,owner,requestId,phase:'PREVIEW'}):fail('UPDATE_BINDING_REQUIRED')):null;
-      return native.preview(action,requestId,pin);
+      return native.preview(action,pin?pin.operationId:requestId,pin);
     });
   }
   function confirm(intent,proof){
