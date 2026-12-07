@@ -4,7 +4,6 @@ import {resolve,join} from 'node:path';import {pathToFileURL} from 'node:url';
 import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {createHash,randomBytes} from 'node:crypto';
 import {deployCore,SERVER_NAME,OLD_SCRIPT} from './deploy-core.mjs';
 import {deployMvp,sourceFingerprint} from '../../server/alchemist/coordinator/deploy-dormant.mjs';
-import {deriveGas7Provisioning} from '../../server/alchemist/coordinator/mvp-private-bindings.mjs';
 import {verifiedDeployIdentity} from './deploy-identity.mjs';
 import {verifyPinnedTarget,freshPrivateAcl} from './deploy-target.mjs';
 import {readScriptAcl} from './script-acl.mjs';
@@ -53,6 +52,7 @@ try{
   if(!q||Object.keys(q).sort().join(',')!=='plan,providerReadKey,providerWriteKey')throw Error('GAS7_PROVISION_PLAN_REQUIRED');
   // Typed plan contains non-secret fields only. Raw provider credentials stay
   // in memory in this trusted process, never in the generated source or evidence.
+  const {deriveGas7Provisioning}=await import('../../server/alchemist/coordinator/mvp-private-bindings.mjs');
   deriveGas7Provisioning(q.plan,config,sourceSha);
   for(const [kind,value,m] of [['read',q.providerReadKey,q.plan.providerRead],['write',q.providerWriteKey,q.plan.providerWrite]]){
    if(value!==null&&(typeof value!=='string'||!/^nrz_[A-Za-z0-9]{32}$/.test(value)||
@@ -194,14 +194,14 @@ try{
       const nonceSeed=before.nonceMissing?randomBytes(32).toString('base64url'):null;
       const after=await call({phase:'apply',plan:provisioning.plan,nonceSeed,
          providerReadKey:provisioning.providerReadKey,providerWriteKey:provisioning.providerWriteKey});
-      if(after.state!=='CONFIGURED'||after.nonceMissing!==false||after.profilePresent!==true||
+      if(after.state!=='CONFIGURED'||after.sourceConfigured!==true||after.nonceMissing!==false||after.profilePresent!==true||
         after.registryState!==before.registryState||
         after.registryState==='UNINITIALIZED'&&after.bootstrapPresent!==true||
         provisioning.plan.providerRead!==null&&after.providerReadPresent!==true||
         provisioning.plan.providerWrite!==null&&after.providerWritePresent!==true)
        throw Error('GAS7_PROVISION_READBACK_UNKNOWN');
       const observed=await call({phase:'inspect',plan:provisioning.plan});
-      if(observed.state!=='INSPECTED'||observed.nonceMissing!==false||observed.profilePresent!==true||
+      if(observed.state!=='INSPECTED'||observed.sourceConfigured!==true||observed.nonceMissing!==false||observed.profilePresent!==true||
         observed.registryState!==after.registryState||observed.bootstrapPresent!==after.bootstrapPresent||
         observed.providerReadPresent!==after.providerReadPresent||observed.providerWritePresent!==after.providerWritePresent)
        throw Error('GAS7_PROVISION_READBACK_UNKNOWN');

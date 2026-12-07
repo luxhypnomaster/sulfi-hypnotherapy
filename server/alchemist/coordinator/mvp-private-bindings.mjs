@@ -15,6 +15,7 @@ const scriptId='1810esAOGDfsUf6EYdT9y7uY5_v0dzBmb5YSfwPZkxtZJsKw_ByEre0Vc';
 // The existing deploy approval pins this typed, non-secret plan by digest.
 // No arbitrary property names, owner identity, or credentials in the plan.
 const profileKey='gas7.mvp.profile.v1',bootstrapKey='gas7.mvp.bootstrap.v1',seedKey='gas7.mvp.nonceSeed.v1';
+const provisionedKey=sourceSha=>'gas7.mvp.provisioned.'+sourceSha;
 const seed=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(v);
 const token=v=>typeof v==='string'&&/^nrz_[A-Za-z0-9]{32}$/.test(v);
 const shortId=x=>id(x)&&x.length<=128&&!['constructor','prototype','__proto__'].includes(x);
@@ -79,7 +80,9 @@ export function provisionGas7({storePort,sourceSha,initialConfig,parameters,insp
  return storePort.withLock(()=>{
   const get=storePort.get,set=storePort.set;
   const parse=k=>{const raw=get(k);if(raw===null)return null;try{return JSON.parse(raw);}catch{fail('GAS7_PROVISION_STATE_INVALID');}};
-  const old=parse(profileKey),next=derived.profile;
+  const old=parse(profileKey),next=derived.profile,sealKey=provisionedKey(sourceSha);
+  const oldSeal=get(sealKey);
+  if(oldSeal!==null&&oldSeal!==c.gas7ProvisioningDigest)fail('GAS7_PROVISION_EXISTING_CONFLICT');
   const legacy={ALCHEMIST_OWNER_SUB:c.ownerSubject,ALCHEMIST_OWNER_EMAIL:c.ownerEmail,
    ALCHEMIST_PROJECT_FOLDER_ID:c.projectFolderId,ALCHEMIST_GOOGLE_AUDIENCES:JSON.stringify([c.androidWebAudience]),
    ALCHEMIST_GOOGLE_WEB_CLIENT_ID:c.androidWebAudience};
@@ -97,6 +100,10 @@ export function provisionGas7({storePort,sourceSha,initialConfig,parameters,insp
    // fields and existing credential metadata remain immutable.
    const before=old.profile,after=next.profile;
    if(!before?.authority)fail('GAS7_PROVISION_EXISTING_CONFLICT');
+   // An older approved version may omit an already admitted reader;
+   // preserve it rather than revoking its real ACL on rollback/replay.
+   if(after.authority.readerPermissionId===null&&before.authority.readerPermissionId!==null)
+    after.authority.readerPermissionId=before.authority.readerPermissionId;
    const expected={...before,authority:{...before.authority,readerPermissionId:
       before.authority.readerPermissionId??after.authority.readerPermissionId}};
    if(!same(expected,after))fail('GAS7_PROVISION_EXISTING_CONFLICT');
@@ -124,7 +131,8 @@ export function provisionGas7({storePort,sourceSha,initialConfig,parameters,insp
    if(pin===null)writes.set(bootstrapKey,JSON.stringify(want));
   }
   const priorSeed=get(seedKey),nonceMissing=priorSeed===null;
-  if(!nonceMissing&&!seed(priorSeed)||nonceMissing&&registry.state!=='UNINITIALIZED')
+  if(!nonceMissing&&!seed(priorSeed)||nonceMissing&&(registry.state!=='UNINITIALIZED'||
+      get('gas7.iam.masterChallenges.v1')!==null||get('gas7.iam.enrollmentOffers.v1')!==null))
     fail('GAS7_PROVISION_NONCE_STATE');
   if(nonceMissing&&apply){if(!seed(q.nonceSeed))fail('GAS7_PROVISION_NONCE_REQUIRED');writes.set(seedKey,q.nonceSeed);}
   else if(apply&&q.nonceSeed!==null&&!seed(q.nonceSeed))fail('GAS7_PROVISION_NONCE_STATE');
@@ -143,10 +151,13 @@ export function provisionGas7({storePort,sourceSha,initialConfig,parameters,insp
   if(next.providerWrite!==null&&(next.providerRead===null||
      next.providerRead.credentialSha256===next.providerWrite.credentialSha256))fail('GAS7_PROVISION_PROVIDER_METADATA');
   if(old===null||!same(old,next))writes.set(profileKey,JSON.stringify(next));
-  // Profile last. All conflicts have been checked before the first write.
-  // Readback on every write; repeat only via a fresh authenticated inspect.
+  // Profile and per-approved-source completion marker last. This keeps
+  // new runtime closed on partial setup while retaining prior version
+  // markers, source provenance and secrets for rollback.
+  if(oldSeal===null)writes.set(sealKey,c.gas7ProvisioningDigest);
   if(apply)for(const [k,v] of writes){set(k,v);if(get(k)!==v)fail('GAS7_PROVISION_READBACK_UNKNOWN');}
   return {state:apply?'CONFIGURED':'INSPECTED',sourceSha,registryState:registry.state,
+    sourceConfigured:apply||oldSeal!==null,
     nonceMissing:apply?false:nonceMissing,providerReadPresent:present.read,providerWritePresent:present.write,
     profilePresent:apply||old!==null,bootstrapPresent:apply&&registry.state==='UNINITIALIZED'||pin!==null};
  });
@@ -157,7 +168,13 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  function property(name){const raw=storePort.get(name);if(raw===null)return null;try{return JSON.parse(raw);}catch{fail('GAS7_PRIVATE_CONFIG_INVALID');}}
  const c=property('gas7.mvp.profile.v1'),p=c?.profile,a=p?.authority;
  const owner=storePort.get('ALCHEMIST_OWNER_SUB'),aud=storePort.get('ALCHEMIST_GOOGLE_WEB_CLIENT_ID');
- if(!exact(c,['version','sourceSha','profile','providerRead','providerWrite'])||c.version!==1||!git(c.sourceSha)||
+ // Legacy packages retain exact original source binding. New packages
+ // require their own completed authenticated initialization marker, rather
+ // than overwriting the profile sourceSha needed by the previous version.
+ const approvedSource=initialConfig?.gas7ProvisioningDigest===undefined?c?.sourceSha===sourceSha:
+   initialConfig.sourceSha===sourceSha&&sha(initialConfig.gas7ProvisioningDigest)&&
+   storePort.get(provisionedKey(sourceSha))===initialConfig.gas7ProvisioningDigest;
+ if(!exact(c,['version','sourceSha','profile','providerRead','providerWrite'])||c.version!==1||!git(c.sourceSha)||!approvedSource||
     p?.mode!=='MVP_MANUAL'||!id(owner)||a?.ownerSubject!==owner||!aud||p.googleAudience!==aud||
     a.documentId!==documentId||a.parentId!==parentId||!id(a.ownerPermissionId)||
     !(a.readerPermissionId===null||id(a.readerPermissionId))||a.readerPermissionId===a.ownerPermissionId||
