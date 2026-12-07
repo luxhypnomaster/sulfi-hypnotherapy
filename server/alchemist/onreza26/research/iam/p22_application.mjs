@@ -45,6 +45,7 @@ for(const [path,a] of adminV1Routes){
  ['rebuild','integrity','incidentAck','contactAck','ratingEpoch'].includes(a),32768,['ingestContact','ingestRating'].includes(a));
 }
 add('admin/overview','overview',null,'admin');
+add('admin/release-prepare','releasePrepare',null,'admin',true);
 const plain=v=>v&&Object.getPrototypeOf(v)===Object.prototype;
 const exact=(v,ks)=>plain(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -55,22 +56,22 @@ const actionOf=(path,requestHash)=>({operation:'P22_PROTECTED',path,requestHash}
 // New transport reuses the actual business implementations. No legacy login,
 // pool access, security mutations or automatic recovery endpoints are exposed.
 export function createP22Application({repository,catalog,rolePublication,stepUp,ownerSubjects,googleAudience,clock,
- sessionKey,store,mediaKey,eventsEnabled=false,driveQuota=null,driveBinding=null}){
+ sessionKey,store,mediaKey,eventsEnabled=false,driveQuota=null,driveBinding=null,releasePrepare=null}){
  if(typeof repository?.transaction!=='function'||typeof catalog?.actor!=='function'||
   typeof rolePublication?.assertCurrent!=='function'||typeof stepUp?.issue!=='function'||typeof stepUp?.prepare!=='function'||
   typeof store!=='function'||!Buffer.isBuffer(mediaKey)||mediaKey.length<32||!Buffer.isBuffer(sessionKey)||sessionKey.length<32||
   mediaKey.equals(sessionKey)||typeof clock!=='function'||typeof eventsEnabled!=='boolean')throw Error('IAM_P22_APPLICATION_CONFIG');
- function handles(path){return path===stepPath||routes.has(path);}
+ function handles(path){return path===stepPath||routes.has(path)&&(routes.get(path).kind!=='releasePrepare'||typeof releasePrepare==='function');}
  function maxBytes(path){const r=routes.get(path);return r?r.max+(r.proof?32768:0):32768;}
  async function authority(c,claims){const a=await catalog.actor(c,claims);if(a.product!=='MASTER'||!['OWNER','ADMIN'].includes(a.role))denied();await rolePublication.assertCurrent(c,claims);return a;}
  async function handle({path,body,claims,rateGate,trustedPeer}){
   if(path===stepPath){
-   if(!exact(body,['path','requestHash'])||!routes.get(body.path)?.proof||!sha(body.requestHash))fail('IAM_REQUEST_INVALID',422);
+   if(!exact(body,['path','requestHash'])||!handles(body.path)||!routes.get(body.path)?.proof||!sha(body.requestHash))fail('IAM_REQUEST_INVALID',422);
    if(await rateGate.admit('STEPUP_ISSUE',trustedPeer)!==true)fail('IAM_RATE_LIMITED',429);
    await repository.transaction(async c=>{await lockSecurityRevision(c);await authority(c,claims);});
    return stepUp.issue(claims,actionOf(body.path,body.requestHash));
   }
-  const route=routes.get(path);if(!route)fail('NOT_FOUND',404);
+  const route=routes.get(path);if(!route||!handles(path))fail('NOT_FOUND',404);
   const wrapped=exact(body,['request','proof'])&&plain(body.request);
   const q=wrapped?body.request:body;
   const needsProof=route.proof===true||route.proof==='upload'&&(route.action==='admit'?q.direction==='upload':wrapped);
@@ -148,6 +149,16 @@ export function createP22Application({repository,catalog,rolePublication,stepUp,
    if(route.access==='ordinary')denied();
    await check(c,true);
   }});
+  if(route.kind==='releasePrepare'){
+   if(!exact(q,['operationId','commitSha'])||
+    typeof q.operationId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(q.operationId)||
+    typeof q.commitSha!=='string'||!/^[a-f0-9]{40}$/.test(q.commitSha))fail('IAM_REQUEST_INVALID',422);
+   await scoped.transaction(async c=>{
+    const actor=await scoped.session(claims.sid,c);
+    if(actor.role!=='OWNER')denied();
+   });
+   return releasePrepare(claims,q);
+  }
   const gate=new PackageAdmission(scoped,{requireCommittedMedia:true});
   const media=new PackageMedia(gate,store,mediaKey),capsules=new CapsuleJobs(scoped,store),content=new ContentV2(scoped,gate,store);
   gate.v2=content;

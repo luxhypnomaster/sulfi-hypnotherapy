@@ -119,7 +119,7 @@ export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,do
 // SQL-evidence gateway or PENDING/READY register. Preserve actual SQL
 // recovery quarantine, exact R1 proof and existing private backup machinery.
 export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,
- verifyStartup,runtime,applicationConfig,backupConfig}){
+ verifyStartup,runtime,applicationConfig,backupConfig,releaseBinding=null}){
  if(!pool||typeof pool.connect!=='function'||!id(expectedDatabase)||!id(scope)||!id(epoch)||
   !runtime||!Array.isArray(runtime.ownerSubjects)||!runtime.ownerSubjects.length||
   !applicationConfig||!backupConfig||
@@ -134,8 +134,10 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
  const repository={transaction:fn=>actual.transaction(async c=>{
   await verifySchemaTarget(c,expectedDatabase);return fn(c);
  })};
+ if(releaseBinding!==null&&[releaseBinding.releaseDraft,releaseBinding.publishReleaseArchive,releaseBinding.readStartupBackup].some(f=>typeof f!=='function'))err('IAM_RELEASE_BINDING_REQUIRED');
  const strict=createStrictIamHandler({...runtime,clock,repository,
-  rolePublication:null,mvpAuthority:authority,applicationConfig,enabled:true,adminEnabled:true});
+  rolePublication:null,mvpAuthority:authority,
+  applicationConfig:{...applicationConfig,...(releaseBinding?{releasePrepare}: {})},enabled:true,adminEnabled:true});
  const policy=new AndroidBuildPolicy(runtime.buildPolicy);
  const catalog=new RenewableCatalogRepository(repository,{ownerSubjects:runtime.ownerSubjects,
   assertCurrentBuildPolicy:policy.assertCurrent.bind(policy),clock,
@@ -153,6 +155,12 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
   publishArchive:backupConfig.publishArchive,verifyArchive:backupConfig.verifyArchive,
   authorize:(claims,c)=>c?authorizeIn(c,claims):repository.transaction(db=>authorizeIn(db,claims))
  }});
+ async function releasePrepare(claims,q){
+  if(!releaseBinding||!admitted||busy)err('IAM_R1_NOT_ADMITTED');
+  const claim=await releaseBinding.releaseDraft(q);
+  const evidence=await backup.releaseArchive(claims,{claim,operationId:q.operationId,commitSha:q.commitSha});
+  return releaseBinding.publishReleaseArchive({...q,evidence});
+ }
  let admitted=false,busy=false;
  const check=()=>authority.withCurrent({kind:'startup'},()=>actual.transaction(async c=>{
   // GAS7 r4 permits only this read/check under an active DEPLOY/MANUAL
@@ -166,8 +174,9 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
   if(head.scope!==scope||head.epoch!==epoch||!hash(head.digest))err('IAM_MVP_CURRENT_HEAD_REQUIRED');
   // Actual local evidence and verified archive/rollback are bound by the
   // protected executor. Never infer them from the external grant alone.
+  const currentBackup=releaseBinding?await releaseBinding.readStartupBackup():null;
   const evidence=await verifyStartup({client:c,database:expectedDatabase,scope,epoch,
-   revision,registerDigest:head.digest,registryHead:head});
+   revision,registerDigest:head.digest,registryHead:head,currentBackup});
   if(!evidence||evidence.database!==expectedDatabase||evidence.scope!==scope||
    evidence.epoch!==epoch||String(evidence.revision)!==revision||
    evidence.registerDigest!==head.digest||!hash(evidence.securityDigest)||
@@ -231,5 +240,5 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  return createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,verifyStartup,
   runtime:{...runtime,environment:env.P22_ENVIRONMENT,googleAudience:env.P22_GOOGLE_WEB_AUDIENCE,
    ownerSubjects,legacySessionKey,allowNew:true},
-  applicationConfig,backupConfig:{...config,publishArchive,verifyArchive}});
+  applicationConfig,backupConfig:{...config,publishArchive,verifyArchive},releaseBinding:effect});
 }

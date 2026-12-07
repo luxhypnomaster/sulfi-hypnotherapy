@@ -834,6 +834,40 @@ export class BackupService {
   return this.#run(async state=>this.#summary(state,await this.#authority(claims)));
  }
 
+ // Private release capture, using the existing encrypted archive and ledger.
+ async releaseArchive(claims,{claim,operationId,commitSha}){
+  if(!this.r1||claim?.kind!=='P22'||claim.binding!=='request:/_iam/r1/p22/admin/release-prepare'||
+   !id(claim.operationId)||!id(operationId)||!(/^[a-f0-9]{40}$/).test(commitSha??''))
+   fail('BACKUP_RELEASE_BINDING',403);
+  const actor=await this.#authority(claims);
+  if(actor.role!=='OWNER')fail('BACKUP_DENIED',403);
+  const requestId=claim.operationId,key=digest([actor.uid,requestId]);
+  const created=await this.handle(claims,'create',{requestId});
+  if(created?.status!=='PASS'||!id(created.backupId))fail('BACKUP_RELEASE_CAPTURE_REQUIRED');
+  const evidence=await this.#run(async(state,save)=>{
+   const record=state.records[created.backupId],command=state.commands[key];
+   if(!record||record.integrity?.status!=='PASS'||command?.status!=='PASS'||
+    command.result?.backupId!==record.backupId||command.releaseEvidence!==undefined)
+    fail('BACKUP_RELEASE_LEDGER_REQUIRED');
+   await this.#verify(record);
+   const again=await this.#authority(claims);
+   if(again.role!=='OWNER'||again.uid!==actor.uid)fail('BACKUP_DENIED',403);
+   const ledgerRecord={backupId:record.backupId,reference:record.reference,schemas:record.schemas,
+    blobs:record.blobs,createdAt:record.createdAt,integrity:record.integrity,
+    command:{fingerprint:command.fingerprint,status:command.status,result:command.result}};
+   const proof={version:1,operationId,commitSha,claim,backupId:record.backupId,
+    reference:record.reference,ledgerRef:digest(ledgerRecord),observedAt:this.clock()};
+   command.releaseEvidence={...proof,readbackRef:digest(proof),ledgerRecord};
+   await save();
+   return command.releaseEvidence;
+  });
+  const observed=await this.ledger.readExisting(),saved=observed.commands?.[key]?.releaseEvidence;
+  if(!saved||digest(saved)!==digest(evidence))fail('BACKUP_RELEASE_LEDGER_REQUIRED');
+  return {backupId:evidence.backupId,reference:evidence.reference,ledgerRef:evidence.ledgerRef,
+   readbackRef:evidence.readbackRef,observedAt:evidence.observedAt,
+   claimDigest:createHash('sha256').update(JSON.stringify(claim),'utf8').digest('hex')};
+ }
+
  async handle(claims,action,body) {
   if(!backupActions.has(action)) fail('BACKUP_ACTION_INVALID',404);
   const fields={list:[],create:['requestId'],tick:['requestId'],ack:['requestId','eventId'],

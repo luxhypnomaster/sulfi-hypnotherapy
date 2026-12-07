@@ -8,7 +8,7 @@ const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const deniedCodes=new Set(['AUTH_REQUIRED','SESSION_REVOKED','IAM_ENROLLMENT_DENIED','IAM_PROOF_DENIED',
  'IAM_RESUME_DENIED','IAM_ENROLLMENT_PENDING','IAM_STEP_UP_REQUIRED','IAM_EXTERNAL_GRANT_DENIED','IAM_REQUEST_INVALID',
  'IAM_RATE_LIMITED','PUBLISH_DENIED','ADMIN_SCOPE_DENIED','SCOPE_DENIED','IAM_CONTENT_SECURITY_DENIED',
- 'IAM_SECURITY_DENIED','IAM_SECURITY_INVALID','IAM_SECURITY_VERSION_CHANGED']);
+ 'IAM_SECURITY_DENIED','IAM_SECURITY_INVALID','IAM_SECURITY_VERSION_CHANGED','IAM_RELEASE_PREPARATION_DENIED','BACKUP_DENIED']);
 const effects=new AsyncLocalStorage();
 // Trusted repository uses the actual SQL COMMIT/ROLLBACK acknowledgement;
 // never infer settlement from HTTP status or client-provided proof.
@@ -117,7 +117,38 @@ export function createGas7EffectClient(config){
   if(receipt?.offerId!==offer.challengeId||receipt.state!=='PENDING'||!sha(receipt.offerDigest))fail('IAM_ENROLLMENT_OFFER_UNKNOWN');
   return receipt;
  }
- return Object.freeze({withFence,offerEnrollment});
+ function releaseClaim(){
+  const c=effects.getStore()?.claim;
+  if(c?.binding!=='request:/_iam/r1/p22/admin/release-prepare')fail('IAM_RELEASE_PREPARATION_DENIED');
+  return c;
+ }
+ async function releaseDraft({operationId,commitSha}){
+  const claim=releaseClaim();
+  let r;
+  try{r=await invoke('gas7.releasePreparationDraft',{claim,operationId,commitSha});}
+  catch{fail('IAM_RELEASE_PREPARATION_DENIED');}
+  if(r?.state!=='NEEDS_ARCHIVE'||r.operationId!==operationId||r.commitSha!==commitSha||
+   !Number.isSafeInteger(r.validUntil)||r.validUntil<=Date.now())fail('IAM_RELEASE_PREPARATION_DENIED');
+  return claim;
+ }
+ async function publishReleaseArchive({operationId,commitSha,evidence}){
+  const claim=releaseClaim();
+  let r;
+  try{r=await invoke('gas7.releasePreparationPublish',{claim,operationId,commitSha,evidence});}
+  catch{r=await invoke('gas7.releasePreparationReadback',{claim,operationId,commitSha});}
+  if(r?.state!=='PREPARED'||r.operationId!==operationId||r.commitSha!==commitSha||
+   !sha(r.backupReceiptDigest))fail('IAM_RELEASE_PREPARATION_UNKNOWN');
+  return r;
+ }
+ async function readStartupBackup(){
+  const claim=effects.getStore()?.claim;
+  if(claim?.binding!=='startup')fail('IAM_RELEASE_STARTUP_REQUIRED');
+  const r=await invoke('gas7.startupBackup',{claim});
+  if(!['MASTER_NATIVE','PROTECTED'].includes(r?.mode)||!r.receipt||
+   r.mode==='MASTER_NATIVE'&&!id(r.operationId))fail('IAM_RELEASE_STARTUP_REQUIRED');
+  return r;
+ }
+ return Object.freeze({withFence,offerEnrollment,releaseDraft,publishReleaseArchive,readStartupBackup});
 }
 
 // Operator-side companion for the existing GitHub delivery route only. The
