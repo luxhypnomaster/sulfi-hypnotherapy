@@ -16,7 +16,9 @@ export function validateSnapshot(s){
   if(!keysOK(s,['version','revision','nextFence','jobs'])||s.version!==1||!nat(s.revision)||!nat(s.nextFence)||s.nextFence<1||!Array.isArray(s.jobs))fail('STATE_INVALID');
   const ids=new Set(),fences=new Set(),scopes=new Set();
   for(const j of s.jobs){
-    if(!keysOK(j,['id','request','mode','principalRef','policyRevision','status','createdAt','updatedAt','fence','runRef','receipt','nextCheckAt','pollCount','remoteStage']))fail('STATE_JOB_INVALID');
+    const jobKeys=['id','request','mode','principalRef','policyRevision','status','createdAt','updatedAt','fence','runRef','receipt','nextCheckAt','pollCount','remoteStage'];
+    if(j?.request?.nativeIntent)jobKeys.push('providerReceipt');
+    if(!keysOK(j,jobKeys))fail('STATE_JOB_INVALID');
     let r;try{r=core.normalizeRequest(j.request);}catch{fail('STATE_REQUEST_INVALID');}
     const key=r.serverId+':'+r.environment+':'+r.requestId,scope=r.serverId+':'+r.environment;
     if(j.id!==key||ids.has(key)||JSON.stringify(r)!==JSON.stringify(j.request)||!statuses.has(j.status)||!['AUTO','MANUAL'].includes(j.mode)||!ident(j.principalRef)||!nat(j.policyRevision)||j.policyRevision<1||!nat(j.createdAt)||!nat(j.updatedAt)||j.updatedAt<j.createdAt)fail('STATE_JOB_INVALID');
@@ -30,6 +32,14 @@ export function validateSnapshot(s){
     if(['QUEUED','CANCELLED'].includes(j.status)&&(j.fence!==null||j.runRef!==null))fail('STATE_JOB_INVALID');
     if(['PREPARED','CLAIMED'].includes(j.status)&&j.runRef!==null)fail('STATE_RUN_INVALID');
     if(j.status==='DISPATCHED'&&j.runRef===null)fail('STATE_RUN_INVALID');
+    if(r.nativeIntent){
+      if(j.mode!=='MANUAL')fail('NATIVE_MODE_INVALID');
+      if(j.providerReceipt!==null){
+        const p=core.normalizeNativeReceipt(j.providerReceipt,r);
+        if(JSON.stringify(p)!==JSON.stringify(j.providerReceipt)||j.runRef!==p.operationId||
+          !['DISPATCHED','UNKNOWN','PASS','FAIL'].includes(j.status))fail('NATIVE_RECEIPT_INVALID');
+      }else if(['DISPATCHED','PASS','FAIL'].includes(j.status)||j.runRef!==null)fail('NATIVE_RECEIPT_REQUIRED');
+    }
     if(['PASS','FAIL'].includes(j.status)){
       const v=j.receipt;
       if(j.fence===null||j.runRef===null||!keysOK(v,receiptKeys)||!ident(v.receiptId,128)||v.jobId!==j.id||v.fence!==j.fence||v.operation!==r.operation||v.serverId!==r.serverId||v.environment!==r.environment||v.status!==j.status||v.runRef!==j.runRef||v.final!==true)fail('STATE_RECEIPT_INVALID');
@@ -77,7 +87,9 @@ export function createSnapshotStore(port,{clock=()=>Date.now(),prefix='gas7.queu
     const projected={...s,revision:max,nextFence:max,jobs:s.jobs.map(j=>{
       if(!['QUEUED','PREPARED','CLAIMED','DISPATCHED','UNKNOWN'].includes(j.status))return j;
       const r=j.request;
-      return {...j,updatedAt:max,fence:max,runRef,status:'PASS',pollCount:max,nextCheckAt:max,remoteStage:'COMPLETED_UNVERIFIED',
+      const provider=r.nativeIntent?{providerReceipt:{kind:'ACCEPTED',operationId:'f'.repeat(36),generation:'9'.repeat(20),
+        deploymentId:'f'.repeat(36),releaseId:r.nativeIntent.releaseId,commitSha:r.nativeIntent.commitSha}}:{};
+      return {...j,...provider,updatedAt:max,fence:max,runRef,status:'PASS',pollCount:max,nextCheckAt:max,remoteStage:'COMPLETED_UNVERIFIED',
         receipt:{receiptId,jobId:j.id,fence:max,operation:r.operation,serverId:r.serverId,environment:r.environment,status:'PASS',runRef,final:true}};
     })};
     if(chunks(JSON.stringify(projected)).length>maxChunks)fail('STORE_CAPACITY');

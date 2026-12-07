@@ -6,7 +6,7 @@ function doPost(e){
  try{
   if(!e||!e.postData||e.postData.type.split(';')[0]!=='application/json'||e.postData.contents.length>500000)AlchemistCatalog.fail(422,'INVALID_ENVELOPE');
   request=JSON.parse(e.postData.contents);
-  if(request.version!==1||typeof request.operation!=='string'||request.operation.length>80||! /^[a-zA-Z]+\.[a-zA-Z]+$/.test(request.operation)||!request.parameters||typeof request.parameters!=='object'||Array.isArray(request.parameters))AlchemistCatalog.fail(422,'INVALID_ENVELOPE');
+  if(request.version!==1||typeof request.operation!=='string'||request.operation.length>80||!( /^[a-zA-Z]+\.[a-zA-Z]+$/.test(request.operation)||request.operation==='gas7.status')||!request.parameters||typeof request.parameters!=='object'||Array.isArray(request.parameters))AlchemistCatalog.fail(422,'INVALID_ENVELOPE');
   AlchemistRateLimit.checkIngress();
   // GAS7 has independent R1 admission. Never fall through to legacy role lookup.
   if(request.operation==='gas7.status'){
