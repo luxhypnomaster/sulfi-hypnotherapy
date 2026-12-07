@@ -9,12 +9,13 @@ import {createMvpManualRuntime} from './mvp-manual-runtime.mjs';
 import {createR1AuthorityCodec} from './r1-authority-codec.mjs';
 import {createGas7EffectState} from './gas7-effect-protocol.mjs';
 import {createGas7MasterProof,createGas7ProofPrimitives} from './gas7-master-proof.mjs';
+import {createGas7EnrollmentOffers} from './gas7-enrollment-offers.mjs';
 const documentId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4';
 const parentId='0ABrLaZRM6rT6Uk9PVA';
 const fail=code=>{throw Error(code);};
 const unavailable=()=>({ok:false,status:503,error:{code:'GAS7_BINDING_REQUIRED'}});
 export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profile,
-  admitBootstrap,admitEnrollmentMutation,proofPrimitives,verifyGoogle,verifyMachineIdentity,
+  admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
   readProviderCredential,admitProviderRead,readVerifiedBackupStatus,manualBindings,clock=()=>Date.now()}){
   if(profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
     profile.authority?.parentId!==parentId||typeof verifyMachineIdentity!=='function'||
@@ -26,6 +27,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   const proofPort=createGas7MasterProof({storePort,environment:profile.r1Environment,audience:profile.r1Audience,
     googleAudience:profile.googleAudience,primitives:proofPrimitives,verifyGoogle,clock});
   const action=(operation,request)=>({operation,request});
+  const offers=createGas7EnrollmentOffers({storePort,codec,primitives:proofPrimitives,hash:proofPort.actionHash,clock});
   const verifyMaster=({credential,current})=>proofPort.verify({current,credential,
     action:action('gas7.status',{targetRef:profile.targetRef}),consume:true});
   const verifyAuthorityActor=({phase,current,action:a,credential,stepUp,requestId,expectedDigest})=>
@@ -75,9 +77,14 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     }
     // Other positive account/device admission requires actual verified R1
     // enrollment and exact owner/scoped-admin approval. No generic fallback.
-    return proof?.kind==='R1_VERIFIED_ENROLLMENT'&&typeof admitEnrollmentMutation==='function'&&
-      typeof admitAuthorityMutationFence==='function'&&admitEnrollmentMutation(old,next,proof)===true&&
-      admitAuthorityMutationFence({current:{record:old,digest:storePort.sha256(canonical(old))},next,operationId:next.operationId})===true;
+    if(proof?.kind!=='R1_VERIFIED_ENROLLMENT')return false;
+    const current={record:old,digest:storePort.sha256(canonical(old))};
+    if(current.digest!==proof.request.expectedDigest||next.operationId!==proof.request.requestId)return false;
+    effect.assertIdle();
+    const a=checkedActor(current,proofPort.verify({current,credential:proof.credential,stepUp:proof.stepUp,
+      action:action('gas7.enrollmentAdmit',proof.request),consume:true}));
+    const plan=offers.plan(current,a,proof.request);
+    return plan.changed&&canonical(plan.authority)===canonical(next.authority);
   }
   const authority=createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,
     profile:profile.authority,normalizeAuthority:codec.normalizeAuthority,admitBootstrap,admitMutation});
@@ -111,6 +118,30 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     }
     const committed=authority.replace(p.digest,p.record,proof);
     return {...p.plan.result,...committed};
+  }
+  function admitEnrollment(q,credential){
+    const request={targetRef:q.targetRef,offerId:q.offerId,offerDigest:q.offerDigest,expectedDigest:q.expectedDigest,requestId:q.requestId};
+    if(typeof q.requestId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(q.requestId)||
+      typeof q.offerId!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(q.offerId)||
+      !/^[a-f0-9]{64}$/.test(q.offerDigest??'')||!/^[a-f0-9]{64}$/.test(q.expectedDigest??''))fail('AUTHORITY_ACTION_INVALID');
+    const p=authority.withCurrent(current=>{
+      if(current.digest!==q.expectedDigest)fail('AUTHORITY_VERSION_CONFLICT');
+      effect.assertIdle();
+      const a=checkedActor(current,proofPort.verify({current,credential,stepUp:q.proof,
+       action:action('gas7.enrollmentAdmit',request)}));
+      const plan=offers.plan(current,a,request);
+      if(!plan.changed){
+       proofPort.verify({current,credential,stepUp:q.proof,action:action('gas7.enrollmentAdmit',request),consume:true});
+       return {plan,record:current.record,digest:current.digest};
+      }
+      if(!Number.isSafeInteger(current.record.sequence+1))fail('AUTHORITY_REVISION_LIMIT');
+      return {plan,digest:current.digest,record:{version:1,state:'ACTIVE',scope:current.record.scope,epoch:current.record.epoch,
+       sequence:current.record.sequence+1,previous:current.digest,operationId:q.requestId,authority:plan.authority}};
+    });
+    const receipt=p.plan.changed?authority.replace(p.digest,p.record,{kind:'R1_VERIFIED_ENROLLMENT',request,credential,stepUp:q.proof}):
+      {sequence:p.record.sequence,digest:p.digest,operationId:q.requestId};
+    try{authority.withCurrent(()=>offers.remove(request));}catch(_){}
+    return {...receipt,state:'ADMITTED',uid:p.plan.uid,iid:p.plan.iid};
   }
   const contract=createCf1Contract(storePort.sha256);
   const passive=createPassiveGasRuntime({targetRef:profile.targetRef,
@@ -174,7 +205,20 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
         if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||q.claim?.kind!=='P22')return denied();
         result=authority.withCurrent(current=>effect.finish(current,q.claim,{outcome:q.outcome,receiptId:q.receiptId}));
-      }else if(request.operation==='gas7.authorityMutate'&&exact(q,['targetRef','operation','requestId','expectedDigest','request','proof'])&&
+      }else if(request.operation==='gas7.enrollmentOffer'&&exact(q,['targetRef','claim','offer'])){
+        const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
+        if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||
+          q.claim?.kind!=='P22'||q.claim.binding!=='request:/_iam/r1/enroll/complete')return denied();
+        result=authority.withCurrent(current=>{effect.assertClaim(current,q.claim);return offers.offer(current,q.offer);});
+      }else if(request.operation==='gas7.enrollmentList'&&exact(q,['targetRef'])){
+        result=authority.withCurrent(current=>{
+          const a=checkedActor(current,proofPort.verify({current,credential:request.credential,
+            action:action('gas7.enrollmentList',{targetRef:profile.targetRef}),consume:true}));
+          return {expectedDigest:current.digest,offers:offers.list(current,a)};
+        });
+      }else if(request.operation==='gas7.enrollmentAdmit'&&exact(q,['targetRef','offerId','offerDigest','expectedDigest','requestId','proof']))
+        result=admitEnrollment(q,request.credential);
+      else if(request.operation==='gas7.authorityMutate'&&exact(q,['targetRef','operation','requestId','expectedDigest','request','proof'])&&
         exact(q.proof,['challengeId','idToken','signature'])&&typeof q.proof.challengeId==='string'&&/^[A-Za-z0-9_-]{43}$/.test(q.proof.challengeId)&&
         typeof q.proof.idToken==='string'&&q.proof.idToken.length<=16384&&typeof q.proof.signature==='string'&&q.proof.signature.length<=108)
         result=mutateAuthority(q,request.credential);

@@ -28,20 +28,25 @@ export function createGas7ProofPrimitives({Utilities,KJUR,KEYUTIL,nonceSeed}){
   const raw=Utilities.computeHmacSha256Signature(Utilities.newBlob(input).getBytes(),seed);
   return encode(raw);
  }
+ function parseKey(spki,fingerprint){
+  if(typeof spki!=='string'||!/^[A-Za-z0-9_-]{1,683}$/.test(spki)||!sha(fingerprint))return null;
+  const der=decode(spki);
+  if(encode(der)!==spki||bytesHex(hashBytes(der))!==fingerprint)return null;
+  const key=KEYUTIL.getKey(bytesHex(der),null,'pkcs8pub');
+  return key&&['secp256r1','prime256v1','P-256'].includes(key.curveName)?key:null;
+ }
+ function verifyKey(spki,fingerprint){try{return parseKey(spki,fingerprint)!==null;}catch{return false;}}
  function verifyP256(spki,fingerprint,transcript,signature){
   try{
-   if(typeof spki!=='string'||!/^[A-Za-z0-9_-]{1,683}$/.test(spki)||!sha(fingerprint)||
-    typeof signature!=='string'||!/^[A-Za-z0-9_-]{11,108}$/.test(signature))return false;
-   const der=decode(spki),sig=decode(signature);
-   if(encode(der)!==spki||encode(sig)!==signature||sig.length<8||sig.length>80||bytesHex(hashBytes(der))!==fingerprint)return false;
-   const key=KEYUTIL.getKey(bytesHex(der),null,'pkcs8pub');
-   if(!key||!['secp256r1','prime256v1','P-256'].includes(key.curveName))return false;
+   if(typeof signature!=='string'||!/^[A-Za-z0-9_-]{11,108}$/.test(signature))return false;
+   const key=parseKey(spki,fingerprint),sig=decode(signature);
+   if(!key||encode(sig)!==signature||sig.length<8||sig.length>80)return false;
    const verifier=new KJUR.crypto.Signature({alg:'SHA256withECDSA'});
    verifier.init(key);verifier.updateString(transcript);
    return verifier.verify(bytesHex(sig))===true;
   }catch{return false;}
  }
- return Object.freeze({mintOpaque,hashHex,hashUrl,verifyP256});
+ return Object.freeze({mintOpaque,hashHex,hashUrl,verifyP256,verifyKey});
 }
 export function createGas7MasterProof({storePort,environment,audience,googleAudience,primitives,verifyGoogle,clock=()=>Date.now()}){
  if(![environment,audience].every(id)||typeof googleAudience!=='string'||!googleAudience||
