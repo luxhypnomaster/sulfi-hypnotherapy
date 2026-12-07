@@ -1,0 +1,178 @@
+name: Alchemic Android release pair
+run-name: Android MASTER and CLIENT - ${{ inputs.version_name }} (${{ inputs.version_code }})
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: SERVERS_READY_BUILD_PAIR
+        required: true
+        type: string
+      source_sha:
+        description: Approved integrated application commit SHA
+        required: true
+        type: string
+      version_name:
+        required: true
+        type: string
+      version_code:
+        required: true
+        type: string
+      previous_max_code:
+        description: Highest previously distributed versionCode for either package
+        required: true
+        type: string
+      master_defines:
+        description: Approved public Dart defines JSON for MASTER (no secrets)
+        required: true
+        type: string
+      client_defines:
+        description: Approved public Dart defines JSON for CLIENT (no secrets)
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: alchemic-android-release-pair
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'luxhypnomaster/sulfi-hypnotherapy' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected == true && github.actor == 'luxhypnomaster' && github.triggering_actor == 'luxhypnomaster' && inputs.confirmation == 'SERVERS_READY_BUILD_PAIR'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      VERSION_NAME: ${{ inputs.version_name }}
+      VERSION_CODE: ${{ inputs.version_code }}
+      PREVIOUS_MAX: ${{ inputs.previous_max_code }}
+      MASTER_DEFINES: ${{ inputs.master_defines }}
+      CLIENT_DEFINES: ${{ inputs.client_defines }}
+    steps:
+      - name: Validate release coordinates
+        run: |
+          python3 - <<'PY'
+          import os, re
+          assert re.fullmatch(r'[0-9a-f]{40}', os.environ['SOURCE_SHA']), 'EXACT_SOURCE_SHA_REQUIRED'
+          assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', os.environ['VERSION_NAME']), 'VERSION_NAME_INVALID'
+          code, previous = (int(os.environ[k]) for k in ('VERSION_CODE', 'PREVIOUS_MAX'))
+          assert 29 <= previous < code < 2100000000, 'VERSION_CODE_MUST_INCREASE'
+          PY
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: appsource
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: flutter/flutter
+          ref: 3.47.9
+          path: flutter-sdk
+          persist-credentials: false
+      - name: Select existing tested Flutter SDK
+        run: |
+          test "$(git -C appsource rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git -C flutter-sdk rev-parse HEAD)" = c197ca5199e9ee5661e865596c9c07294dfab51c
+          git -C flutter-sdk switch --create stable
+          echo "$GITHUB_WORKSPACE/flutter-sdk/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+      - name: Android toolchain
+        run: |
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          flutter --version
+          df -h "$RUNNER_TEMP"
+      - name: Build both unsigned release APKs
+        run: |
+          python3 - <<'PY'
+          import os, json, pathlib, re, subprocess, shutil
+          from urllib.parse import urlsplit
+          root = pathlib.Path('appsource').resolve()
+          temp = pathlib.Path(os.environ['RUNNER_TEMP']) / 'alchemic-unsigned'
+          temp.mkdir()
+          oauth = json.loads((root / 'server/alchemist/android-oauth-public.json').read_text())
+          assert oauth['signingSha256'].lower() == '0b7435682d27200e630d5837d40457fa64e905d8c43c4ea692c7e1a2d810afc6'
+          assert oauth['authorPackage'] == 'ru.sulfi.sulfi_hypnotherapy'
+          assert oauth['clientPackage'] == 'ru.sulfi.sulfi_hypnotherapy.clienttest'
+          configs = {}
+          for edition in ('master', 'client'):
+              d = json.loads(os.environ[edition.upper() + '_DEFINES'])
+              assert isinstance(d, dict) and d, 'PUBLIC_DEFINES_REQUIRED'
+              assert all(re.fullmatch(r'SULFI_[A-Z0-9_]+', k) and type(v) in (str, bool, int) for k,v in d.items()), 'INVALID_DEFINES'
+              assert not any(re.search(r'(SECRET|PASSWORD|PRIVATE_KEY|TOKEN|KEYSTORE)', k) for k in d), 'NO_PRIVATE_DEFINES'
+              d = {k: str(v).lower() if isinstance(v,bool) else str(v) for k,v in d.items()}
+              assert d.get('SULFI_EDITION', edition) == edition
+              d['SULFI_EDITION'] = edition
+              assert d.get('SULFI_GOOGLE_WEB_CLIENT_ID') == oauth['webClientId']
+              api = urlsplit(d['SULFI_ALCHEMIST_API'])
+              assert api.scheme == 'https' and api.hostname and not api.username and not api.password, 'ACTUAL_HTTPS_API_REQUIRED'
+              assert d.get('SULFI_PROJECT22') == 'true', 'REAL_SERVER_MODE_REQUIRED'
+              assert d.get('SULFI_P22_IAM_R1') == 'true', 'R1_REQUIRED'
+              assert all(d.get(k, 'false') == 'false' for k in ('SULFI_TRANSFER_PROBE','SULFI_AUTH19_STAGING')), 'NO_PROBE_BUILD'
+              if edition == 'client':
+                  assert all(d.get(k) == 'false' for k in ('SULFI_P22_ADMIN_READ','SULFI_P22_ADMIN_V1','SULFI_P22_ADMIN_IAM_WRITES')), 'CLIENT_ADMIN_MUST_BE_DISABLED'
+              configs[edition] = d
+          subprocess.run(['flutter','pub','get','--enforce-lockfile'], cwd=root, check=True)
+          for edition,d in configs.items():
+              apk = root / 'build/app/outputs/flutter-apk/app-release.apk'
+              apk.unlink(missing_ok=True)
+              config = temp / (edition + '.json')
+              config.write_text(json.dumps(d), encoding='utf-8')
+              subprocess.run(['flutter','build','apk','--release','--no-pub',
+                              '--build-name='+os.environ['VERSION_NAME'],
+                              '--build-number='+os.environ['VERSION_CODE'],
+                              '--dart-define-from-file='+str(config)], cwd=root, check=True)
+              assert apk.is_file(), 'APK_NOT_CREATED'
+              shutil.copyfile(apk, temp / (edition + '.apk'))
+          subprocess.run(['git','diff','--exit-code','HEAD'], cwd=root, check=True)
+          PY
+      - name: Sign and verify both APKs with existing Android key
+        env:
+          SULFI_TEST_KEYSTORE_BASE64: ${{ secrets.SULFI_TEST_KEYSTORE_BASE64 }}
+          SULFI_TEST_STORE_PASSWORD: ${{ secrets.SULFI_TEST_STORE_PASSWORD }}
+          SULFI_TEST_KEY_ALIAS: ${{ secrets.SULFI_TEST_KEY_ALIAS }}
+          SULFI_TEST_KEY_PASSWORD: ${{ secrets.SULFI_TEST_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keydir="$(mktemp -d "$RUNNER_TEMP/alchemic-sign.XXXXXX")"
+          trap 'rm -rf "$keydir"' EXIT
+          test -n "$SULFI_TEST_KEYSTORE_BASE64"
+          test -n "$SULFI_TEST_STORE_PASSWORD"
+          test -n "$SULFI_TEST_KEY_ALIAS"
+          test -n "$SULFI_TEST_KEY_PASSWORD"
+          printf '%s' "$SULFI_TEST_KEYSTORE_BASE64" | base64 --decode > "$keydir/existing.keystore"
+          unset SULFI_TEST_KEYSTORE_BASE64
+          expected=0b7435682d27200e630d5837d40457fa64e905d8c43c4ea692c7e1a2d810afc6
+          keytool -exportcert -keystore "$keydir/existing.keystore" -alias "$SULFI_TEST_KEY_ALIAS" -storepass:env SULFI_TEST_STORE_PASSWORD > "$keydir/cert.der"
+          test "$(sha256sum "$keydir/cert.der" | cut -d' ' -f1)" = "$expected"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          out="$RUNNER_TEMP/alchemic-release"
+          mkdir "$out"
+          for edition in master client; do
+            "$tools/zipalign" -P 16 -f 4 "$RUNNER_TEMP/alchemic-unsigned/$edition.apk" "$keydir/$edition-aligned.apk"
+            "$tools/apksigner" sign --ks "$keydir/existing.keystore" --ks-key-alias "$SULFI_TEST_KEY_ALIAS" --ks-pass env:SULFI_TEST_STORE_PASSWORD --key-pass env:SULFI_TEST_KEY_PASSWORD --v4-signing-enabled false --out "$out/$edition.apk" "$keydir/$edition-aligned.apk"
+            "$tools/apksigner" verify --print-certs "$out/$edition.apk" > "$keydir/$edition-certs.txt"
+            test "$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2)}' "$keydir/$edition-certs.txt")" = "$expected"
+            "$tools/zipalign" -c -P 16 4 "$out/$edition.apk"
+            "$tools/aapt" dump badging "$out/$edition.apk" > "$keydir/$edition-badging.txt"
+            package=ru.sulfi.sulfi_hypnotherapy
+            if [ "$edition" = client ]; then package="$package.clienttest"; fi
+            grep -F "package: name='$package' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" "$keydir/$edition-badging.txt"
+            if grep -q '^application-debuggable' "$keydir/$edition-badging.txt"; then exit 1; fi
+          done
+          (cd "$out" && sha256sum master.apk client.apk > SHA256SUMS)
+      - name: Deliver verified signed APK pair
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: alchemic-release-${{ inputs.version_code }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/alchemic-release/master.apk
+            ${{ runner.temp }}/alchemic-release/client.apk
+            ${{ runner.temp }}/alchemic-release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
