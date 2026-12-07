@@ -32,7 +32,9 @@ class _Gas7PassiveObserverPanelState extends State<Gas7PassiveObserverPanel> {
     _expiry?.cancel();
     setState(() { _busy = true; _failed = false; _value = null; });
     try {
-      final value = await widget.read().timeout(const Duration(seconds: 15));
+      // Interactive nonce-bound Google proof may need foreground user time;
+      // the client itself still bounds each HTTP operation to 15 seconds.
+      final value = await widget.read().timeout(const Duration(seconds: 160));
       if (!mounted || !widget.allowed() || fence != widget.identityFence() || target != widget.targetRef) return;
       if (value['version'] != 1 || value['mode'] != 'PASSIVE' || value['targetRef'] != target) throw const FormatException('OBSERVER_PROJECTION');
       setState(() { _fence = fence; _value = value; });

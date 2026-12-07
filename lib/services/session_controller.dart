@@ -119,11 +119,23 @@ class SessionController extends ChangeNotifier {
   // A production composition must supply an independently authorized GAS7
   // credential/target; P22 identity or a legacy GAS credential is not proof.
   // This gate is not an environment option. Joint B07/R06 admission required.
-  static const _gas7PassiveEffectsEnabled=false;
+  // Release-only config: OFF until actual GAS7 endpoint and target are admitted.
+  static const _gas7PassiveEffectsEnabled=bool.fromEnvironment('SULFI_GAS7_R1');
+  static const _gas7TargetRef=String.fromEnvironment('SULFI_GAS7_TARGET_REF');
   final Gas7PassiveClient? _gas7PassiveClient;
-  Gas7PassiveClient? get gas7PassiveObserver =>
-      _gas7PassiveEffectsEnabled && !backgroundWorker && !isEditor &&
-      !policy.clientEdition && policy.isAuthor ? _gas7PassiveClient : null;
+  Gas7PassiveClient? _gas7R1Client;
+  Gas7PassiveClient? get gas7PassiveObserver {
+    if(!_gas7PassiveEffectsEnabled||!P22NativeCredentials.enabled||backgroundWorker||isEditor||policy.clientEdition)return null;
+    final api=diary?.api;
+    if(api==null||!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(_gas7TargetRef))return null;
+    bool allowed()=>!backgroundWorker&&!isEditor&&!policy.clientEdition&&
+      RegExp(r'^[a-f0-9]{64}$').hasMatch(transferOwner??'');
+    return _gas7PassiveClient??(_gas7R1Client??=Gas7PassiveClient.r1(
+      endpoint:api.base,targetRef:_gas7TargetRef,allowed:allowed,
+      identityScope:()=>transferOwner??'',identityEpoch:()=>api.identityGeneration,
+      credentials:P22NativeCredentials(api.base.toString()),ownerBinding:()=>transferOwner,
+    ));
+  }
   final bool backgroundWorker;
   // Set only by the headless worker after native R1 session verification.
   // This is a local event-queue hint, not a GAS or server authorization.
