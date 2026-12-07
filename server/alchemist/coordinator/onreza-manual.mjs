@@ -1,0 +1,146 @@
+// GAS7-MVP-FINAL: native ONREZA transport, manual only, no public route.
+// Pinned API: ONREZA/nrz-cli 8b998cba38c3690d53511026e1a90f2148946e00 api/openapi.json.
+// Trusted private configuration; the caller must persist the exact intent/claim
+// and use the real IAM OWNER verifier and effect fence. Never accept these from JSON.
+export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,admitEffect,clock=()=>Date.now()}){
+  const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
+  const uuid7=x=>uuid(x)&&x[14]==='7'&&/[89ab]/.test(x[19]);
+  const sha=x=>typeof x==='string'&&/^[0-9a-f]{40}$/.test(x);
+  const gen=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(x);
+  const greater=(a,b)=>gen(a)&&gen(b)&&(a.length>b.length||(a.length===b.length&&a>b));
+  const fail=code=>{throw Error(code);};
+  const p=Object.freeze({...profile});
+  const actions=['recovery.redeploy','recovery.activate-release'];
+  if(![p.projectId,p.environmentId,p.serviceId,p.sourceId].every(uuid)||!sha(p.approvedCommitSha)||
+     typeof p.branch!=='string'||!/^[A-Za-z0-9_./-]{1,50}$/.test(p.branch)||
+     typeof p.sourceRef!=='string'||!p.sourceRef||
+     typeof p.gitUrl!=='string'||!p.gitUrl||typeof p.rootDirectory!=='string'||
+     typeof readCredential!=='function'||typeof admitEffect!=='function'||typeof UrlFetchApp?.fetch!=='function')fail('ONREZA_PROFILE_REQUIRED');
+  function call(method,path,body,kind,credential){
+    const c=credential===undefined?readCredential(kind):credential;
+    if(typeof c!=='string'||!/^nrz_[A-Za-z0-9]{32}$/.test(c))fail('ONREZA_CREDENTIAL_UNAVAILABLE');
+    const options={method,headers:{'X-API-Key':c,Accept:'application/json','Cache-Control':'no-cache'},
+      followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true};
+    if(body!==undefined){options.contentType='application/json';options.payload=JSON.stringify(body);}
+    let r;try{r=UrlFetchApp.fetch('https://api.onreza.ru'+path,options);}catch{fail('ONREZA_TRANSPORT_UNKNOWN');}
+    const status=r.getResponseCode();
+    if(status!==200&&status!==202)fail('ONREZA_HTTP_'+String(status));
+    const raw=r.getContentText();
+    if(typeof raw!=='string'||raw.length>1048576)fail('ONREZA_RESPONSE_UNKNOWN');
+    try{return {status,value:JSON.parse(raw)};}catch{fail('ONREZA_RESPONSE_UNKNOWN');}
+  }
+  const envPath='/v1/environments/'+p.environmentId;
+  function serving(){
+    const v=call('get',envPath+'/serving',undefined,'read').value,d=v?.desired,o=v?.observed;
+    if(v?.environmentId!==p.environmentId||!d||!o||!gen(d.generation)||
+       typeof d.phase!=='string'||typeof d.activeEverywhere!=='boolean'||typeof o.known!=='boolean'||
+       !(d.operationId===null||uuid(d.operationId))||!(d.releaseId===null||uuid(d.releaseId))||
+       !(o.releaseId===null||uuid(o.releaseId))||!(o.deploymentId===null||uuid(o.deploymentId)))fail('ONREZA_SERVING_UNKNOWN');
+    return {observedAt:clock(),generation:d.generation,operationId:d.operationId,
+      desiredReleaseId:d.releaseId,observedReleaseId:o.releaseId,deploymentId:o.deploymentId,
+      phase:d.phase,known:o.known,activeEverywhere:d.activeEverywhere,
+      converged:o.known&&d.activeEverywhere&&uuid(d.releaseId)&&d.releaseId===o.releaseId};
+  }
+  function checkService(single){
+    const v=call('get','/v1/projects/'+p.projectId+'/services',undefined,'read').value;
+    if(!Array.isArray(v?.services))fail('ONREZA_SERVICE_UNKNOWN');
+    const matches=v.services.filter(s=>s.serviceId===p.serviceId);
+    if(matches.length!==1||(single&&v.services.length!==1))fail('ONREZA_SERVICE_SCOPE_MISMATCH');
+    const s=matches[0];
+    if(s.sourceType!=='GIT'||s.sourceId!==p.sourceId||s.sourceRef!==p.sourceRef||s.gitUrl!==p.gitUrl||
+       s.rootDirectory!==p.rootDirectory||s.deletionRequestedAt!==null)fail('ONREZA_SERVICE_SOURCE_MISMATCH');
+  }
+  function exactDeployment(id,commit){
+    if(!uuid(id)||!sha(commit))fail('ONREZA_DEPLOYMENT_REF_REQUIRED');
+    const v=call('get','/v1/deployments/'+id,undefined,'read').value;
+    if(v?.id!==id||v.projectId!==p.projectId||v.environmentId!==p.environmentId||
+       v.serviceId!==p.serviceId||v.commitSha!==commit||v.isPreview!==false||
+       typeof v.status!=='string')fail('ONREZA_DEPLOYMENT_MISMATCH');
+    return {deploymentId:id,commitSha:v.commitSha,status:v.status,active:v.isActive===true};
+  }
+  function retained(){
+    // Activate only the configured compatible retained release, not arbitrary history.
+    // Environment-level activation is disallowed unless the project has exactly one service.
+    if(!uuid(p.recoveryReleaseId)||!uuid(p.recoveryDeploymentId)||
+       !['SHA256','BLAKE3'].includes(p.recoveryDigestAlgorithm)||
+       !/^[0-9a-f]{64}$/.test(p.recoveryDigest||'')||!sha(p.recoveryCommitSha))fail('ONREZA_RECOVERY_NOT_CONFIGURED');
+    const v=call('get',envPath+'/releases',undefined,'read').value;
+    const matches=Array.isArray(v?.releases)?v.releases.filter(r=>r.releaseId===p.recoveryReleaseId):[];
+    if(matches.length!==1||matches[0].deploymentId!==p.recoveryDeploymentId||
+       matches[0].contentDigest?.algorithm!==p.recoveryDigestAlgorithm||
+       matches[0].contentDigest?.value!==p.recoveryDigest)fail('ONREZA_RETAINED_RELEASE_UNVERIFIED');
+    exactDeployment(p.recoveryDeploymentId,p.recoveryCommitSha);
+    return p.recoveryReleaseId;
+  }
+  function preview(action,requestId){
+    if(!uuid7(requestId)||!actions.includes(action))fail('ONREZA_ACTION_DENIED');
+    const restore=action==='recovery.activate-release';
+    checkService(restore);
+    const s=serving(),releaseId=restore?retained():null;
+    return Object.freeze({action,requestId,projectId:p.projectId,environmentId:p.environmentId,
+      serviceId:p.serviceId,expectedGeneration:s.generation,
+      commitSha:restore?p.recoveryCommitSha:p.approvedCommitSha,releaseId});
+  }
+  function dispatch(intent,grant){
+    // The existing durable claim must already be committed. admitEffect is a real
+    // current OWNER recheck under the shared effect fence, not a local role boolean.
+    if(!intent||!uuid7(intent.requestId)||!gen(intent.expectedGeneration)||
+       intent.projectId!==p.projectId||intent.environmentId!==p.environmentId||
+       intent.serviceId!==p.serviceId||!actions.includes(intent.action))fail('ONREZA_INTENT_DENIED');
+    const keys=['action','requestId','projectId','environmentId','serviceId','expectedGeneration','commitSha','releaseId'];
+    if(Object.keys(intent).length!==keys.length||keys.some(k=>!Object.prototype.hasOwnProperty.call(intent,k)))fail('ONREZA_INTENT_DENIED');
+    const restore=intent.action==='recovery.activate-release';
+    if(restore?(intent.releaseId!==p.recoveryReleaseId||intent.commitSha!==p.recoveryCommitSha):
+       (intent.releaseId!==null||intent.commitSha!==p.approvedCommitSha))fail('ONREZA_INTENT_DENIED');
+    checkService(restore);
+    const s=serving();
+    if(s.generation!==intent.expectedGeneration)fail('ONREZA_GENERATION_CHANGED');
+    if(restore&&retained()!==intent.releaseId)fail('ONREZA_RETAINED_RELEASE_UNVERIFIED');
+    const credential=readCredential('write');
+    if(admitEffect(intent,grant)!==true)fail('ONREZA_OWNER_CONFIRMATION_REQUIRED');
+    // Exactly one native POST. No retry after any ambiguous result.
+    let r;
+    if(restore){
+      r=call('post',envPath+'/actions/activate-release',
+        {releaseId:intent.releaseId,expectedGeneration:intent.expectedGeneration},'write',credential);
+      const v=r.value;
+      if(r.status!==202||!uuid(v?.operationId)||v.releaseId!==intent.releaseId||
+         !greater(v.desiredGeneration,intent.expectedGeneration)||typeof v.status!=='string')fail('ONREZA_EFFECT_UNKNOWN');
+      return {kind:'ACCEPTED',operationId:v.operationId,generation:v.desiredGeneration,
+        deploymentId:p.recoveryDeploymentId,releaseId:v.releaseId,commitSha:intent.commitSha};
+    }
+    r=call('post','/v1/deployments/set',{projectId:p.projectId,environmentId:p.environmentId,
+      expectedGeneration:intent.expectedGeneration,idempotencyKey:intent.requestId,
+      selection:{kind:'SERVICES',services:[{serviceId:p.serviceId,branch:p.branch,commitSha:p.approvedCommitSha}]}},'write',credential);
+    const v=r.value;
+    if(r.status!==200||!uuid(v?.operationId)||!greater(v.generation,intent.expectedGeneration)||
+       !['PENDING','ACCEPTED'].includes(v.status)||typeof v.replayed!=='boolean'||
+       !Array.isArray(v.deployments)||v.deployments.length!==1||v.deployments[0].serviceId!==p.serviceId||
+       !uuid(v.deployments[0].id))fail('ONREZA_EFFECT_UNKNOWN');
+    return {kind:'ACCEPTED',operationId:v.operationId,generation:v.generation,
+      deploymentId:v.deployments[0].id,releaseId:null,commitSha:intent.commitSha};
+  }
+  function observe(receipt){
+    // The receipt is from the persisted dispatch result, not the mobile request.
+    if(!receipt||receipt.kind!=='ACCEPTED'||!uuid(receipt.operationId)||!gen(receipt.generation)||
+       !uuid(receipt.deploymentId)||!sha(receipt.commitSha)||
+       !(receipt.releaseId===null||uuid(receipt.releaseId)))fail('ONREZA_RECEIPT_REQUIRED');
+    if(receipt.releaseId===null?receipt.commitSha!==p.approvedCommitSha:
+       (receipt.releaseId!==p.recoveryReleaseId||receipt.deploymentId!==p.recoveryDeploymentId||receipt.commitSha!==p.recoveryCommitSha))fail('ONREZA_RECEIPT_MISMATCH');
+    const s=serving(),d=exactDeployment(receipt.deploymentId,receipt.commitSha);
+    const exact=s.operationId===receipt.operationId&&s.generation===receipt.generation&&
+       s.deploymentId===receipt.deploymentId&&(receipt.releaseId===null||s.observedReleaseId===receipt.releaseId);
+    return {observedAt:s.observedAt,operationId:receipt.operationId,deploymentId:d.deploymentId,
+      providerStatus:d.status,generation:s.generation,
+      state:!exact?'UNKNOWN':s.converged&&d.status==='LIVE'?'SERVING_CONFIRMED':
+        ['FAILED','CANCELLED'].includes(d.status)?'PROVIDER_FAILED':'IN_PROGRESS',
+      applicationReadiness:'NOT_ATTESTED'};
+  }
+  // Trusted protected delivery/reconciliation readback only. No write permit.
+  function inspectDelivery(deploymentId,commitSha){
+    checkService(false);
+    const s=serving(),d=exactDeployment(deploymentId,commitSha);
+    return {serving:s,deployment:d};
+  }
+  return {serving,preview,dispatch,observe,inspectDelivery};
+}

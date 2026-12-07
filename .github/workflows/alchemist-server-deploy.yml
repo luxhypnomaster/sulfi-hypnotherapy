@@ -28,6 +28,7 @@ jobs:
       - name: Owner-verified create-once push readback deployment and private bootstrap
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          GAS7_MVP_DEPLOY_APPROVAL: ${{ secrets.GAS7_MVP_DEPLOY_APPROVAL }}
           GOOGLE_WEB_CLIENT_ID: ${{ vars.SULFI_GOOGLE_WEB_CLIENT_ID }}
         run: node scripts/alchemist/deploy.mjs
       - name: Preserve restricted deployment evidence only

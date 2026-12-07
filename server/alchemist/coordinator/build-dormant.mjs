@@ -71,11 +71,62 @@ export function buildPassive(sourceSha){
   return {sourceSha,profile:'gas7-passive-candidate-v1',files,hashes:files.map(f=>({name:f.name,type:f.type,sha256:hash(f.source)}))};
 }
 
+// MVP overlay for the EXISTING GAS source: do not replace legacy Router/manifest.
+// Use together with server/alchemist/src/Router.js from the same commit.
+// No private bindings, secret values or live deployment are generated here.
+export function buildMvpOverlay(sourceSha){
+  if(!/^[a-f0-9]{40}$/.test(sourceSha||''))fail('SOURCE_SHA_REQUIRED');
+  const bundle=moduleSource('core.mjs','Gas7Core',[],['createCoordinatorCore'])
+    +moduleSource('storage.mjs','Gas7Storage',[["import {createCoordinatorCore} from './core.mjs';","const {createCoordinatorCore}=Gas7Core;"]],['createGasStorePort','createSnapshotStore'])
+    +moduleSource('cf1-contract.mjs','Gas7Cf1Contract',[],['createCf1Contract'])
+    +moduleSource('cf1-diagnostics.mjs','Gas7Cf1Diagnostics',[],['createCf1Diagnostics'])
+    +moduleSource('passive-observer.mjs','Gas7PassiveObserver',[],['createPassiveObserver'])
+    +moduleSource('passive-gas-runtime.mjs','Gas7PassiveRuntime',[],['createPassiveGasRuntime'])
+    +moduleSource('drive-authority.mjs','Gas7DriveAuthority',[],['createGas7AuthorityStore'])
+    +moduleSource('onreza-manual.mjs','Gas7OnrezaManual',[],['createOnrezaManualControl'])
+    +moduleSource('r1-authority-codec.mjs','Gas7R1Authority',[],['createR1AuthorityCodec'])
+    +moduleSource('gas7-effect-protocol.mjs','Gas7EffectProtocol',[],['createGas7EffectState'])
+    +moduleSource('gas7-master-proof.mjs','Gas7MasterProof',[],['createGas7MasterProof','createGas7ProofPrimitives'])
+    +moduleSource('gas7-enrollment-offers.mjs','Gas7EnrollmentOffers',[],['createGas7EnrollmentOffers'])
+    +moduleSource('mvp-private-bindings.mjs','Gas7MvpBindings',[],['createGas7PrivateBindings'])
+    +moduleSource('mvp-manual-runtime.mjs','Gas7MvpManual',[
+      ["import {createCoordinatorCore} from './core.mjs';","const {createCoordinatorCore}=Gas7Core;"],
+      ["import {createSnapshotStore} from './storage.mjs';","const {createSnapshotStore}=Gas7Storage;"],
+      ["import {createOnrezaManualControl} from './onreza-manual.mjs';","const {createOnrezaManualControl}=Gas7OnrezaManual;"]
+    ],['createMvpManualRuntime'])
+    +moduleSource('mvp-gas-runtime.mjs','Gas7MvpRuntime',[
+      ["import {createGas7AuthorityStore} from './drive-authority.mjs';","const {createGas7AuthorityStore}=Gas7DriveAuthority;"],
+      ["import {createPassiveGasRuntime} from './passive-gas-runtime.mjs';","const {createPassiveGasRuntime}=Gas7PassiveRuntime;"],
+      ["import {createPassiveObserver} from './passive-observer.mjs';","const {createPassiveObserver}=Gas7PassiveObserver;"],
+      ["import {createCf1Contract} from './cf1-contract.mjs';","const {createCf1Contract}=Gas7Cf1Contract;"],
+      ["import {createCf1Diagnostics} from './cf1-diagnostics.mjs';","const {createCf1Diagnostics}=Gas7Cf1Diagnostics;"],
+      ["import {createMvpManualRuntime} from './mvp-manual-runtime.mjs';","const {createMvpManualRuntime}=Gas7MvpManual;"],
+      ["import {createR1AuthorityCodec} from './r1-authority-codec.mjs';","const {createR1AuthorityCodec}=Gas7R1Authority;"],
+      ["import {createGas7EffectState} from './gas7-effect-protocol.mjs';","const {createGas7EffectState}=Gas7EffectProtocol;"],
+      ["import {createGas7MasterProof,createGas7ProofPrimitives} from './gas7-master-proof.mjs';","const {createGas7MasterProof,createGas7ProofPrimitives}=Gas7MasterProof;"],
+      ["import {createGas7EnrollmentOffers} from './gas7-enrollment-offers.mjs';","const {createGas7EnrollmentOffers}=Gas7EnrollmentOffers;"],
+      ["import {createOnrezaManualControl} from './onreza-manual.mjs';","const {createOnrezaManualControl}=Gas7OnrezaManual;"]
+    ],['createMvpGasRuntime']);
+  const bridge='var GAS7_MVP_SOURCE = '+JSON.stringify(sourceSha)+';\n'+
+    'function gas7MvpRuntime_(){var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});var primitives=Gas7MasterProof.createGas7ProofPrimitives(Object.assign({Utilities:Utilities,nonceSeed:port.get("gas7.mvp.nonceSeed.v1")},AlchemistRsa.gas7ProofCrypto()));var b=Gas7MvpBindings.createGas7PrivateBindings({storePort:port,ScriptApp:ScriptApp,Drive:Drive,sourceSha:GAS7_MVP_SOURCE,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity,initialConfig:typeof AlchemistInitialConfig==="undefined"?null:AlchemistInitialConfig,primitives:primitives});return Gas7MvpRuntime.createMvpGasRuntime(Object.assign({},b,{Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:port,proofPrimitives:primitives,verifyGoogle:AlchemistJwt.verifyR1Identity,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity}));}\n'+
+    'function gas7MvpStatus_(r){try{return gas7MvpRuntime_().dispatch(r);}catch(_){return {ok:false,status:503,error:{code:"GAS7_BINDING_REQUIRED"}};}}\n';
+  // Legacy vendor is an IIFE: its KJUR/KEYUTIL are not GAS globals.
+  // Replace only the adapter return; keep the pinned upstream bytes unchanged.
+  const rsaTail="return {decode: b64utoutf8, verify: function (token, cert) {return KJUR.jws.JWS.verify(token, cert, ['RS256']);}};";
+  const rawVendor=read('../../google_apps_script/vendor/jsrsasign.js');
+  if(rawVendor.indexOf(rsaTail)<0||rawVendor.indexOf(rsaTail)!==rawVendor.lastIndexOf(rsaTail))fail('MVP_RSA_VENDOR_CONTEXT');
+  const vendor=rawVendor.replaceAll('SulfiRsa','AlchemistRsa').replace(rsaTail,
+    "return {decode:b64utoutf8,verify:function(token,cert){return KJUR.jws.JWS.verify(token,cert,['RS256']);},gas7ProofCrypto:function(){return {KJUR:KJUR,KEYUTIL:KEYUTIL};}};");
+  const files=[{name:'CoordinatorMvpBundle',type:'SERVER_JS',source:bundle+bridge},
+    {name:'RsaVendor',type:'SERVER_JS',source:vendor}];
+  return {sourceSha,profile:'gas7-mvp-overlay-v1',files,hashes:files.map(f=>({name:f.name,type:f.type,sha256:hash(f.source)}))};
+}
+
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
-  const out=resolve(process.argv[2]||'build/gas7-dormant'),candidate=process.argv[4]==='--passive'?buildPassive(process.argv[3]):buildDormant(process.argv[3]);
+  const out=resolve(process.argv[2]||'build/gas7-dormant'),candidate=process.argv[4]==='--mvp-overlay'?buildMvpOverlay(process.argv[3]):process.argv[4]==='--passive'?buildPassive(process.argv[3]):buildDormant(process.argv[3]);
   // Fail rather than reusing a directory with stale sources.
   mkdirSync(out,{recursive:false});mkdirSync(join(out,'source'));
   for(const f of candidate.files)writeFileSync(join(out,'source',f.name+(f.type==='JSON'?'.json':'.js')),f.source,{flag:'wx'});
   writeFileSync(join(out,'SOURCE_HASHES.json'),JSON.stringify({profile:candidate.profile,sourceSha:candidate.sourceSha,files:candidate.hashes},null,2)+'\n',{flag:'wx'});
-  console.log((candidate.profile==='gas7-dormant-v1'?'GAS7_DORMANT_BUILD_ONLY ':'GAS7_PASSIVE_BUILD_ONLY ')+candidate.sourceSha+'; no cloud access');
+  console.log((candidate.profile==='gas7-mvp-overlay-v1'?'GAS7_MVP_OVERLAY_BUILD_ONLY ':candidate.profile==='gas7-dormant-v1'?'GAS7_DORMANT_BUILD_ONLY ':'GAS7_PASSIVE_BUILD_ONLY ')+candidate.sourceSha+'; no cloud access');
 }
