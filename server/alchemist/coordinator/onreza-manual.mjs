@@ -84,17 +84,23 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
         fail('ONREZA_DELIVERY_UNKNOWN');
       total=v.total;
       for(const row of v.deployments){
-        if(!uuid(row?.id)||seen.has(row.id)||row.projectId!==p.projectId||typeof row.isPreview!=='boolean')
-          fail('ONREZA_DELIVERY_UNKNOWN');
-        seen.add(row.id);
-        if(row.isPreview)continue;
-        if(!uuid(row.environmentId)||!uuid(row.serviceId))fail('ONREZA_DELIVERY_UNKNOWN');
-        if(row.environmentId!==p.environmentId||!environmentWide&&row.serviceId!==p.serviceId)continue;
-        if(!sha(row.commitSha)||typeof row.isActive!=='boolean'||
+        if(!uuid(row?.id)||seen.has(row.id)||row.isPreview!==false||
+          !sha(row.commitSha)||typeof row.isActive!=='boolean'||
           !building.has(row.status)&&!settled.has(row.status))fail('ONREZA_DELIVERY_UNKNOWN');
-        if(building.has(row.status))fail('ONREZA_DELIVERY_IN_PROGRESS');
-        if(commitSha!==null&&row.commitSha===commitSha&&row.status==='LIVE'&&row.isActive)
-          fail('ONREZA_DELIVERY_ALREADY_LIVE');
+        seen.add(row.id);
+        const pending=building.has(row.status),sameLive=commitSha!==null&&
+          row.commitSha===commitSha&&row.status==='LIVE'&&row.isActive;
+        if(!pending&&!sameLive)continue;
+        // The project list deliberately omits project/environment/service IDs.
+        // Resolve only potentially conflicting rows through the existing
+        // read-only detail endpoint; never infer target from branch name.
+        const d=call('get','/v1/deployments/'+row.id,undefined,'read').value;
+        if(d?.id!==row.id||d.projectId!==p.projectId||d.isPreview!==false||
+          !uuid(d.environmentId)||!uuid(d.serviceId)||d.commitSha!==row.commitSha||
+          d.status!==row.status||d.isActive!==row.isActive)fail('ONREZA_DELIVERY_UNKNOWN');
+        if(d.environmentId!==p.environmentId||!environmentWide&&d.serviceId!==p.serviceId)continue;
+        if(pending)fail('ONREZA_DELIVERY_IN_PROGRESS');
+        if(sameLive)fail('ONREZA_DELIVERY_ALREADY_LIVE');
       }
       offset+=v.deployments.length;
       if(offset===total)break;
