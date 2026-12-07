@@ -117,6 +117,17 @@ class Gas7PassiveClient {
       _independent('gas7.recoveryConfirm',{'targetRef':targetRef,'intent':intent},includeProof:true);
   Future<Map<String,dynamic>> recoveryStatus(String requestId) =>
       _independent('gas7.recoveryStatus',{'targetRef':targetRef,'requestId':requestId});
+  Future<Map<String,dynamic>> pendingEnrollmentOffers() =>
+      _independent('gas7.enrollmentList',{'targetRef':targetRef});
+
+  /// Explicit owner/scoped-admin approval of one previously verified offer.
+  Future<Map<String,dynamic>> admitEnrollment({
+    required String offerId,required String offerDigest,
+    required String expectedDigest,required String requestId,
+  }) => _independent('gas7.enrollmentAdmit',{
+    'targetRef':targetRef,'offerId':offerId,'offerDigest':offerDigest,
+    'expectedDigest':expectedDigest,'requestId':requestId,
+  },includeProof:true);
   Future<Map<String,dynamic>> mutateAuthority({
     required String operation,required String requestId,required String expectedDigest,
     required Map<String,dynamic> request,
