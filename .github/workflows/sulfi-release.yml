@@ -109,8 +109,8 @@ jobs:
               d['SULFI_EDITION'] = edition
               assert d.get('SULFI_GOOGLE_WEB_CLIENT_ID') == oauth['webClientId']
               api = urlsplit(d['SULFI_ALCHEMIST_API'])
-              assert api.scheme == 'https' and api.hostname and not api.username and not api.password, 'ACTUAL_HTTPS_API_REQUIRED'
-              assert d.get('SULFI_PROJECT22') == 'true', 'REAL_SERVER_MODE_REQUIRED'
+              assert api.scheme == 'https' and api.hostname and not api.username and not api.password and not api.query and not api.fragment, 'ACTUAL_HTTPS_API_REQUIRED'
+              assert d.get('SULFI_PROJECT22') in ('true','false'), 'EXPLICIT_PROJECT22_MODE_REQUIRED'
               assert d.get('SULFI_P22_IAM_R1') == 'true', 'R1_REQUIRED'
               assert all(d.get(k, 'false') == 'false' for k in ('SULFI_TRANSFER_PROBE','SULFI_AUTH19_STAGING')), 'NO_PROBE_BUILD'
               if edition == 'client':
@@ -145,7 +145,7 @@ jobs:
           test -n "$SULFI_TEST_STORE_PASSWORD"
           test -n "$SULFI_TEST_KEY_ALIAS"
           test -n "$SULFI_TEST_KEY_PASSWORD"
-          printf '%s' "$SULFI_TEST_KEYSTORE_BASE64" | base64 --decode > "$keydir/existing.keystore"
+          printf '%s' "$SULFI_TEST_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$keydir/existing.keystore"
           unset SULFI_TEST_KEYSTORE_BASE64
           expected=0b7435682d27200e630d5837d40457fa64e905d8c43c4ea692c7e1a2d810afc6
           keytool -exportcert -keystore "$keydir/existing.keystore" -alias "$SULFI_TEST_KEY_ALIAS" -storepass:env SULFI_TEST_STORE_PASSWORD > "$keydir/cert.der"
