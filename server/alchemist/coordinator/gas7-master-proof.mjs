@@ -18,7 +18,7 @@ export function createGas7ProofPrimitives({Utilities,KJUR,KEYUTIL,nonceSeed}){
  const encode=b=>Utilities.base64EncodeWebSafe(b).replace(/=+$/,'');
  const seed=decode(nonceSeed);
  if(seed.length!==32||encode(seed)!==nonceSeed)fail('GAS7_PROOF_CONFIG');
- const hashBytes=s=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s);
+ const hashBytes=s=>typeof s==='string'?Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s,Utilities.Charset.UTF_8):Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,s);
  const hashHex=s=>bytesHex(hashBytes(s));
  const hashUrl=s=>encode(hashBytes(s));
  function mintOpaque(){
@@ -32,7 +32,10 @@ export function createGas7ProofPrimitives({Utilities,KJUR,KEYUTIL,nonceSeed}){
   if(typeof spki!=='string'||!/^[A-Za-z0-9_-]{1,683}$/.test(spki)||!sha(fingerprint))return null;
   const der=decode(spki);
   if(encode(der)!==spki||bytesHex(hashBytes(der))!==fingerprint)return null;
-  const key=KEYUTIL.getKey(bytesHex(der),null,'pkcs8pub');
+  // Match R1's canonical uncompressed P-256 SPKI, not another DER encoding.
+  const hex=bytesHex(der);
+  if(!/^3059301306072a8648ce3d020106082a8648ce3d03010703420004[0-9a-f]{128}$/.test(hex))return null;
+  const key=KEYUTIL.getKey(hex,null,'pkcs8pub');
   return key&&['secp256r1','prime256v1','P-256'].includes(key.curveName)?key:null;
  }
  function verifyKey(spki,fingerprint){try{return parseKey(spki,fingerprint)!==null;}catch{return false;}}
@@ -41,6 +44,19 @@ export function createGas7ProofPrimitives({Utilities,KJUR,KEYUTIL,nonceSeed}){
    if(typeof signature!=='string'||!/^[A-Za-z0-9_-]{11,108}$/.test(signature))return false;
    const key=parseKey(spki,fingerprint),sig=decode(signature);
    if(!key||encode(sig)!==signature||sig.length<8||sig.length>80)return false;
+   // Node R1 verifies a DER ECDSA signature. Require canonical two-INTEGER encoding.
+   const h=bytesHex(sig);
+   if(h.length<16||h.length>144||h.slice(0,2)!=='30'||parseInt(h.slice(2,4),16)*2!==h.length-4)return false;
+   let i=4;
+   for(let k=0;k<2;k++){
+    if(h.slice(i,i+2)!=='02')return false;
+    const n=parseInt(h.slice(i+2,i+4),16);i+=4;
+    if(!Number.isInteger(n)||n<1||n>33||i+2*n>h.length)return false;
+    const first=parseInt(h.slice(i,i+2),16),second=parseInt(h.slice(i+2,i+4),16);
+    if(first>=128||(n===33&&first!==0)||(n>1&&first===0&&second<128))return false;
+    i+=2*n;
+   }
+   if(i!==h.length)return false;
    const verifier=new KJUR.crypto.Signature({alg:'SHA256withECDSA'});
    verifier.init(key);verifier.updateString(transcript);
    return verifier.verify(bytesHex(sig))===true;

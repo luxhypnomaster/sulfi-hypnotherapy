@@ -106,9 +106,17 @@ export function buildMvpOverlay(sourceSha){
       ["import {createGas7EnrollmentOffers} from './gas7-enrollment-offers.mjs';","const {createGas7EnrollmentOffers}=Gas7EnrollmentOffers;"]
     ],['createMvpGasRuntime']);
   const bridge='var GAS7_MVP_SOURCE = '+JSON.stringify(sourceSha)+';\n'+
-    'function gas7MvpRuntime_(){if(typeof gas7MvpPrivateBindings_!=="function")throw Error("GAS7_BINDING_REQUIRED");var b=gas7MvpPrivateBindings_();if(!b||b.sourceSha!==GAS7_MVP_SOURCE)throw Error("GAS7_BINDING_REQUIRED");var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});return Gas7MvpRuntime.createMvpGasRuntime(Object.assign({},b,{Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:port,proofPrimitives:Gas7MasterProof.createGas7ProofPrimitives({Utilities:Utilities,KJUR:KJUR,KEYUTIL:KEYUTIL,nonceSeed:b.nonceSeed}),verifyGoogle:AlchemistJwt.verifyR1Identity,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity}));}\n'+
+    'function gas7MvpRuntime_(){if(typeof gas7MvpPrivateBindings_!=="function")throw Error("GAS7_BINDING_REQUIRED");var b=gas7MvpPrivateBindings_();if(!b||b.sourceSha!==GAS7_MVP_SOURCE)throw Error("GAS7_BINDING_REQUIRED");var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});return Gas7MvpRuntime.createMvpGasRuntime(Object.assign({},b,{Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:port,proofPrimitives:Gas7MasterProof.createGas7ProofPrimitives(Object.assign({Utilities:Utilities,nonceSeed:b.nonceSeed},AlchemistRsa.gas7ProofCrypto())),verifyGoogle:AlchemistJwt.verifyR1Identity,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity}));}\n'+
     'function gas7MvpStatus_(r){try{return gas7MvpRuntime_().dispatch(r);}catch(_){return {ok:false,status:503,error:{code:"GAS7_BINDING_REQUIRED"}};}}\n';
-  const files=[{name:'CoordinatorMvpBundle',type:'SERVER_JS',source:bundle+bridge}];
+  // Legacy vendor is an IIFE: its KJUR/KEYUTIL are not GAS globals.
+  // Replace only the adapter return; keep the pinned upstream bytes unchanged.
+  const rsaTail="return {decode: b64utoutf8, verify: function (token, cert) {return KJUR.jws.JWS.verify(token, cert, ['RS256']);}};";
+  const rawVendor=read('../../google_apps_script/vendor/jsrsasign.js');
+  if(rawVendor.indexOf(rsaTail)<0||rawVendor.indexOf(rsaTail)!==rawVendor.lastIndexOf(rsaTail))fail('MVP_RSA_VENDOR_CONTEXT');
+  const vendor=rawVendor.replaceAll('SulfiRsa','AlchemistRsa').replace(rsaTail,
+    "return {decode:b64utoutf8,verify:function(token,cert){return KJUR.jws.JWS.verify(token,cert,['RS256']);},gas7ProofCrypto:function(){return {KJUR:KJUR,KEYUTIL:KEYUTIL};}};");
+  const files=[{name:'CoordinatorMvpBundle',type:'SERVER_JS',source:bundle+bridge},
+    {name:'RsaVendor',type:'SERVER_JS',source:vendor}];
   return {sourceSha,profile:'gas7-mvp-overlay-v1',files,hashes:files.map(f=>({name:f.name,type:f.type,sha256:hash(f.source)}))};
 }
 
