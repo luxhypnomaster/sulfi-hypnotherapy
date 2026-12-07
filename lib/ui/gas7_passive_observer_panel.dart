@@ -116,7 +116,11 @@ class _Gas7ManualPanelState extends State<Gas7ManualPanel>{
   }
   Future<void> _confirm() async{
     final intent=_preview;if(intent==null||!current)return;
-    if(!await _ask('Ручное восстановление','Действие: ${intent['action']}\nВерсия: ${intent['commitSha']}\nПоколение: ${intent['expectedGeneration']}'))return;
+    final update=intent['action']=='release.update';
+    final details=update
+        ?'Ветка: ${intent['branch']}\nСейчас: ${intent['servingCommitSha']}\nУтверждённая версия: ${intent['commitSha']}\nОткат: ${intent['rollbackCommitSha']}\nПоколение: ${intent['expectedGeneration']}\nДанные сохраняются; сервер проверяет допуск и архив.'
+        :'Действие: ${intent['action']}\nВерсия: ${intent['commitSha']}\nПоколение: ${intent['expectedGeneration']}';
+    if(!await _ask(update?'Управляемое обновление Protocol22':'Ручное восстановление',details))return;
     if(!current)return;
     try{final result=await c.confirmRecovery(intent);if(current)setState(()=>_message='GAS7: ${result['state']}');}
     finally{if(current){_preview=null;await _load();}}
@@ -152,10 +156,17 @@ class _Gas7ManualPanelState extends State<Gas7ManualPanel>{
       const Text('AUTO OFF. Все действия требуют текущего подтверждения GAS7.'),
       if(!same||!_loaded)OutlinedButton(onPressed:_busy?null:()=>_run(_load),child:const Text('Прочитать локальную операцию')),
       if(p!=null)Text('Операция: ${p['intent']['requestId']} · ${p['state']}'),
-      if(p!=null)OutlinedButton(key:const Key('gas6-status'),onPressed:_busy?null:()=>_run(_status),child:const Text('Проверить состояние восстановления')),
+      if(p!=null)OutlinedButton(key:const Key('gas6-status'),onPressed:_busy?null:()=>_run(_status),child:const Text('Проверить состояние операции')),
       OutlinedButton(key:const Key('gas6-start'),onPressed:canPrepare?()=>_run(()=>_prepare('recovery.redeploy')):null,child:const Text('Подготовить перезапуск')),
       OutlinedButton(onPressed:canPrepare?()=>_run(()=>_prepare('recovery.activate-release')):null,child:const Text('Подготовить восстановление версии')),
+      if(c.releaseUpdateEnabled)
+        OutlinedButton(onPressed:canPrepare?()=>_run(()=>_prepare('release.update')):null,child:const Text('Подготовить обновление Protocol22')),
       if(preview!=null)...[
+        if(preview['action']=='release.update')...[
+          Text('Ветка: ${preview['branch']}'),
+          Text('Текущая версия: ${preview['servingCommitSha']}'),
+          Text('Версия отката: ${preview['rollbackCommitSha']}'),
+        ],
         Text('Версия: ${preview['commitSha']} · поколение: ${preview['expectedGeneration']}'),
         OutlinedButton(onPressed:_busy?null:()=>_run(_confirm),child:const Text('Подтвердить точное действие')),
       ],

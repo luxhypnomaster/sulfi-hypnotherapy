@@ -58,6 +58,11 @@ class Gas7PassiveClient {
   final AlchemistApi _api;
   final Database? _recoveryDb;
   bool get managed => _native!=null&&_recoveryDb!=null;
+  // RELEASE HOLD: compile-time enablement is not server admission. The
+  // exact release.update preview/confirm/status contract must be accepted
+  // by GAS7 and REL before setting this flag. Existing recovery is unchanged.
+  static const releaseBranch='release/protocol22';
+  bool get releaseUpdateEnabled=>managed&&const bool.fromEnvironment('SULFI_GAS7_RELEASE_UPDATE');
   static const _terminal={'PASS','FAIL','CANCELLED'};
   static String newRequestId() {
     final r=Random.secure(),b=List<int>.generate(16,(_)=>r.nextInt(256));
@@ -126,8 +131,31 @@ class Gas7PassiveClient {
     check();
     return result;
   }
-  Future<Map<String,dynamic>> previewRecovery(String action,String requestId) =>
-      _independent('gas7.recoveryPreview',{'targetRef':targetRef,'action':action,'requestId':requestId});
+  static bool _validSha(Object? x)=>x is String&&RegExp(r'^[a-f0-9]{40}$').hasMatch(x);
+  static bool _validUuid(Object? x)=>x is String&&RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$').hasMatch(x);
+  static bool _validRequestId(Object? x)=>x is String&&RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$').hasMatch(x);
+  void _validateIntent(Map<String,dynamic> frozen){
+    final update=frozen['action']=='release.update';
+    final keys={'action','requestId','projectId','environmentId','serviceId','expectedGeneration','commitSha','releaseId',
+      if(update)...{'branch','servingCommitSha','rollbackReleaseId','rollbackCommitSha'}};
+    if(frozen.keys.toSet().length!=keys.length||!frozen.keys.toSet().containsAll(keys)||
+      !const {'recovery.redeploy','recovery.activate-release','release.update'}.contains(frozen['action'])||
+      !_validRequestId(frozen['requestId'])||!_validSha(frozen['commitSha']))throw const FormatException('GAS7_INTENT_INVALID');
+    if(update&&(!releaseUpdateEnabled||frozen['branch']!=releaseBranch||frozen['releaseId']!=null||
+      !_validSha(frozen['servingCommitSha'])||frozen['servingCommitSha']==frozen['commitSha']||
+      !_validUuid(frozen['rollbackReleaseId'])||!_validSha(frozen['rollbackCommitSha'])||
+      !['projectId','environmentId','serviceId'].every((k)=>_validUuid(frozen[k]))||
+      frozen['expectedGeneration'] is! String||!RegExp(r'^(0|[1-9][0-9]{0,19})$').hasMatch(frozen['expectedGeneration'] as String)))
+      throw const FormatException('GAS7_RELEASE_INTENT_INVALID');
+  }
+  Future<Map<String,dynamic>> previewRecovery(String action,String requestId) async {
+    if(!const {'recovery.redeploy','recovery.activate-release','release.update'}.contains(action)||
+      action=='release.update'&&!releaseUpdateEnabled||!_validRequestId(requestId))throw const FormatException('GAS7_INTENT_INVALID');
+    final p=await _independent('gas7.recoveryPreview',{'targetRef':targetRef,'action':action,'requestId':requestId});
+    _validateIntent(p);
+    if(p['action']!=action||p['requestId']!=requestId)throw const FormatException('GAS7_INTENT_INVALID');
+    return p;
+  }
   String _recoveryKey(String owner)=>'gas7-recovery-'+contentDigest({'owner':owner,'targetRef':targetRef});
   String _boundOwner(){
     final owner=_ownerBinding?.call();
@@ -155,6 +183,24 @@ class Gas7PassiveClient {
   Future<void> _recordResult(String owner,Object fence,Map<String,dynamic> intent,Map<String,dynamic> result) async {
     if(result['targetRef']!=targetRef||result['requestId']!=intent['requestId']||
        result['action']!=intent['action']||result['state'] is! String)throw const FormatException('GAS7_RECEIPT_MISMATCH');
+    if(intent['action']=='release.update'){
+      // Existing recovery may report provider convergence only. A new
+      // version must not be terminal PASS until real application startup
+      // and exact serving readback, or terminal FAIL without rollback proof.
+      final state=result['state'],receipt=result['providerReceipt'],observation=result['observation'],rollback=result['rollbackReceipt'];
+      if(state=='PASS'&&(result['applicationReadiness']!='PASS'||receipt is! Map||
+        receipt['commitSha']!=intent['commitSha']||!_validUuid(receipt['operationId'])||
+        !_validUuid(receipt['deploymentId'])||observation is! Map||
+        observation['state']!='SERVING_CONFIRMED'||observation['operationId']!=receipt['operationId']||
+        observation['deploymentId']!=receipt['deploymentId']||observation['generation']!=receipt['generation']))
+        throw const FormatException('GAS7_RELEASE_READBACK_REQUIRED');
+      if(state=='FAIL'&&(result['applicationReadiness']!='ROLLBACK_PASS'||rollback is! Map||
+        rollback['releaseId']!=intent['rollbackReleaseId']||rollback['commitSha']!=intent['rollbackCommitSha']||
+        !_validUuid(rollback['deploymentId'])||!_validUuid(rollback['operationId'])))
+        throw const FormatException('GAS7_RELEASE_ROLLBACK_REQUIRED');
+      if(state=='CANCELLED'&&(receipt!=null||result['applicationReadiness']!='NOT_STARTED'))
+        throw const FormatException('GAS7_RELEASE_SETTLEMENT_REQUIRED');
+    }
     if(fence!=identityFence||owner!=_boundOwner())throw const FormatException('ACCOUNT_CHANGED');
     await _recoveryDb!.transaction((tx) async {
       final current=await _readPending(tx,owner);
@@ -171,11 +217,7 @@ class Gas7PassiveClient {
   Future<Map<String,dynamic>> confirmRecovery(Map<String,dynamic> intent) async {
     final owner=_boundOwner(),fence=identityFence;
     final frozen=Map<String,dynamic>.from(jsonDecode(jsonEncode(intent)) as Map);
-    const keys={'action','requestId','projectId','environmentId','serviceId','expectedGeneration','commitSha','releaseId'};
-    if(frozen.keys.toSet().length!=keys.length||!frozen.keys.toSet().containsAll(keys)||
-      !const {'recovery.redeploy','recovery.activate-release'}.contains(frozen['action'])||
-      frozen['requestId'] is! String||!RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$').hasMatch(frozen['requestId'] as String)||
-      frozen['commitSha'] is! String||!RegExp(r'^[0-9a-f]{40}$').hasMatch(frozen['commitSha'] as String))throw const FormatException('GAS7_INTENT_INVALID');
+    _validateIntent(frozen);
     final result=await _independent('gas7.recoveryConfirm',{'targetRef':targetRef,'intent':frozen},includeProof:true,beforeSend:() async {
       await _recoveryDb!.transaction((tx) async {
         if(fence!=identityFence||owner!=_boundOwner())throw const FormatException('ACCOUNT_CHANGED');
