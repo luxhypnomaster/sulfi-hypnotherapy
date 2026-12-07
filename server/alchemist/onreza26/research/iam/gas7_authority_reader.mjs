@@ -69,7 +69,9 @@ export function createGas7AuthorityReader({documentId,scope,epoch,readAccessToke
    await withFence(purpose,async floor=>{
     if(called||closed)err('IAM_REGISTRY_FENCE_REUSE');
     called=true;
-    const state={...await read(floor),active:true};
+    let verified;
+    try{verified=await read(floor);}catch(e){if(e&&typeof e==='object')e.gas7NoEffect=true;throw e;}
+    const state={...verified,active:true};
     if(closed)err('IAM_REGISTRY_FENCE_INCOMPLETE');
     try{
      result=await context.run(state,perform);completed=true;

@@ -12,6 +12,7 @@ import {RenewableCatalogRepository,RenewableTokenCodec} from './renewable_token.
 import {lockSecurityRevision} from './security_revision.mjs';
 import {createGas7AuthorityReader} from './gas7_authority_reader.mjs';
 import {createGas7R1Bindings} from './gas7_r1_bindings.mjs';
+import {createGas7EffectClient} from './gas7_effect_client.mjs';
 import {createStagingBackupConfig} from '../../adapters/backup_runtime.mjs';
 import {parseOwnerSubjects} from '../../adapters/google_identity.mjs';
 import {secret} from '../../core/security.mjs';
@@ -201,7 +202,8 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  const {scope,epoch}=authorityConfig;
  const ownerSubjects=[...parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS)];
  if(ownerSubjects.length!==1||authorityConfig.documentId!=='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4')err('IAM_MVP_AUTHORITY_CONFIG');
- const authority=createGas7AuthorityReader({...authorityConfig,...createGas7R1Bindings(ownerSubjects[0])});
+ const effect=createGas7EffectClient({...authorityConfig.effect,scope,epoch});
+ const authority=createGas7AuthorityReader({...authorityConfig,...createGas7R1Bindings(ownerSubjects[0]),withFence:effect.withFence});
  const config=createStagingBackupConfig(env,{pool,budget});
  const mediaKey=secret(env.P22_DRIVE_VAULT_KEY);
  const legacySessionKey=secret(env.P22_GOOGLE_SESSION_KEY);

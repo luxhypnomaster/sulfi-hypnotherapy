@@ -1,0 +1,79 @@
+import {randomUUID} from 'node:crypto';
+const fail=code=>{const e=new Error(code);e.code=code;e.status=503;throw e;};
+const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(x);
+const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const deniedCodes=new Set(['AUTH_REQUIRED','SESSION_REVOKED','IAM_ENROLLMENT_DENIED','IAM_PROOF_DENIED',
+ 'IAM_RESUME_DENIED','IAM_STEP_UP_REQUIRED','IAM_EXTERNAL_GRANT_DENIED','IAM_REQUEST_INVALID',
+ 'IAM_RATE_LIMITED','PUBLISH_DENIED','ADMIN_SCOPE_DENIED','SCOPE_DENIED','IAM_CONTENT_SECURITY_DENIED']);
+async function readReply(response){
+ if(response.status!==200||!response.body)fail('IAM_EFFECT_TRANSPORT_UNKNOWN');
+ const reader=response.body.getReader(),chunks=[];let n=0;
+ try{for(;;){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;
+  if(n>65536){await reader.cancel();fail('IAM_EFFECT_RESPONSE_LIMIT');}chunks.push(Buffer.from(value));}}
+ finally{reader.releaseLock();}
+ let v;try{v=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{fail('IAM_EFFECT_TRANSPORT_UNKNOWN');}
+ if(v?.ok!==true||v.status!==200||!v.result)fail(v?.error?.code==='COMMON_EFFECT_BUSY'?'IAM_EFFECT_BUSY':'IAM_EFFECT_NOT_ADMITTED');
+ return v.result;
+}
+// One authenticated P22 machine principal, no authority grant from its
+// credential. Fixed existing GAS7 /exec endpoint. No mutating retries.
+export function createGas7EffectClient({endpoint,targetRef,scope,epoch,principal,readCredential}){
+ if(typeof endpoint!=='string'||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(endpoint)||
+  ![targetRef,scope,epoch,principal].every(id)||typeof readCredential!=='function')fail('IAM_EFFECT_CONFIG');
+ async function invoke(operation,parameters){
+  const credential=await readCredential();
+  if(typeof credential!=='string'||credential.length>16384||!credential)fail('IAM_EFFECT_CREDENTIAL_REQUIRED');
+  const body=JSON.stringify({version:1,operation,credential,parameters:{targetRef,...parameters}});
+  let r;
+  try{
+   r=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','Cache-Control':'no-store'},
+    body,redirect:'manual',signal:AbortSignal.timeout(20000)});
+   // ContentService response redirect is a GET, not a resubmission. Never
+   // forward the credential, request body or authorization header.
+   if([302,303].includes(r.status)){
+    const u=new URL(r.headers.get('location')??'');
+    if(u.origin!=='https://script.googleusercontent.com'||u.username||u.password||u.pathname!=='/macros/echo')fail('IAM_EFFECT_REDIRECT_DENIED');
+    r=await fetch(u,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
+   }
+  }catch{fail('IAM_EFFECT_TRANSPORT_UNKNOWN');}
+  return readReply(r);
+ }
+ function binding(p){
+  if(p?.kind==='request'&&typeof p.path==='string'&&/^\/_iam\/r1\/[a-zA-Z0-9_/-]{1,180}$/.test(p.path))return 'request:'+p.path;
+  if(p?.kind==='startup')return 'startup';
+  if(p?.kind==='backup'&&['create','verify','restore-test','list'].includes(p.action))return 'backup:'+p.action;
+  fail('IAM_EFFECT_PURPOSE_DENIED');
+ }
+ function validClaim(c,operationId,b){
+  const f=c?.floor;
+  return exact(c,['operationId','targetRef','kind','principal','floor','binding'])&&c.operationId===operationId&&
+   c.targetRef===targetRef&&c.kind==='P22'&&c.principal===principal&&c.binding===b&&
+   exact(f,['scope','epoch','sequence','digest','operationId'])&&f.scope===scope&&f.epoch===epoch&&
+   Number.isSafeInteger(f.sequence)&&f.sequence>=1&&sha(f.digest)&&id(f.operationId);
+ }
+ async function withFence(purpose,perform){
+  const b=binding(purpose),operationId=randomUUID();
+  const claim=await invoke('gas7.effectClaim',{operationId,binding:b});
+  if(!validClaim(claim,operationId,b))fail('IAM_EFFECT_CLAIM_UNKNOWN');
+  let value,error,outcome='SETTLED';
+  try{value=await perform(claim.floor);}
+  catch(e){
+   error=e;
+   // Only a proven no-effect precondition or a narrowly classified local
+   // rejection can settle normally. Unknown remote/SQL commit errors HOLD.
+   if(e?.gas7NoEffect===true)outcome='NOT_STARTED';
+   else if(deniedCodes.has(e?.code)&&
+    (e?.gas7RollbackConfirmed===true||e?.gas7BeforeTransaction===true))outcome='DENIED';
+   else throw e;
+  }
+  const receiptId=operationId;
+  const receipt=await invoke('gas7.effectFinish',{claim,outcome,receiptId});
+  if(!exact(receipt,['claim','outcome','receiptId'])||!equal(receipt.claim,claim)||
+     receipt.outcome!==outcome||receipt.receiptId!==receiptId)fail('IAM_EFFECT_FINISH_UNKNOWN');
+  if(error)throw error;
+  return value;
+ }
+ return Object.freeze({withFence});
+}
