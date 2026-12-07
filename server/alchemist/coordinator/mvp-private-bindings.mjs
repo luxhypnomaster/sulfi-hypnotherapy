@@ -4,6 +4,8 @@
 const fail=code=>{throw Error(code);};
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(x);
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const git=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
+const gen=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.prototype.hasOwnProperty.call(v,x));
 const documentId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4',parentId='0ABrLaZRM6rT6Uk9PVA';
@@ -87,6 +89,40 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
     o.sha256Checksum!==r.sha256||String(o.size)!==String(r.bytes))return null;
   return {targetRef,verified:true,state:'PASS',observedAt:b.observedAt,validUntil:b.validUntil};
  }
+ function authorizeDeploy({credential,current,operationId,binding,phase}){
+  if(!initialConfig||initialConfig.ownerSubject!==owner||!initialConfig.ciAudience||
+    verifyMachineIdentity(credential,owner,initialConfig.ciAudience)!==owner)fail('DEPLOY_IDENTITY_DENIED');
+  const account=current.record.authority.accounts.find(x=>x.subject===owner&&x.role==='OWNER');
+  if(!account||account.blocked)fail('DEPLOY_IDENTITY_DENIED');
+  const v=property('gas7.mvp.deployAdmission.v1'),old=v?.previous;
+  if(!exact(v,['version','sourceSha','targetRef','scope','epoch','operationId','commitSha','authorityDigest','previous','backupReceiptDigest','drainEvidenceRef','deliveryEvidenceRef'])||
+    v.version!==1||v.sourceSha!==sourceSha||v.targetRef!==p.targetRef||v.scope!==a.scope||v.epoch!==a.epoch||
+    !id(v.operationId)||v.operationId!==operationId||!git(v.commitSha)||binding!=='deploy:'+v.commitSha||
+    !sha(v.authorityDigest)||!sha(v.backupReceiptDigest)||![v.drainEvidenceRef,v.deliveryEvidenceRef].every(id)||
+    !exact(old,['deploymentId','releaseId','generation','commitSha'])||!uuid(old.deploymentId)||!uuid(old.releaseId)||
+    !gen(old.generation)||!git(old.commitSha))fail('DEPLOY_ADMISSION_REQUIRED');
+  if(phase==='CLAIM'){
+    // Exact current head, actual pre-update encrypted backup readback, old
+    // writer drain and exclusive authorized GitHub delivery evidence.
+    const raw=storePort.get('gas7.mvp.backupReceipt.v1');
+    if(current.digest!==v.authorityDigest||typeof raw!=='string'||storePort.sha256(raw)!==v.backupReceiptDigest||
+       readVerifiedBackupStatus({targetRef:p.targetRef,now:clock()})?.state!=='PASS')fail('DEPLOY_BACKUP_REQUIRED');
+  }
+  return {...v,principal:owner};
+ }
+ function readDeploySettlement(pin,{outcome,receiptId}){
+  const v=property('gas7.mvp.deploySettlement.v1'),d=v?.delivery,r=v?.rollback;
+  const validDelivery=x=>exact(x,['operationId','deploymentId','releaseId','generation','commitSha'])&&
+    uuid(x.operationId)&&uuid(x.deploymentId)&&uuid(x.releaseId)&&gen(x.generation)&&git(x.commitSha);
+  if(!exact(v,['version','sourceSha','targetRef','operationId','outcome','receiptId','delivery','deliveryEvidenceRef','rollback','rollbackEvidenceRef'])||
+    v.version!==1||v.sourceSha!==sourceSha||v.targetRef!==p.targetRef||v.operationId!==pin.operationId||
+    !['PASS','FAIL'].includes(outcome)||v.outcome!==outcome||!id(receiptId)||v.receiptId!==receiptId||
+    v.deliveryEvidenceRef!==pin.deliveryEvidenceRef||!validDelivery(d)||d.commitSha!==pin.commitSha||
+    (outcome==='PASS'?(r!==null||v.rollbackEvidenceRef!==null):
+      (!validDelivery(r)||!id(v.rollbackEvidenceRef)||r.deploymentId!==pin.previous.deploymentId||
+       r.releaseId!==pin.previous.releaseId||r.commitSha!==pin.previous.commitSha)))fail('DEPLOY_SETTLEMENT_REQUIRED');
+  return v;
+ }
  return Object.freeze({sourceSha,profile:p,admitBootstrap,readProviderCredential,admitProviderRead,readVerifiedBackupStatus,
-   manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
+   authorizeDeploy,readDeploySettlement,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
 }

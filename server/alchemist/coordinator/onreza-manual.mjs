@@ -136,5 +136,11 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
         ['FAILED','CANCELLED'].includes(d.status)?'PROVIDER_FAILED':'IN_PROGRESS',
       applicationReadiness:'NOT_ATTESTED'};
   }
-  return {serving,preview,dispatch,observe};
+  // Trusted protected delivery/reconciliation readback only. No write permit.
+  function inspectDelivery(deploymentId,commitSha){
+    checkService(false);
+    const s=serving(),d=exactDeployment(deploymentId,commitSha);
+    return {serving:s,deployment:d};
+  }
+  return {serving,preview,dispatch,observe,inspectDelivery};
 }

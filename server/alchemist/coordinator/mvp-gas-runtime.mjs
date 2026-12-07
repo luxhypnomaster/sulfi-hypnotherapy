@@ -10,13 +10,14 @@ import {createR1AuthorityCodec} from './r1-authority-codec.mjs';
 import {createGas7EffectState} from './gas7-effect-protocol.mjs';
 import {createGas7MasterProof,createGas7ProofPrimitives} from './gas7-master-proof.mjs';
 import {createGas7EnrollmentOffers} from './gas7-enrollment-offers.mjs';
+import {createOnrezaManualControl} from './onreza-manual.mjs';
 const documentId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4';
 const parentId='0ABrLaZRM6rT6Uk9PVA';
 const fail=code=>{throw Error(code);};
 const unavailable=()=>({ok:false,status:503,error:{code:'GAS7_BINDING_REQUIRED'}});
 export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profile,
   admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
-  readProviderCredential,admitProviderRead,readVerifiedBackupStatus,manualBindings,clock=()=>Date.now()}){
+  readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,readDeploySettlement,manualBindings,clock=()=>Date.now()}){
   if(profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
     profile.authority?.parentId!==parentId||typeof verifyMachineIdentity!=='function'||
     typeof readProviderCredential!=='function'||typeof admitProviderRead!=='function'||
@@ -190,6 +191,71 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     readManualCredential:manualBindings.readManualCredential,
     authorizeOwner:x=>checkedActor(x.current,authorizeManual(x)),claimCommonEffect,
     assertCommonEffect,finalizeCommonEffect});
+  // Reuse the native provider's exact read-only target/source verification.
+  // This inspector cannot dispatch an ONREZA mutation.
+  const deliveryInspector=createOnrezaManualControl({UrlFetchApp,profile:profile.provider,
+    readCredential:kind=>kind==='read'?readProviderCredential()?.token??null:null,admitEffect:()=>false,clock});
+  const greater=(x,y)=>typeof x==='string'&&typeof y==='string'&&(x.length>y.length||x.length===y.length&&x>y);
+  function confirmServing(actual,want){
+    const s=actual.serving,d=actual.deployment;
+    return s.converged===true&&s.deploymentId===want.deploymentId&&s.observedReleaseId===want.releaseId&&
+      s.desiredReleaseId===want.releaseId&&s.generation===want.generation&&d.status==='LIVE'&&
+      d.commitSha===want.commitSha&&(!want.operationId||s.operationId===want.operationId);
+  }
+  function deployClaim(q,credential){
+    if(typeof authorizeDeploy!=='function')fail('DEPLOY_BINDING_REQUIRED');
+    return authority.withCurrent(current=>{
+      const pin=authorizeDeploy({credential,current,operationId:q.operationId,binding:q.binding,phase:'CLAIM'});
+      effect.assertIdle();
+      const old=deliveryInspector.inspectDelivery(pin.previous.deploymentId,pin.previous.commitSha);
+      if(!confirmServing(old,pin.previous))fail('DEPLOY_PREVIOUS_RELEASE_CHANGED');
+      return effect.claim(current,{operationId:pin.operationId,kind:'DEPLOY',principal:pin.principal,binding:q.binding});
+    });
+  }
+  function deployFinish(q,credential){
+    if(typeof authorizeDeploy!=='function'||typeof readDeploySettlement!=='function')fail('DEPLOY_BINDING_REQUIRED');
+    return authority.withCurrent(current=>{
+      const c=q.claim,pin=authorizeDeploy({credential,current,operationId:c.operationId,binding:c.binding,phase:'FINISH'});
+      if(c.kind!=='DEPLOY'||c.principal!==pin.principal||c.floor?.digest!==pin.authorityDigest)fail('DEPLOY_IDENTITY_DENIED');
+      // Exact already-persisted terminal receipt is a readback, not a new effect.
+      const last=effect.read().last;
+      if(last&&canonical(last)===canonical({claim:c,outcome:q.outcome,receiptId:q.receiptId}))return last;
+      effect.assertClaim(current,c);
+      const proof=readDeploySettlement(pin,{outcome:q.outcome,receiptId:q.receiptId});
+      const d=proof.delivery;
+      if(!greater(d.generation,pin.previous.generation))fail('DEPLOY_GENERATION_MISMATCH');
+      const observed=deliveryInspector.inspectDelivery(d.deploymentId,d.commitSha);
+      if(q.outcome==='PASS'){
+        if(!confirmServing(observed,d))fail('DEPLOY_READBACK_UNCONFIRMED');
+      }else{
+        // Fail closed until actual terminal candidate + exact prior release
+        // rollback readback; no automatic recovery or release by timeout.
+        if(!['FAILED','CANCELLED'].includes(observed.deployment.status)||
+          !greater(proof.rollback.generation,d.generation)||
+          !confirmServing(deliveryInspector.inspectDelivery(proof.rollback.deploymentId,proof.rollback.commitSha),proof.rollback))
+          fail('DEPLOY_ROLLBACK_UNCONFIRMED');
+      }
+      return effect.finish(current,c,{outcome:q.outcome,receiptId:q.receiptId});
+    });
+  }
+  function effectStatus(q,credential){
+    return authority.withCurrent(current=>{
+      const s=effect.read(),records=[s.active,s.startup?.claim,s.last?.claim,s.startupLast?.claim];
+      const c=records.find(x=>x?.operationId===q.operationId);
+      if(!c)fail('COMMON_EFFECT_STATUS_UNKNOWN');
+      if(c.kind==='P22'){
+        const principal=verifyMachineIdentity(credential,profile.effectMachineSubject,profile.effectMachineAudience);
+        if(principal!==profile.effectMachineSubject||c.principal!==principal)fail('AUTHORITY_ACTOR_DENIED');
+      }else if(c.kind==='DEPLOY'){
+        if(typeof authorizeDeploy!=='function')fail('DEPLOY_BINDING_REQUIRED');
+        const pin=authorizeDeploy({credential,current,operationId:c.operationId,binding:c.binding,phase:'STATUS'});
+        if(c.principal!==pin.principal)fail('DEPLOY_IDENTITY_DENIED');
+      }else fail('AUTHORITY_ACTOR_DENIED');
+      const last=s.last?.claim.operationId===c.operationId?s.last:
+        s.startupLast?.claim.operationId===c.operationId?{claim:s.startupLast.claim,outcome:s.startupLast.outcome,receiptId:s.startupLast.receiptId}:null;
+      return {claim:c,state:last?'SETTLED':'ACTIVE',receipt:last};
+    });
+  }
   function dispatch(request){
     if(request?.operation==='gas7.status')return status(request);
     const denied=()=>({ok:false,status:403,error:{code:'GAS7_OPERATION_DENIED'}});
@@ -210,15 +276,20 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       else if(request.operation==='gas7.masterChallenge'&&exact(q,['targetRef','uid','iid','actionHash']))
         result=authority.withCurrent(current=>proofPort.issue(current,q));
       else if(request.operation==='gas7.effectClaim'&&exact(q,['targetRef','operationId','binding'])){
+        if(typeof q.binding==='string'&&/^deploy:[a-f0-9]{40}$/.test(q.binding))
+          return {ok:true,status:200,result:deployClaim(q,request.credential)};
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
         if(principal!==profile.effectMachineSubject||typeof q.binding!=='string'||
           !/^(startup|request:\/_iam\/r1\/[a-zA-Z0-9_/-]{1,180}|backup:(create|verify|restore-test|list))$/.test(q.binding))return denied();
         result=authority.withCurrent(current=>effect.claim(current,{operationId:q.operationId,kind:'P22',principal,binding:q.binding}));
       }else if(request.operation==='gas7.effectFinish'&&exact(q,['targetRef','claim','outcome','receiptId'])){
+        if(q.claim?.kind==='DEPLOY')return {ok:true,status:200,result:deployFinish(q,request.credential)};
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
         if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||q.claim?.kind!=='P22')return denied();
         result=authority.withCurrent(current=>effect.finish(current,q.claim,{outcome:q.outcome,receiptId:q.receiptId}));
-      }else if(request.operation==='gas7.enrollmentOffer'&&exact(q,['targetRef','claim','offer'])){
+      }else if(request.operation==='gas7.effectStatus'&&exact(q,['targetRef','operationId']))
+        result=effectStatus(q,request.credential);
+      else if(request.operation==='gas7.enrollmentOffer'&&exact(q,['targetRef','claim','offer'])){
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
         if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||
           q.claim?.kind!=='P22'||q.claim.binding!=='request:/_iam/r1/enroll/complete')return denied();
