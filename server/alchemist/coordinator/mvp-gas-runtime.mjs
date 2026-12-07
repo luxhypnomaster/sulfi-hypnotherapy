@@ -36,7 +36,8 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     const op=phase==='PREVIEW'?'gas7.recoveryPreview':phase==='STATUS'?'gas7.recoveryStatus':'gas7.recoveryConfirm';
     const request=phase==='PREVIEW'?{targetRef:profile.targetRef,action:a.action,requestId:a.requestId}:
       phase==='STATUS'?{targetRef:profile.targetRef,requestId:a.requestId}:{targetRef:profile.targetRef,intent:a};
-    if(phase==='QUEUE_INITIALIZE')fail('MANUAL_QUEUE_PRIVATE_BOOTSTRAP_REQUIRED');
+    if(phase==='QUEUE_INITIALIZE')return proofPort.verify({current,credential:proof.credential,stepUp:proof.stepUp,
+      action:action('gas7.queueInitialize',{targetRef:profile.targetRef}),consume:true});
     return proofPort.verify({current,credential:proof.credential,stepUp:proof.stepUp,
       action:action(op,request),consume:phase!=='CONFIRM_PREPARE'});
   }
@@ -50,7 +51,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       effect.assertClaim(current,claim.claim);
   }
   function finalizeCommonEffect({current,job,observation,receipt}){
-    const claim=effect.read().active??effect.read().last?.claim;
+    const state=effect.read(),claim=state.active?.operationId===job.request.requestId?state.active:state.last?.claim;
     if(!claim||claim.kind!=='MANUAL'||claim.operationId!==job.request.requestId||claim.principal!==job.principalRef||
       claim.binding!=='manual:'+job.id+':'+job.fence||receipt.jobId!==job.id||receipt.fence!==job.fence||
       receipt.runRef!==job.runRef||receipt.final!==true||

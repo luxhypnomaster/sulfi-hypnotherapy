@@ -53,7 +53,7 @@ export function createPassiveGasRuntime({targetRef,environmentId,clock=()=>Date.
   // Scheduler is internal only; no public operation may call tick.
   function scheduledTick(){return storePort.withLock(()=>observer.tick());}
   function status(request){
-    if(!request||request.version!==1||request.operation!=="gas7.status"||Object.keys(request).some(k=>!["version","operation","credential","parameters","traceId"].includes(k))||("traceId" in request&&(typeof request.traceId!=="string"||! /^[a-f0-9]{32}$/.test(request.traceId)))||typeof request.credential!=="string"||request.credential.length<1||request.credential.length>8192||!request.parameters||Array.isArray(request.parameters)||request.parameters.targetRef!==targetRef||Object.keys(request.parameters).length!==1)return {ok:false,status:403,error:{code:"OBSERVER_ACCESS_DENIED"}};
+    if(!request||request.version!==1||request.operation!=="gas7.status"||Object.keys(request).some(k=>!["version","operation","credential","parameters","traceId"].includes(k))||("traceId" in request&&(typeof request.traceId!=="string"||! /^[a-f0-9]{32}$/.test(request.traceId)))||typeof request.credential!=="string"||request.credential.length<1||request.credential.length>32768||!request.parameters||Array.isArray(request.parameters)||request.parameters.targetRef!==targetRef||Object.keys(request.parameters).length!==1)return {ok:false,status:403,error:{code:"OBSERVER_ACCESS_DENIED"}};
     try{return {ok:true,status:200,result:reader.read(request.credential)};}
     catch(e){return e?.message==="OBSERVER_ACCESS_DENIED"?{ok:false,status:403,error:{code:"OBSERVER_ACCESS_DENIED"}}:{ok:false,status:503,error:{code:"OBSERVER_UNAVAILABLE"}};}
   }
