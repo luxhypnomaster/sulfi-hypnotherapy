@@ -16,7 +16,7 @@ class Gas7PassiveClient {
     required this.identityScope,
     required this.identityEpoch,
     required Future<String?> Function() currentCredential,
-  }) : _endpoint=endpoint,_native=null,_ownerBinding=null,_recoveryDb=null,_api = AlchemistApi(
+  }) : _endpoint=endpoint,_native=null,_ownerBinding=null,_recoveryDb=null,_prepareArchive=null,_api = AlchemistApi(
     endpoint,
     identityScope: identityScope,
     identityEpoch: identityEpoch,
@@ -44,7 +44,8 @@ class Gas7PassiveClient {
     required P22NativeCredentials credentials,
     required String? Function() ownerBinding,
     Database? recoveryDatabase,
-  }) : _endpoint=endpoint,_native=credentials,_ownerBinding=ownerBinding,_recoveryDb=recoveryDatabase,
+    Future<Map<String,dynamic>> Function(String,String)? prepareArchive,
+  }) : _endpoint=endpoint,_native=credentials,_ownerBinding=ownerBinding,_recoveryDb=recoveryDatabase,_prepareArchive=prepareArchive,
       _api=AlchemistApi(endpoint,identityScope:identityScope,
         identityEpoch:identityEpoch,maxAttempts:1,callTimeout:const Duration(seconds:15)) {
     if(!RegExp(r'^https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec$').hasMatch(endpoint.toString())||
@@ -57,12 +58,13 @@ class Gas7PassiveClient {
   final String? Function()? _ownerBinding;
   final AlchemistApi _api;
   final Database? _recoveryDb;
+  final Future<Map<String,dynamic>> Function(String,String)? _prepareArchive;
   bool get managed => _native!=null&&_recoveryDb!=null;
   // RELEASE HOLD: compile-time enablement is not server admission. The
   // exact release.update preview/confirm/status contract must be accepted
   // by GAS7 and REL before setting this flag. Existing recovery is unchanged.
   static const releaseBranch='release/protocol22';
-  bool get releaseUpdateEnabled=>managed&&const bool.fromEnvironment('SULFI_GAS7_RELEASE_UPDATE');
+  bool get releaseUpdateEnabled=>managed&&_prepareArchive!=null&&const bool.fromEnvironment('SULFI_GAS7_RELEASE_UPDATE');
   static const _terminal={'PASS','FAIL','CANCELLED'};
   static String newRequestId() {
     final r=Random.secure(),b=List<int>.generate(16,(_)=>r.nextInt(256));
@@ -144,6 +146,24 @@ class Gas7PassiveClient {
       !['projectId','environmentId','serviceId'].every((k)=>_validUuid(frozen[k]))||
       frozen['expectedGeneration'] is! String||!RegExp(r'^(0|[1-9][0-9]{0,19})$').hasMatch(frozen['expectedGeneration'] as String)))
       throw const FormatException('GAS7_RELEASE_INTENT_INVALID');
+  }
+  Future<Map<String,dynamic>> releasePreparationStatus() async {
+    if(!releaseUpdateEnabled)throw const FormatException('GAS7_RELEASE_PREPARATION_DISABLED');
+    final r=await _independent('gas7.releasePreparationStatus',{'targetRef':targetRef});
+    if(!const {'NEEDS_ARCHIVE','PREPARED','IN_PROGRESS'}.contains(r['state'])||
+       !_validRequestId(r['operationId'])||!_validSha(r['commitSha'])||
+       r['validUntil'] is! int||r['validUntil']<=DateTime.now().millisecondsSinceEpoch||
+       r['previous'] is! Map||!_validSha(r['previous']['commitSha']))throw const FormatException('GAS7_RELEASE_PREPARATION_INVALID');
+    return r;
+  }
+  Future<void> prepareReleaseArchive(Map<String,dynamic> draft) async {
+    if(!releaseUpdateEnabled||draft['state']!='NEEDS_ARCHIVE'||!_validRequestId(draft['operationId'])||!_validSha(draft['commitSha']))
+      throw const FormatException('GAS7_RELEASE_PREPARATION_INVALID');
+    final fence=identityFence,owner=_boundOwner();
+    final result=await _prepareArchive!(draft['operationId'] as String,draft['commitSha'] as String);
+    if(fence!=identityFence||owner!=_boundOwner()||result['state']!='PREPARED'||
+       result['operationId']!=draft['operationId']||result['commitSha']!=draft['commitSha'])
+      throw const FormatException('GAS7_RELEASE_PREPARATION_UNKNOWN');
   }
   Future<Map<String,dynamic>> previewRecovery(String action,String? requestId) async {
     if(!const {'recovery.redeploy','recovery.activate-release','release.update'}.contains(action)||

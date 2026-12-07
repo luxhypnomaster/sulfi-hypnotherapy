@@ -103,6 +103,22 @@ class _Gas7ManualPanelState extends State<Gas7ManualPanel>{
   @override
   void initState(){super.initState();WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_run(_load);});}
   Future<void> _prepare(String action) async{
+    if(action=='release.update'){
+      final draft=await c.releasePreparationStatus();
+      if(!current)return;
+      if(draft['state']=='IN_PROGRESS'){
+        setState(()=>_message='GAS7: подготовка выполняется или её результат пока неизвестен. Проверьте состояние повторно.');
+        return;
+      }
+      if(draft['state']=='NEEDS_ARCHIVE'){
+        if(!await _ask('Резервирование перед обновлением','Версия: ${draft['commitSha']}\nСоздать и проверить резервную копию. Развёртывание не запускается.'))return;
+        if(!current)return;
+        await c.prepareReleaseArchive(draft);
+        if(!current)return;
+        setState(()=>_message='Архив подготовлен. Повторно откройте подготовку обновления для независимого чтения допуска.');
+        return;
+      }
+    }
     final p=await c.previewRecovery(action,action=='release.update'?null:Gas7PassiveClient.newRequestId());
     if(current)setState(()=>_preview=p);
   }

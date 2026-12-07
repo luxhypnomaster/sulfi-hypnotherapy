@@ -41,13 +41,18 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
  const ownerSubjects=[...parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS)];
  if(ownerSubjects.length!==1||ownerSubjects.includes(p.readerSubject)||ownerSubjects.includes(p.machineSubject))
   fail('IAM_MVP_DISTINCT_IDENTITY_REQUIRED');
- const receipt=p.backupReceipt,now=Date.now();
+ // Retain the old profile field for shape compatibility only. The current
+ // receipt is supplied by GAS7 under the authenticated startup claim.
+ function validateReceipt(receipt){
+ const now=Date.now();
  if(!exact(receipt,['version','targetRef','scope','epoch','folderId','backupId','reference','ledgerRef','readbackRef','rollbackRef','observedAt','validUntil'])||
   receipt.version!==1||receipt.targetRef!==p.targetRef||receipt.scope!==p.scope||receipt.epoch!==p.epoch||
   receipt.folderId!==folderId||!id(receipt.backupId)||!validRef(receipt.reference)||
   ![receipt.ledgerRef,receipt.readbackRef,receipt.rollbackRef].every(id)||
   !Number.isSafeInteger(receipt.observedAt)||receipt.observedAt>now||
   !Number.isSafeInteger(receipt.validUntil)||receipt.validUntil<=now)fail('IAM_MVP_BACKUP_RECEIPT_REQUIRED');
+ return receipt;
+ }
  await access(p.javaPath,constants.X_OK);await access(p.classpath,constants.R_OK);
  const readerCredentials=json(env,'P22_GAS7_READER_CREDENTIAL_JSON');
  const machineCredentials=json(env,'P22_GAS7_WORKLOAD_CREDENTIAL_JSON');
@@ -101,7 +106,9 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
  // plus the existing durable ledger, not a second registry or signer.
  const publishArchive=async proof=>await verifyArchive(proof);
  const r1={mode:'CONTROLLED',scope:p.scope,epoch:p.epoch,ownerSubjects,verifyArchive};
- async function verifyStartup({client,database,scope,epoch,revision,registerDigest,registryHead}){
+ async function verifyStartup({client,database,scope,epoch,revision,registerDigest,registryHead,currentBackup}){
+  if(!['MASTER_NATIVE','PROTECTED'].includes(currentBackup?.mode))fail('IAM_MVP_BACKUP_RECEIPT_REQUIRED');
+  const receipt=validateReceipt(currentBackup.receipt);
   if(database!==expectedDatabase||scope!==p.scope||epoch!==p.epoch||
    registryHead?.scope!==scope||registryHead?.epoch!==epoch||registryHead?.digest!==registerDigest||
    !sha(registerDigest)||receipt.validUntil<=Date.now())fail('IAM_MVP_STARTUP_PROOF_REQUIRED');
@@ -109,6 +116,18 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
   // both outside SQL; rollback/readback refs from protected executor only.
   const ledger=await config.ledger.readExisting(),record=ledger.records[receipt.backupId];
   if(!record||record.integrity?.status!=='PASS'||!equal(record.reference,receipt.reference))fail('IAM_MVP_BACKUP_LEDGER_REQUIRED');
+  if(currentBackup.mode==='MASTER_NATIVE'){
+   const matches=Object.values(ledger.commands??{}).filter(c=>c.releaseEvidence?.operationId===currentBackup.operationId);
+   if(matches.length!==1)fail('IAM_MVP_BACKUP_LEDGER_REQUIRED');
+   const command=matches[0],{readbackRef,ledgerRecord,...proof}=command.releaseEvidence;
+   if(proof.version!==1||proof.backupId!==receipt.backupId||proof.observedAt!==receipt.observedAt||
+    proof.ledgerRef!==receipt.ledgerRef||readbackRef!==receipt.readbackRef||digest(proof)!==readbackRef||
+    digest(ledgerRecord)!==receipt.ledgerRef||!equal(proof.reference,receipt.reference)||
+    proof.claim?.floor?.digest!==registerDigest||proof.claim?.binding!=='request:/_iam/r1/p22/admin/release-prepare'||
+    !equal(ledgerRecord.reference,record.reference)||!equal(ledgerRecord.blobs,record.blobs)||
+    !equal(ledgerRecord.schemas,record.schemas)||!equal(ledgerRecord.command,{fingerprint:command.fingerprint,status:command.status,result:command.result}))
+     fail('IAM_MVP_BACKUP_LEDGER_REQUIRED');
+  }
   const backup=await openReference(receipt.reference,receipt.backupId);
   if(backup.format==='p22-postgres-r1'&&
    (backup.roleArchive?.scope!==scope||backup.roleArchive?.epoch!==epoch))fail('IAM_MVP_ARCHIVE_SCOPE');

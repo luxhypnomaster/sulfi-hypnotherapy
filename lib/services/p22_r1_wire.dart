@@ -34,7 +34,7 @@ class P22R1Wire {
     'catalog/metadata-batch-apply', 'course/publish', 'course/publish-v2',
     'content/v2/upload-plan', 'content/v2/prepare', 'content/v2/publish',
     'admin/catalog-rebuild', 'admin/catalog-integrity', 'admin/incident-ack',
-    'admin/contact-ack', 'ratings/v1/epoch',
+    'admin/contact-ack', 'ratings/v1/epoch', 'admin/release-prepare',
   };
   static const _ordinary = {
     'catalog/metadata-preview', 'catalog/metadata-batch-preview',

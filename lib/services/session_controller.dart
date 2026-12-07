@@ -135,6 +135,11 @@ class SessionController extends ChangeNotifier {
       identityScope:()=>transferOwner??'',identityEpoch:()=>api.identityGeneration,
       credentials:P22NativeCredentials(api.base.toString()),ownerBinding:()=>transferOwner,
       recoveryDatabase:capsules?.database,
+      prepareArchive:(operationId,commitSha) async {
+        final client=_p22;
+        if(!allowed()||client==null)throw const FormatException('GAS7_RELEASE_PREPARATION_DISABLED');
+        return client.prepareReleaseArchive(operationId,commitSha);
+      },
     ));
   }
   final bool backgroundWorker;

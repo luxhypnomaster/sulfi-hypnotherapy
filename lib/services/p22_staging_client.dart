@@ -247,7 +247,8 @@ class P22StagingClient implements CatalogSnapshotTransport {
     );
   }
 
-  static Duration _timeout(String route) => route == 'capsules/v2/run' ||
+  static Duration _timeout(String route) => route == '/_iam/r1/p22/admin/release-prepare' ||
+      route == 'capsules/v2/run' ||
       route == '/_iam/r1/p22/capsules/v2/run'
       ? const Duration(seconds: 135)
       : const Duration(seconds: 20);
@@ -394,7 +395,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
         : parameters;
     final wire = r1Enabled ? P22R1Wire.resolve(route, request,
         transferDirection: transferDirection) : null;
-    final minValidityMs = route == 'capsules/v2/run' ? 140000 : 5000;
+    final minValidityMs = const {'capsules/v2/run','admin/release-prepare'}.contains(route) ? 140000 : 5000;
     var current = _session;
     if (current == null ||
         current.expires <= _clock().millisecondsSinceEpoch +
@@ -947,6 +948,12 @@ class P22StagingClient implements CatalogSnapshotTransport {
       await tx.delete('app_settings',where:'name=?',whereArgs:[pinKey]);check();
     });
     return result;
+  }
+
+  Future<Map<String,dynamic>> prepareReleaseArchive(String operationId,String commitSha) {
+    if(!r1Enabled||_r1Product!='MASTER'||!const bool.fromEnvironment('SULFI_GAS7_RELEASE_UPDATE'))
+      throw const FormatException('GAS7_RELEASE_PREPARATION_DISABLED');
+    return _authorized('admin/release-prepare',{'operationId':operationId,'commitSha':commitSha},retry401:false);
   }
 
   Future<P22BackupOverview> backupOverview() async => (await backupReadback()).overview;
