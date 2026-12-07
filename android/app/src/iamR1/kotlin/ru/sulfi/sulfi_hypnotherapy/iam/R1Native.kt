@@ -184,7 +184,17 @@ object R1Native {
             conn.setFixedLengthStreamingMode(payload.size)
             conn.outputStream.use { it.write(payload) }
             val status=conn.responseCode
-            if(status!=200)throw Fault(if(status in 401..403) "IAM_R1_DENIED" else "IAM_R1_UNAVAILABLE")
+            if(status!=200){
+                if(status==409){
+                    val error=try{conn.errorStream?.use{input->
+                        val out=java.io.ByteArrayOutputStream();val buf=ByteArray(1024)
+                        while(true){val n=input.read(buf);if(n<0)break;demand(out.size()+n<=8192);out.write(buf,0,n)}
+                        JSONObject(String(out.toByteArray(),Charsets.UTF_8)).optString("error")
+                    }}catch(_:Exception){null}
+                    if(error=="IAM_ENROLLMENT_PENDING")throw Fault(error)
+                }
+                throw Fault(if(status in 401..403) "IAM_R1_DENIED" else "IAM_R1_UNAVAILABLE")
+            }
             val reply=conn.inputStream.use { input ->
                 val out=java.io.ByteArrayOutputStream(); val buf=ByteArray(4096)
                 while(true){val n=input.read(buf);if(n<0)break;demand(out.size()+n<=131072);out.write(buf,0,n)}
@@ -300,7 +310,9 @@ object R1Native {
         if(worker||a==null)throw Fault("IAM_R1_INTERACTIVE_REQUIRED")
         val state=old ?: obj("version" to 1,"iid" to UUID.randomUUID().toString(),"product" to b.product,
             "environment" to b.environment,"audience" to b.audience,"endpoint" to b.endpoint,"registered" to false)
-        val iid=state.getString("iid");val purpose=if(state.getBoolean("registered"))"LINK" else "REGISTER"
+        val iid=state.getString("iid")
+        if(state.optBoolean("pendingAdmission"))demand(state.optString("pendingOwner")==b.owner,"ACCOUNT_CHANGED")
+        val purpose=if(state.getBoolean("registered")||state.optBoolean("pendingAdmission"))"LINK" else "REGISTER"
         val q=post("enroll/challenge",obj("purpose" to purpose,"iid" to iid,"product" to b.product))
         challenge(q,b,600)
         demand(q.getString("purpose")==purpose && q.getString("iid")==iid && q.getString("product")==b.product &&
@@ -329,12 +341,24 @@ object R1Native {
             store.save(state)
         }
         checkFence(c,b,g,worker)
-        val response=post("enroll/complete",payload)
+        val response=try{post("enroll/complete",payload)}catch(e:Fault){
+            if(e.code=="IAM_ENROLLMENT_PENDING"){
+                // Only a positively received pending response permits clearing
+                // the uncommitted resume family. Unknown response keeps it.
+                synchronized(gate){
+                    checkFence(c,b,g,worker)
+                    state.remove("family");state.put("pendingAdmission",true);state.put("pendingOwner",b.owner)
+                    store.save(state);current=null
+                }
+            }
+            throw e
+        }
         demand(response.getString("familyId")==family)
         val reply=result(response,b,iid)
         synchronized(gate){
             checkFence(c,b,g,worker)
             state.getJSONObject("family").put("uid",reply.getString("uid"));state.put("registered",true)
+            state.remove("pendingAdmission");state.remove("pendingOwner")
             store.save(state);current=reply
         }
         return reply

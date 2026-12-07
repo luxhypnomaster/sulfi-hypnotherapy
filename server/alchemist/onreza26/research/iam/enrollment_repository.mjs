@@ -49,17 +49,20 @@ function validateRegistered(row,ch,fingerprint) {
     String(row.key_version)!==String(ch.existingKeyVersion)||
     (fingerprint!==undefined&&row.key_fingerprint!==fingerprint))deny();
 }
+function pending(){const e=new Error('IAM_ENROLLMENT_PENDING');e.code='IAM_ENROLLMENT_PENDING';e.status=409;throw e;}
 export class EnrollmentRepository {
  constructor(repository,{environment,audience,googleAudience,verifyGoogle,verifyAttestation,
-  assertCurrentBuildPolicy,admitAttempt,allowNew=false,recordEnrollment=null,resolveAdmission=null,assertAccess=null,clock=()=>Math.floor(Date.now()/1000)}) {
+  assertCurrentBuildPolicy,admitAttempt,allowNew=false,recordEnrollment=null,resolveAdmission=null,assertAccess=null,resolveExternalDevice=null,offerEnrollment=null,clock=()=>Math.floor(Date.now()/1000)}) {
   if(!validId(environment)||!validId(audience)||typeof googleAudience!=='string'||!googleAudience||
      ![verifyGoogle,verifyAttestation,assertCurrentBuildPolicy,admitAttempt].every(x=>typeof x==='function'))
    throw Error('IAM_ENROLLMENT_ADAPTERS_REQUIRED');
   if(recordEnrollment!==null&&typeof recordEnrollment!=='function')throw Error('IAM_ACCOUNT_TRACKING_CONFIG');
-  if((resolveAdmission===null)!==(assertAccess===null)||
+  if((resolveAdmission===null)!==(resolveExternalDevice===null)||(resolveAdmission===null)!==(offerEnrollment===null)||
+     resolveAdmission!==null&&(typeof resolveExternalDevice!=='function'||typeof offerEnrollment!=='function')||
+     (resolveAdmission===null)!==(assertAccess===null)||
      resolveAdmission!==null&&(typeof resolveAdmission!=='function'||typeof assertAccess!=='function'))throw Error('IAM_ENROLLMENT_AUTHORITY_CONFIG');
   Object.assign(this,{repository,environment,audience,googleAudience,verifyGoogle,verifyAttestation,
-   assertCurrentBuildPolicy,admitAttempt,allowNew,clock,recordEnrollment,resolveAdmission,assertAccess});
+   assertCurrentBuildPolicy,admitAttempt,allowNew,clock,recordEnrollment,resolveAdmission,assertAccess,resolveExternalDevice,offerEnrollment});
  }
  async issue({purpose,iid,product}) {
   if(!['REGISTER','LINK'].includes(purpose)||!validId(iid)||!allowedProduct(product))deny();
@@ -71,7 +74,12 @@ export class EnrollmentRepository {
    if(purpose==='REGISTER'){
     if((await c.query('SELECT iid FROM '+S+'installations WHERE iid=$1',[iid])).rows.length)deny();
    }else{
-    const row=await registered(c,iid);
+    let row=await registered(c,iid);
+    if(!row&&this.resolveExternalDevice!==null){
+     if((await c.query('SELECT iid FROM '+S+'installations WHERE iid=$1',[iid])).rows.length)deny();
+     row=await this.resolveExternalDevice({iid,product});
+     if(!row)pending(); // no fresh chooser or new key while awaiting OWNER admission
+    }
     if(!row||row.blocked!==false||row.product!==product||row.device_mode!=='PERSONAL')deny();
     existingKeyVersion=Number(row.key_version);
    }
@@ -109,9 +117,16 @@ export class EnrollmentRepository {
    current(locked,this.environment,this.audience,now);
    if(JSON.stringify(enrollmentTranscript(locked))!==JSON.stringify(enrollmentTranscript(ch)))deny();
    googleClaims(identity,nonces.googleNonce,this.googleAudience,now);
-   let installation;
+   let installation,externalOnly=false;
    if(ch.purpose==='LINK'){
-    installation=await registered(c,ch.iid,{lock:true});validateRegistered(installation,ch,fingerprint);
+    installation=await registered(c,ch.iid,{lock:true});
+    if(!installation&&this.resolveExternalDevice!==null){
+     if((await c.query('SELECT iid FROM '+S+'installations WHERE iid=$1',[ch.iid])).rows.length)deny();
+     installation=await this.resolveExternalDevice({iid:ch.iid,product:ch.product});
+     if(!installation)pending();
+     externalOnly=true;
+    }
+    validateRegistered(installation,ch,fingerprint);
     if(!Buffer.from(installation.public_key_spki).equals(Buffer.from(spki,'base64url')))deny();
     evidence={product:installation.product,keyFingerprint:installation.key_fingerprint,
      packageName:installation.package_name,signerSha256:installation.signer_sha256,
@@ -123,10 +138,16 @@ export class EnrollmentRepository {
    let user=(await c.query('SELECT uid FROM '+S+'identities WHERE issuer=$1 AND subject=$2 FOR UPDATE',[identity.iss,identity.sub])).rows[0];
    const isNew=!user;
    // The verified external account assignment precedes SQL identity creation.
-   const grant=this.resolveAdmission===null?null:await this.resolveAdmission({
-    issuer:identity.iss,subject:identity.sub,existingUid:user?.uid??null,
+   const verifiedBinding={challengeId,issuer:identity.iss,subject:identity.sub,existingUid:user?.uid??null,
     product:ch.product,iid:ch.iid,keyFingerprint:fingerprint,publicKeySpki:spki,evidence,
-    keyVersion:String(installation?.key_version??1),purpose:ch.purpose,scope:'client:public'});
+    keyVersion:String(installation?.key_version??1),purpose:ch.purpose,scope:'client:public'};
+   const grant=this.resolveAdmission===null?null:await this.resolveAdmission(verifiedBinding);
+   if(this.resolveAdmission!==null&&!grant&&ch.purpose==='REGISTER'){
+    // P22 has verified Google identity, attestation and PoP, but cannot create
+    // a positive grant. Submit only the exact pending offer while fenced.
+    await this.offerEnrollment(verifiedBinding);
+    pending(); // rollback SQL; confirmed pending offer survives independently
+   }
    const admittedUid=grant?.uid??null;
    if(this.resolveAdmission!==null&&(!validId(admittedUid)||user&&user.uid!==admittedUid||
      !['OWNER','ADMIN','EDITOR','AUTHOR','CLIENT'].includes(grant.role)||
@@ -159,16 +180,16 @@ export class EnrollmentRepository {
     await c.query('UPDATE '+S+'iam_user_security SET generation=$2 WHERE uid=$1',[uid,grant.userGeneration]);
     us.generation=grant.userGeneration;role.role_version=grant.roleVersion;
    }
-   if(ch.purpose==='REGISTER'){
+   if(ch.purpose==='REGISTER'||externalOnly){
     // After isolated 010 cutover: installations has only its stable iid anchor.
     await c.query('INSERT INTO '+S+'installations(iid) VALUES($1)',[ch.iid]);
     await c.query('INSERT INTO '+S+'installation_security(iid,blocked,generation) VALUES($1,false,$2)',[ch.iid,grant?.installationGeneration??1]);
     await c.query(`INSERT INTO p22_stage26.iam_installation_identity
      (iid,product,device_mode,key_id,public_key_spki,key_fingerprint,verification_method,verification_policy_revision,
-      package_name,signer_sha256,verified_at)
-     VALUES($1,$2,'PERSONAL',$3,$4,$5,$6,$7,$8,$9,CURRENT_TIMESTAMP)`,
-     [ch.iid,ch.product,randomUUID(),Buffer.from(spki,'base64url'),fingerprint,evidence.method,evidence.policyRevision,evidence.packageName,evidence.signerSha256]);
-    installation={generation:grant?.installationGeneration??1,key_version:1};
+      package_name,signer_sha256,verified_at,key_version)
+     VALUES($1,$2,'PERSONAL',$3,$4,$5,$6,$7,$8,$9,CURRENT_TIMESTAMP,$10)`,
+     [ch.iid,ch.product,randomUUID(),Buffer.from(spki,'base64url'),fingerprint,evidence.method,evidence.policyRevision,evidence.packageName,evidence.signerSha256,grant?.keyVersion??1]);
+    installation={generation:grant?.installationGeneration??1,key_version:grant?.keyVersion??1};
    }else if(grant){
     if(BigInt(installation.generation)>BigInt(grant.installationGeneration))deny();
     await c.query('UPDATE '+S+'installation_security SET generation=$2 WHERE iid=$1',[ch.iid,grant.installationGeneration]);

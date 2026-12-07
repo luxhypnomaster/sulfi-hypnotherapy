@@ -26,7 +26,7 @@ class P22NativeCredentials implements P22R1Credentials {
           ? e.code : 'IAM_R1_UNAVAILABLE';
       throw AlchemistFailure.server(
         const {'AUTH_REQUIRED','ACCOUNT_CHANGED','IAM_R1_DENIED',
-          'IAM_R1_INTERACTIVE_REQUIRED','IAM_R1_LOGOUT_PENDING'}.contains(code)
+          'IAM_R1_INTERACTIVE_REQUIRED','IAM_R1_LOGOUT_PENDING','IAM_ENROLLMENT_PENDING'}.contains(code)
           ? 401 : 503,code);
     } on MissingPluginException {
       throw AlchemistFailure.server(503,'IAM_R1_NATIVE_NOT_READY');
