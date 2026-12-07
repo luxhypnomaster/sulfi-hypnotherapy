@@ -252,7 +252,10 @@ class _Admin22ScreenState extends State<Admin22Screen> {
                       ['publications', 'catalog'].contains(id) ||
                       !r!.accessDenied)
               ? page
-              : const Scaffold(body: Center(child: Text('Доступ изменён'))),
+              : id=='backups'&&c.transferOwner==originalOwner&&originalGeneration==(c.diary?.api?.identityGeneration??0)&&
+                  c.gas7PassiveObserver?.allowed()==true
+                ? Scaffold(appBar:AppBar(title:const Text('GAS7')),body:AdminRecoveryScaffold22(gas7Passive:c.gas7PassiveObserver,independentOnly:true))
+                : const Scaffold(body: Center(child: Text('Доступ изменён'))),
         ),
       ),
     );
@@ -261,6 +264,8 @@ class _Admin22ScreenState extends State<Admin22Screen> {
   @override
   Widget build(BuildContext context) {
     if (!allowed) {
+      final gas=widget.controller.gas7PassiveObserver;
+      if(gas!=null&&gas.allowed())return Scaffold(appBar:AppBar(title:const Text('GAS7')),body:AdminRecoveryScaffold22(gas7Passive:gas,independentOnly:true));
       return Scaffold(appBar: AppBar(title: const Text('Доступ недоступен')));
     }
     return Scaffold(
@@ -1187,14 +1192,15 @@ class _P22BackupPolicyDialogState extends State<_P22BackupPolicyDialog> {
 }
 
 class AdminRecoveryScaffold22 extends StatelessWidget {
-  const AdminRecoveryScaffold22({super.key, this.p22Settings,this.gas7Passive});
+  const AdminRecoveryScaffold22({super.key, this.p22Settings,this.gas7Passive,this.independentOnly=false});
+  final bool independentOnly;
   final Widget? p22Settings;
   final Gas7PassiveClient? gas7Passive;
   @override
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.all(16),
     children: [
-      if (p22Settings != null) p22Settings! else ...const [
+      if (!independentOnly&&p22Settings != null) p22Settings! else if(!independentOnly) ...const [
         Text('Штатное резервирование P22', style: TextStyle(fontWeight: FontWeight.bold)),
         Text('Критические данные — при изменении; БД — ежедневно при изменениях; медиа — при изменениях.'),
         Text('Утверждённая политика хранения: 7 обычных, 3 проверенных восстановлением, 6 ежемесячных, закреплённые копии. Фактическое применение не подтверждено.'),
@@ -1208,7 +1214,9 @@ class AdminRecoveryScaffold22 extends StatelessWidget {
         Gas7PassiveObserverPanel(read:observer.read,allowed:observer.allowed,
           identityFence:()=>observer.identityFence,targetRef:observer.targetRef)
       else const Text('UNKNOWN · независимый допуск наблюдателя не подтверждён'),
-      ...const [
+      if(gas7Passive case final client? when client.managed)
+        Gas7ManualPanel(key:ValueKey(client.identityFence),client:client)
+      else ...const [
         Text('Управляемый режим закрыт: требуется независимое подтверждение полномочий, приёмник и журнал.'),
         OutlinedButton(key: Key('gas6-list'), onPressed: null, child: Text('Доступные резервные копии')),
         OutlinedButton(key: Key('gas6-start'), onPressed: null, child: Text('Запустить аварийное восстановление')),

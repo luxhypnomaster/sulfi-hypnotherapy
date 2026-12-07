@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../services/gas7_passive_client.dart';
 
 /// Isolated presentation for existing ADM block 7; caller supplies the
 /// independently authorized cache-only GAS7 read and current identity fence.
@@ -66,6 +67,107 @@ class _Gas7PassiveObserverPanelState extends State<Gas7PassiveObserverPanel> {
       if (fresh && state == 'FAILED' && v?['notice'] is Map && (v!['notice'] as Map)['kind'] == 'CONFIRMED_FAILURE') const Text('Уведомление: обнаружен подтверждённый сбой'),
       OutlinedButton(onPressed: _busy ? null : _refresh, child: Text(_busy ? 'Чтение…' : 'Обновить показания')),
       const Text('Только наблюдение. Автоматическое восстановление отключено.'),
+    ]);
+  }
+}
+
+// Existing MASTER recovery block only. All displayed data is independently
+// returned by GAS7 and discarded on owner/epoch change. No auto effect.
+class Gas7ManualPanel extends StatefulWidget {
+  const Gas7ManualPanel({super.key,required this.client});
+  final Gas7PassiveClient client;
+  @override
+  State<Gas7ManualPanel> createState()=>_Gas7ManualPanelState();
+}
+class _Gas7ManualPanelState extends State<Gas7ManualPanel>{
+  Object? _fence;
+  Map<String,dynamic>? _pending,_preview,_offers;
+  bool _busy=false,_loaded=false;
+  String? _message;
+  Gas7PassiveClient get c=>widget.client;
+  bool get current=>mounted&&c.allowed()&&_fence==c.identityFence;
+  static const terminal={'PASS','FAIL','CANCELLED'};
+  Future<void> _run(Future<void> Function() work) async{
+    if(_busy||!c.allowed())return;
+    if(_fence!=c.identityFence){_pending=null;_preview=null;_offers=null;_loaded=false;}
+    _fence=c.identityFence;
+    setState((){_busy=true;_message=null;});
+    try{await work();}
+    catch(_){if(current)setState(()=>_message='Операция недоступна или её результат неизвестен. Повторную отправку не выполнять.');}
+    finally{if(mounted)setState(()=>_busy=false);}
+  }
+  Future<void> _load() async{
+    final p=await c.pendingRecovery();
+    if(current)setState((){_pending=p;_loaded=true;});
+  }
+  @override
+  void initState(){super.initState();WidgetsBinding.instance.addPostFrameCallback((_){if(mounted)_run(_load);});}
+  Future<void> _prepare(String action) async{
+    final p=await c.previewRecovery(action,Gas7PassiveClient.newRequestId());
+    if(current)setState(()=>_preview=p);
+  }
+  Future<bool> _ask(String title,String details) async{
+    if(!current)return false;
+    return await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
+      title:Text(title),content:Text(details),actions:[
+        TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Отмена')),
+        FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Подтвердить')),
+      ]))==true&&current;
+  }
+  Future<void> _confirm() async{
+    final intent=_preview;if(intent==null||!current)return;
+    if(!await _ask('Ручное восстановление','Действие: ${intent['action']}\nВерсия: ${intent['commitSha']}\nПоколение: ${intent['expectedGeneration']}'))return;
+    if(!current)return;
+    try{final result=await c.confirmRecovery(intent);if(current)setState(()=>_message='GAS7: ${result['state']}');}
+    finally{if(current){_preview=null;await _load();}}
+  }
+  Future<void> _status() async{
+    final req=_pending?['intent']?['requestId'];if(req is! String)return;
+    final result=await c.recoveryStatus(req);if(current){setState(()=>_message='GAS7: ${result['state']}');await _load();}
+  }
+  Future<void> _list() async{
+    final result=await c.pendingEnrollmentOffers();
+    if(current)setState(()=>_offers=result);
+  }
+  Future<void> _admit(Map offer) async{
+    final head=_offers?['expectedDigest'];
+    if(head is! String||offer['offerId'] is! String||offer['offerDigest'] is! String)return;
+    if(!await _ask('Допустить устройство','Продукт: ${offer['product']}\nАккаунт: ${offer['subject']}\nКлюч: ${offer['keyFingerprint']}'))return;
+    if(!current)return;
+    // Invalidate list before sending; a lost response requires explicit
+    // fresh list/readback, never automatic repeat of approval.
+    setState(()=>_offers=null);
+    final result=await c.admitEnrollment(offerId:offer['offerId'] as String,offerDigest:offer['offerDigest'] as String,
+      expectedDigest:head,requestId:Gas7PassiveClient.newRequestId());
+    if(current)setState(()=>_message='Допуск: ${result['state']}');
+  }
+  @override
+  Widget build(BuildContext context){
+    if(!c.allowed())return const SizedBox.shrink();
+    final same=_fence==c.identityFence,p=same?_pending:null,preview=same?_preview:null,offers=same?_offers:null;
+    final unresolved=p!=null&&!terminal.contains(p['state']);
+    final canPrepare=same&&_loaded&&!unresolved&&!_busy;
+    return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      const Text('Ручное управление GAS7',style:TextStyle(fontWeight:FontWeight.bold)),
+      const Text('AUTO OFF. Все действия требуют текущего подтверждения GAS7.'),
+      if(!same||!_loaded)OutlinedButton(onPressed:_busy?null:()=>_run(_load),child:const Text('Прочитать локальную операцию')),
+      if(p!=null)Text('Операция: ${p['intent']['requestId']} · ${p['state']}'),
+      if(p!=null)OutlinedButton(key:const Key('gas6-status'),onPressed:_busy?null:()=>_run(_status),child:const Text('Проверить состояние восстановления')),
+      OutlinedButton(key:const Key('gas6-start'),onPressed:canPrepare?()=>_run(()=>_prepare('recovery.redeploy')):null,child:const Text('Подготовить перезапуск')),
+      OutlinedButton(onPressed:canPrepare?()=>_run(()=>_prepare('recovery.activate-release')):null,child:const Text('Подготовить восстановление версии')),
+      if(preview!=null)...[
+        Text('Версия: ${preview['commitSha']} · поколение: ${preview['expectedGeneration']}'),
+        OutlinedButton(onPressed:_busy?null:()=>_run(_confirm),child:const Text('Подтвердить точное действие')),
+      ],
+      const Divider(),
+      const Text('Допуски устройств R1',style:TextStyle(fontWeight:FontWeight.bold)),
+      OutlinedButton(onPressed:_busy?null:()=>_run(_list),child:const Text('Получить заявки')),
+      if(offers?['offers'] is List)
+        for(final raw in offers!['offers'] as List)
+          if(raw is Map)ListTile(title:Text('${raw['product']} · ${raw['subject']}'),
+            subtitle:Text('${raw['packageName']}'),trailing:OutlinedButton(onPressed:_busy?null:()=>_run(()=>_admit(raw)),child:const Text('Допустить'))),
+      if(_busy)const LinearProgressIndicator(),
+      if(same&&_message!=null)Text(_message!),
     ]);
   }
 }

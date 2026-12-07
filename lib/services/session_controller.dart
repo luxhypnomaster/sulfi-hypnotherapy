@@ -134,6 +134,7 @@ class SessionController extends ChangeNotifier {
       endpoint:api.base,targetRef:_gas7TargetRef,allowed:allowed,
       identityScope:()=>transferOwner??'',identityEpoch:()=>api.identityGeneration,
       credentials:P22NativeCredentials(api.base.toString()),ownerBinding:()=>transferOwner,
+      recoveryDatabase:capsules?.database,
     ));
   }
   final bool backgroundWorker;

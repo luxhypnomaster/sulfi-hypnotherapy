@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:math';
+import 'package:sqflite/sqflite.dart';
 import '../models/content_revision.dart';
 import 'alchemist_api.dart';
 import 'p22_native_credentials.dart';
@@ -14,7 +16,7 @@ class Gas7PassiveClient {
     required this.identityScope,
     required this.identityEpoch,
     required Future<String?> Function() currentCredential,
-  }) : _endpoint=endpoint,_native=null,_ownerBinding=null,_api = AlchemistApi(
+  }) : _endpoint=endpoint,_native=null,_ownerBinding=null,_recoveryDb=null,_api = AlchemistApi(
     endpoint,
     identityScope: identityScope,
     identityEpoch: identityEpoch,
@@ -41,7 +43,8 @@ class Gas7PassiveClient {
     required this.identityEpoch,
     required P22NativeCredentials credentials,
     required String? Function() ownerBinding,
-  }) : _endpoint=endpoint,_native=credentials,_ownerBinding=ownerBinding,
+    Database? recoveryDatabase,
+  }) : _endpoint=endpoint,_native=credentials,_ownerBinding=ownerBinding,_recoveryDb=recoveryDatabase,
       _api=AlchemistApi(endpoint,identityScope:identityScope,
         identityEpoch:identityEpoch,maxAttempts:1,callTimeout:const Duration(seconds:15)) {
     if(!RegExp(r'^https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec$').hasMatch(endpoint.toString())||
@@ -53,6 +56,17 @@ class Gas7PassiveClient {
   final P22NativeCredentials? _native;
   final String? Function()? _ownerBinding;
   final AlchemistApi _api;
+  final Database? _recoveryDb;
+  bool get managed => _native!=null&&_recoveryDb!=null;
+  static const _terminal={'PASS','FAIL','CANCELLED'};
+  static String newRequestId() {
+    final r=Random.secure(),b=List<int>.generate(16,(_)=>r.nextInt(256));
+    final ms=DateTime.now().millisecondsSinceEpoch;
+    for(var i=0;i<6;i++) {b[i]=(ms>>((5-i)*8))&255;}
+    b[6]=(b[6]&15)|112;b[8]=(b[8]&63)|128;
+    final h=b.map((v)=>v.toRadixString(16).padLeft(2,'0')).join();
+    return '${h.substring(0,8)}-${h.substring(8,12)}-${h.substring(12,16)}-${h.substring(16,20)}-${h.substring(20)}';
+  }
   final String targetRef;
   final bool Function() allowed;
   final String Function() identityScope;
@@ -75,7 +89,7 @@ class Gas7PassiveClient {
 
   /// One explicit action, one independent R1 proof, one network attempt.
   Future<Map<String,dynamic>> _independent(String operation,Map<String,dynamic> input,
-      {bool includeProof=false}) async {
+      {bool includeProof=false,Future<void> Function()? beforeSend}) async {
     final native=_native,owner=_ownerBinding?.call(),epoch=identityEpoch();
     final fence=identityFence;
     void check() {
@@ -106,17 +120,85 @@ class Gas7PassiveClient {
     if(credential.length>32768)throw const FormatException('IAM_R1_PROOF_MISMATCH');
     final api=AlchemistApi(_endpoint,identityScope:identityScope,identityEpoch:identityEpoch,
       maxAttempts:1,callTimeout:const Duration(seconds:15),credential:() async {check();return credential;});
+    if(beforeSend!=null)await beforeSend();
+    check();
     final result=await api.call(operation,{...request,if(includeProof)'proof':proof});
     check();
     return result;
   }
   Future<Map<String,dynamic>> previewRecovery(String action,String requestId) =>
       _independent('gas7.recoveryPreview',{'targetRef':targetRef,'action':action,'requestId':requestId});
-  /// Caller persists exact intent/requestId before confirm; lost reply -> status only.
-  Future<Map<String,dynamic>> confirmRecovery(Map<String,dynamic> intent) =>
-      _independent('gas7.recoveryConfirm',{'targetRef':targetRef,'intent':intent},includeProof:true);
-  Future<Map<String,dynamic>> recoveryStatus(String requestId) =>
-      _independent('gas7.recoveryStatus',{'targetRef':targetRef,'requestId':requestId});
+  String _recoveryKey(String owner)=>'gas7-recovery-'+contentDigest({'owner':owner,'targetRef':targetRef});
+  String _boundOwner(){
+    final owner=_ownerBinding?.call();
+    if(!managed||!allowed()||owner==null||!RegExp(r'^[a-f0-9]{64}$').hasMatch(owner)){
+      throw const FormatException('OBSERVER_ACCESS_DENIED');
+    }
+    return owner;
+  }
+  Future<Map<String,dynamic>?> _readPending(DatabaseExecutor db,String owner) async {
+    final rows=await db.query('app_settings',columns:['value'],where:'name=?',whereArgs:[_recoveryKey(owner)]);
+    if(rows.isEmpty)return null;
+    final p=Map<String,dynamic>.from(jsonDecode(rows.single['value'] as String) as Map);
+    if(p['owner']!=owner||p['targetRef']!=targetRef||p['intent'] is! Map||
+       p['intentDigest']!=contentDigest(p['intent'])||p['state'] is! String) {
+      throw const FormatException('GAS7_PENDING_CORRUPT');
+    }
+    return p;
+  }
+  Future<Map<String,dynamic>?> pendingRecovery() async {
+    final owner=_boundOwner(),fence=identityFence;
+    final record=await _readPending(_recoveryDb!,owner);
+    if(fence!=identityFence||owner!=_boundOwner())throw const FormatException('ACCOUNT_CHANGED');
+    return record;
+  }
+  Future<void> _recordResult(String owner,Object fence,Map<String,dynamic> intent,Map<String,dynamic> result) async {
+    if(result['targetRef']!=targetRef||result['requestId']!=intent['requestId']||
+       result['action']!=intent['action']||result['state'] is! String)throw const FormatException('GAS7_RECEIPT_MISMATCH');
+    if(fence!=identityFence||owner!=_boundOwner())throw const FormatException('ACCOUNT_CHANGED');
+    await _recoveryDb!.transaction((tx) async {
+      final current=await _readPending(tx,owner);
+      if(fence!=identityFence||owner!=_boundOwner()||current==null||
+         current['intentDigest']!=contentDigest(intent))throw const FormatException('GAS7_PENDING_MISMATCH');
+      // Keep exact intent and receipt on the original account only. UNKNOWN
+      // and provider acceptance are not a terminal result.
+      await tx.update('app_settings',{'value':jsonEncode({...current,'state':result['state'],'receipt':result})},
+        where:'name=?',whereArgs:[_recoveryKey(owner)]);
+    });
+  }
+  /// Save intent durably before sending the one confirmation. Lost response
+  /// permits status only; a second confirm cannot overwrite an unresolved job.
+  Future<Map<String,dynamic>> confirmRecovery(Map<String,dynamic> intent) async {
+    final owner=_boundOwner(),fence=identityFence;
+    final frozen=Map<String,dynamic>.from(jsonDecode(jsonEncode(intent)) as Map);
+    const keys={'action','requestId','projectId','environmentId','serviceId','expectedGeneration','commitSha','releaseId'};
+    if(frozen.keys.toSet().length!=keys.length||!frozen.keys.toSet().containsAll(keys)||
+      !const {'recovery.redeploy','recovery.activate-release'}.contains(frozen['action'])||
+      frozen['requestId'] is! String||!RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$').hasMatch(frozen['requestId'] as String)||
+      frozen['commitSha'] is! String||!RegExp(r'^[0-9a-f]{40}$').hasMatch(frozen['commitSha'] as String))throw const FormatException('GAS7_INTENT_INVALID');
+    final result=await _independent('gas7.recoveryConfirm',{'targetRef':targetRef,'intent':frozen},includeProof:true,beforeSend:() async {
+      await _recoveryDb!.transaction((tx) async {
+        if(fence!=identityFence||owner!=_boundOwner())throw const FormatException('ACCOUNT_CHANGED');
+        final previous=await _readPending(tx,owner);
+        if(previous!=null&&(!_terminal.contains(previous['state'])||previous['intentDigest']==contentDigest(frozen))) {
+          throw const FormatException('GAS7_RECOVERY_STATUS_REQUIRED');
+        }
+        final saved={'owner':owner,'targetRef':targetRef,'intent':frozen,'intentDigest':contentDigest(frozen),'state':'UNKNOWN'};
+        await tx.insert('app_settings',{'name':_recoveryKey(owner),'value':jsonEncode(saved)},conflictAlgorithm:ConflictAlgorithm.replace);
+        final observed=await _readPending(tx,owner);
+        if(observed==null||observed['intentDigest']!=saved['intentDigest'])throw const FormatException('GAS7_PENDING_WRITE_UNKNOWN');
+      });
+    });
+    await _recordResult(owner,fence,frozen,result);
+    return result;
+  }
+  Future<Map<String,dynamic>> recoveryStatus(String requestId) async {
+    final owner=_boundOwner(),fence=identityFence,record=await pendingRecovery();
+    if(record==null||record['intent']['requestId']!=requestId)throw const FormatException('GAS7_PENDING_MISMATCH');
+    final result=await _independent('gas7.recoveryStatus',{'targetRef':targetRef,'requestId':requestId});
+    await _recordResult(owner,fence,Map<String,dynamic>.from(record['intent'] as Map),result);
+    return result;
+  }
   Future<Map<String,dynamic>> pendingEnrollmentOffers() =>
       _independent('gas7.enrollmentList',{'targetRef':targetRef});
 
