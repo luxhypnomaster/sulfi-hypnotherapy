@@ -107,6 +107,7 @@ export async function deployMvp(api,{candidate,pinnedTarget,approval}){
  const oldHead=await api.readHeadFiles(sid),headHash=sourceFingerprint(oldHead);
  if(headHash!==a.previousHeadHash&&headHash!==fingerprint)fail('MVP_HEAD_CHANGED');
  if(securityProfile(oldHead)!==securityProfile(c.files))fail('MVP_SCOPE_CHANGE_NOT_APPROVED');
+ if(stable(oldHead)!==stable(c.files))fail('MVP_UNRELATED_HEAD_SOURCE_CHANGED');
  const findVersion=async()=>{
   const matches=(await api.versions(sid)).filter(v=>v.description===description);
   if(matches.length>1)fail('MVP_VERSION_AMBIGUOUS');

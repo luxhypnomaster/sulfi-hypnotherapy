@@ -3,12 +3,23 @@ import {existsSync,readFileSync,writeFileSync,mkdirSync,readdirSync,rmSync} from
 import {resolve,join} from 'node:path';import {pathToFileURL} from 'node:url';
 import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {createHash} from 'node:crypto';
 import {deployCore,SERVER_NAME,OLD_SCRIPT} from './deploy-core.mjs';
+import {deployMvp,sourceFingerprint} from '../../server/alchemist/coordinator/deploy-dormant.mjs';
 import {verifiedDeployIdentity} from './deploy-identity.mjs';
 import {verifyPinnedTarget,freshPrivateAcl} from './deploy-target.mjs';
 import {readScriptAcl} from './script-acl.mjs';
 const run=promisify(execFile),sha=x=>createHash('sha256').update(x).digest('hex');
 const readiness=JSON.parse(readFileSync(new URL('../../server/alchemist/deployment-readiness.json',import.meta.url)));
 function abort(code){console.error(code);process.exit(78);}
+// Once the approved GAS7 source is integrated, the old GAS6 mutating route
+// must never run by default. Exact protected approval is mandatory.
+const gas7SourcePresent=existsSync(new URL('../../server/alchemist/coordinator/mvp-private-bindings.mjs',import.meta.url));
+let gas7Approval=null;
+if(process.env.GAS7_MVP_DEPLOY_APPROVAL){
+ try{gas7Approval=JSON.parse(process.env.GAS7_MVP_DEPLOY_APPROVAL);}catch{abort('GAS7_MVP_APPROVAL_INVALID');}
+ delete process.env.GAS7_MVP_DEPLOY_APPROVAL;
+}
+if(gas7SourcePresent&&!gas7Approval)abort('GAS7_MVP_DEPLOY_APPROVAL_REQUIRED');
+if(!gas7SourcePresent&&gas7Approval)abort('GAS7_MVP_SOURCE_REQUIRED');
 if(!process.env.CLASPRC_JSON)abort('AUTH_PENDING: GITHUB_SECRET_MISSING');
 if(readiness.fullSourceVerified!==true)abort('DEPLOY_BLOCKED: FULL_SOURCE_NOT_VERIFIED; no credentials written and no project created');
 if(process.env.GITHUB_EVENT_NAME!=='workflow_dispatch'||process.env.GITHUB_REF!=='refs/heads/main'||process.env.GITHUB_REPOSITORY!=='luxhypnomaster/sulfi-hypnotherapy')abort('TRUSTED_MAIN_REQUIRED');
@@ -29,12 +40,13 @@ try{
  checkpoint({stage:'AUTH_VERIFIED'});
  const sourceSha=process.env.GITHUB_SHA;
  if(!/^[a-f0-9]{40}$/.test(sourceSha||''))throw Error('SOURCE_SHA_REQUIRED');
- await run(process.execPath,['scripts/alchemist/build.mjs',join(work,'source')],{cwd:process.cwd()});
+ if(gas7Approval&&gas7Approval.sourceSha!==sourceSha)throw Error('GAS7_MVP_SOURCE_APPROVAL_MISMATCH');
+ await run(process.execPath,['scripts/alchemist/build.mjs',join(work,'source'),...(gas7Approval?['--gas7-mvp',sourceSha]:[])],{cwd:process.cwd()});
  const config={fullSourceVerified:true,ownerSubject:identity.sub,ownerEmail:identity.email,
    ciAudience:saved.client_id,androidWebAudience:process.env.GOOGLE_WEB_CLIENT_ID||null,
    projectFolderId:'1b-FP_emjwE5LpTyx4TFzkbzlffEE7pLl',sourceSha};
  if(!config.androidWebAudience||!/^[\w-]+\.apps\.googleusercontent\.com$/.test(config.androidWebAudience))throw Error('INVALID_ANDROID_OAUTH_AUDIENCE');
- writeFileSync(join(work,'source','InitialConfig.js'),'var AlchemistInitialConfig='+JSON.stringify(config)+';\n');
+ if(!gas7Approval)writeFileSync(join(work,'source','InitialConfig.js'),'var AlchemistInitialConfig='+JSON.stringify(config)+';\n');
  writeFileSync(join(work,'.claspignore'),'SOURCE_HASHES.json\n**/.*\n**/node_modules/**\n');
  const files=readdirSync(join(work,'source')).filter(n=>n.endsWith('.js')||n==='appsscript.json').map(name=>({name:name.replace(/\.js$|\.json$/,''),type:name.endsWith('.js')?'SERVER_JS':'JSON',source:readFileSync(join(work,'source',name),'utf8')}));
  const description='alchemist-production:'+sourceSha;
@@ -60,7 +72,17 @@ try{
   async markProject(id){await google('PATCH',driveApi(id),{appProperties:{alchemistTask16:'task16-production'}});},
   async inspectProject(id){const project=await google('GET',scriptApi(id));verifyPinnedTarget(target,project,identity.email);
     let acl;try{acl=await readScriptAcl(client,id,identity.email);}
-    catch(e){if(e.response?.status!==403||e.response?.data?.error?.errors?.[0]?.reason!=='appNotAuthorizedToFile')throw Error('SCRIPT_ACL_READ_FAILED');freshPrivateAcl(target,identity.email);checkpoint({stage:'SCRIPT_ACL_VERIFIED_EXTERNAL_READBACK',scriptId:id});return {title:project.title,owned:true,private:true};}
+    catch(e){if(e.response?.status!==403||e.response?.data?.error?.errors?.[0]?.reason!=='appNotAuthorizedToFile')throw Error('SCRIPT_ACL_READ_FAILED');
+      if(gas7Approval){
+        // The narrow clasp credential may not inspect the standalone script ACL.
+        // Only a current protected OWNER-connector readback for this exact
+        // script is acceptable; historical static ACL metadata is not enough.
+        const a=gas7Approval.aclReadback,at=Date.parse(a?.checkedAt||''),now=Date.now();
+        if(!a||a.scriptId!==id||a.evidenceRef!==gas7Approval.aclEvidenceRef||a.ownerSubject!==identity.sub||
+          a.ownerOnly!==true||a.shared!==false||!Number.isFinite(at)||at>now||now-at>24*60*60*1000)
+          throw Error('GAS7_CURRENT_SCRIPT_ACL_REQUIRED');
+      }else freshPrivateAcl(target,identity.email);
+      checkpoint({stage:'SCRIPT_ACL_VERIFIED_EXTERNAL_READBACK',scriptId:id});return {title:project.title,owned:true,private:true};}
     if(!acl.privateVerified)throw Error('UNSAFE_SCRIPT_ACL');
     writeFileSync(join(evidence,'SCRIPT_ACL.json'),JSON.stringify(acl));
     checkpoint({stage:'SCRIPT_ACL_COMPLETE_OWNER_ONLY',scriptId:id});
@@ -81,6 +103,54 @@ try{
     {operation:'auth.whoami',parameters:{},credential:token,expected:[401]}, // CI audience is bootstrap-only under16-A.
   ]){const result=await broker(endpoint,{version:1,operation:q.operation,parameters:q.parameters,...(q.credential?{credential:q.credential}:{})});if(result.ok||!q.expected.includes(result.status))throw Error('LIVE_NEGATIVE_SECURITY_FAILED');}writeFileSync(join(evidence,'LIVE_SECURITY.json'),JSON.stringify({anonymousMutationDenied:true,missingPrivateAssetDenied:true,forgedTokenDenied:true,ciAudienceRejected:true,fullE2E:false}));},
  };
- await deployCore(adapter,{fullSourceVerified:true,files,sha:sourceSha,description});
+ if(gas7Approval){
+  const a=gas7Approval,sid=target.scriptId,did=a.deploymentId;
+  if(a.scriptId!==sid||typeof did!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(did)||
+    !Number.isSafeInteger(a.previousVersion)||a.previousVersion<1||
+    !/^[a-f0-9]{64}$/.test(a.previousVersionHash||'')||!/^[a-f0-9]{64}$/.test(a.previousHeadHash||''))
+   throw Error('GAS7_MVP_APPROVAL_INVALID');
+  const readFiles=async(id,n)=>{
+    const v=await google('GET',scriptApi(id)+'/content'+(n?'?versionNumber='+n:''));
+    if(!Array.isArray(v.files))throw Error('GAS7_SOURCE_READBACK_REQUIRED');
+    return v.files.map(({name,type,source})=>({name,type,source}));
+  };
+  const old=await readFiles(sid,a.previousVersion);
+  if(sourceFingerprint(old)!==a.previousVersionHash)throw Error('GAS7_PREVIOUS_VERSION_CHANGED');
+  const priorConfig=old.filter(f=>f.name==='InitialConfig'&&f.type==='SERVER_JS');
+  if(priorConfig.length!==1)throw Error('GAS7_LEGACY_CONFIG_REQUIRED');
+  // Preserve the actual old configuration byte-for-byte; never run the old
+  // bootstrap that writes owner/folder properties.
+  const candidateFiles=[...files,priorConfig[0]],candidateHash=sourceFingerprint(candidateFiles);
+  if(a.candidateHash!==undefined&&a.candidateHash!==candidateHash)throw Error('GAS7_CANDIDATE_HASH_CHANGED');
+  const readDeployment=async(id,deploymentId)=>{
+    const d=await google('GET',scriptApi(id)+'/deployments/'+encodeURIComponent(deploymentId));
+    const web=d.entryPoints?.find(x=>x.entryPointType==='WEB_APP')?.webApp;
+    if(d.deploymentId!==deploymentId||!web||typeof web.url!=='string'||
+      !/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(web.url))
+      throw Error('GAS7_DEPLOYMENT_READBACK_REQUIRED');
+    return {id:d.deploymentId,versionNumber:d.deploymentConfig?.versionNumber,
+      executeAs:web.entryPointConfig?.executeAs,access:web.entryPointConfig?.access,endpoint:web.url};
+  };
+  const mvpAdapter={
+    checkpoint,readHeadFiles:id=>readFiles(id),readVersionFiles:readFiles,readDeployment,
+    versions:adapter.versions,createVersion:adapter.createVersion,pushExistingSource:adapter.pushSource,
+    async inspect(id,deploymentId){
+      const p=await adapter.inspectProject(id),d=await readDeployment(id,deploymentId);
+      // The remaining refs are protected executor attestations of the actual
+      // trigger inventory, exclusive writer and durable rollback. Their
+      // external verification is not inferred from source or API health.
+      return {scriptId:id,deploymentId:d.id,ownerVerified:p.owned===true,privateVerified:p.private===true,
+        aclEvidenceRef:a.aclEvidenceRef,triggerEvidenceRef:a.triggerEvidenceRef,
+        exclusiveWriterEvidenceRef:a.exclusiveWriterEvidenceRef,rollbackRef:a.rollbackRef};
+    },
+    async updateExistingDeployment(id,deploymentId,n,text){
+      const d=await adapter.deployVersion(id,n,deploymentId,text);
+      if(d.id!==deploymentId)throw Error('GAS7_EXISTING_DEPLOYMENT_REQUIRED');
+    },
+    async health(id,deploymentId){const d=await readDeployment(id,deploymentId);return broker(d.endpoint+'?op=health');}
+  };
+  await deployMvp(mvpAdapter,{candidate:{profile:'gas7-mvp-v1',sourceSha,files:candidateFiles},
+    pinnedTarget:target,approval:{...a,candidateHash}});
+ }else await deployCore(adapter,{fullSourceVerified:true,files,sha:sourceSha,description});
 }catch(e){const raw=String(e.message||''),code=/^[A-Z0-9_: -]{1,128}$/.test(raw)?raw:'DEPLOYMENT_FAILED_REDACTED';checkpoint({stage:'BLOCKED',reason:code});console.error(code);process.exitCode=1;}
 finally{delete process.env.CLASPRC_JSON;rmSync(credential,{force:true});}
