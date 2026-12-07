@@ -144,6 +144,19 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     }
     // Other positive account/device admission requires actual verified R1
     // enrollment and exact owner/scoped-admin approval. No generic fallback.
+    if(proof?.kind==='FIRST_OWNER_DEVICE'){
+      const current={record:old,digest:storePort.sha256(canonical(old))},c=proof.claim;
+      if(verifyMachineIdentity(proof.credential,profile.effectMachineSubject,profile.effectMachineAudience)!==profile.effectMachineSubject||
+        c?.kind!=='P22'||c.principal!==profile.effectMachineSubject||c.binding!=='request:/_iam/r1/enroll/complete'||
+        c.floor?.digest!==current.digest||next.operationId!==c.operationId||proof.outcome!=='DENIED'||proof.receiptId!==c.operationId)return false;
+      assertReleaseWritesAllowed?.();effect.assertClaim(current,c);
+      const plan=offers.firstOwnerPlan(current,c);
+      if(!plan?.changed||canonical(plan.authority)!==canonical(next.authority))return false;
+      // SQL rollback acknowledged by the existing workload. Finish the old
+      // floor before publishing the new one; both inside the same ScriptLock.
+      effect.finish(current,c,{outcome:proof.outcome,receiptId:proof.receiptId});
+      return true;
+    }
     if(proof?.kind!=='R1_VERIFIED_ENROLLMENT')return false;
     const current={record:old,digest:storePort.sha256(canonical(old))};
     if(current.digest!==proof.request.expectedDigest||next.operationId!==proof.request.requestId)return false;
@@ -209,6 +222,25 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     }
     const committed=authority.replace(p.digest,p.record,proof);
     return {...p.plan.result,...committed};
+  }
+  function finishEnrollment(q,credential){
+    const c=q.claim;
+    if(c.binding!=='request:/_iam/r1/enroll/complete'||q.outcome!=='DENIED'||q.receiptId!==c.operationId)
+      return authority.withCurrent(current=>effect.finish(current,c,{outcome:q.outcome,receiptId:q.receiptId}));
+    const p=authority.withCurrent(current=>{
+      const s=effect.read();
+      if(canonical(s.last)===canonical({claim:c,outcome:q.outcome,receiptId:q.receiptId}))return null;
+      effect.assertClaim(current,c);
+      const plan=offers.firstOwnerPlan(current,c);
+      if(!plan)return null;
+      if(!Number.isSafeInteger(current.record.sequence+1))fail('AUTHORITY_REVISION_LIMIT');
+      return {plan,digest:current.digest,record:{version:1,state:'ACTIVE',scope:current.record.scope,epoch:current.record.epoch,
+       sequence:current.record.sequence+1,previous:current.digest,operationId:c.operationId,authority:plan.authority}};
+    });
+    if(!p)return authority.withCurrent(current=>effect.finish(current,c,{outcome:q.outcome,receiptId:q.receiptId}));
+    authority.replace(p.digest,p.record,{kind:'FIRST_OWNER_DEVICE',claim:c,outcome:q.outcome,receiptId:q.receiptId,credential});
+    try{authority.withCurrent(()=>offers.remove(p.plan));}catch(_){}
+    return {claim:c,outcome:q.outcome,receiptId:q.receiptId};
   }
   function admitEnrollment(q,credential){
     const request={targetRef:q.targetRef,offerId:q.offerId,offerDigest:q.offerDigest,expectedDigest:q.expectedDigest,requestId:q.requestId};
@@ -416,7 +448,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
         if(q.claim?.kind==='DEPLOY')return {ok:true,status:200,result:deployFinish(q,request.credential)};
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
         if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||q.claim?.kind!=='P22')return denied();
-        result=authority.withCurrent(current=>effect.finish(current,q.claim,{outcome:q.outcome,receiptId:q.receiptId}));
+        result=finishEnrollment(q,request.credential);
       }else if(request.operation==='gas7.effectStatus'&&exact(q,['targetRef','operationId']))
         result=effectStatus(q,request.credential);
       else if(request.operation==='gas7.releasePreparationStatus'&&exact(q,['targetRef']))
@@ -430,7 +462,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
         if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||
           q.claim?.kind!=='P22'||q.claim.binding!=='request:/_iam/r1/enroll/complete')return denied();
-        result=authority.withCurrent(current=>{effect.assertClaim(current,q.claim);return offers.offer(current,q.offer);});
+        result=authority.withCurrent(current=>{effect.assertClaim(current,q.claim);return offers.offer(current,q.offer,q.claim);});
       }else if(request.operation==='gas7.enrollmentList'&&exact(q,['targetRef'])){
         result=authority.withCurrent(current=>{
           const a=checkedActor(current,proofPort.verify({current,credential:request.credential,

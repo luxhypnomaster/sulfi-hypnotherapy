@@ -57,16 +57,13 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
     storePort.sha256(JSON.stringify(record))!==pin.recordDigest||
     !initialConfig||initialConfig.ownerSubject!==owner||!initialConfig.ciAudience||
     !exact(proof,['credential'])||verifyMachineIdentity(proof.credential,owner,initialConfig.ciAudience)!==owner)return false;
-  // Pin is established only from actual verified OWNER / R1 attestation and PoP
-  // in the protected executor. Never infer enrollment from a bearer or SQL.
-  // Restrict genesis to the verified owner and its verified MASTER devices.
-  const x=record.authority;
-  if(x.accounts.length!==1||x.accounts[0].subject!==owner||x.accounts[0].role!=='OWNER'||x.accounts[0].blocked||
-    !x.installations.length||x.installations.some(d=>d.product!=='MASTER'||d.deviceMode!=='PERSONAL'||d.blocked||
-     d.verificationMethod!=='ANDROID_KEY_ATTESTATION_V1'||!primitives.verifyKey(d.publicKeySpki,d.keyFingerprint))||
-    x.links.length!==x.installations.length||x.links.some(l=>l.uid!==x.accounts[0].uid||l.status!=='ACTIVE'||
-     l.product!=='MASTER'||l.deviceMode!=='PERSONAL')||
-    x.installations.some(d=>!x.links.some(l=>l.iid===d.iid)))return false;
+  // Genesis is the preconfigured Google account, not a device grant.
+  // Existing protected owner token, exact record pin and Drive ACL remain
+  // mandatory. Device authority starts empty; no client-supplied OWNER.
+  const x=record.authority,o=x.accounts[0];
+  if(x.accounts.length!==1||o.issuer!=='https://accounts.google.com'||o.subject!==owner||
+    o.role!=='OWNER'||o.blocked||o.canManageSubordinateRoles||o.roleVersion!==1||
+    o.userGeneration!=='1'||x.securityRevision!=='0'||x.installations.length||x.links.length)return false;
   return true;
  }
  function readVerifiedBackupStatus({targetRef,now,receipt=null}){
