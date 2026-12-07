@@ -372,6 +372,80 @@ void main() {
     });
     tearDown(()=>db.close());
 
+    P22RatingViewBinding freshView({
+      Future<bool> Function()? readHead,
+      bool Function()? active,
+    }) => P22RatingViewBinding(
+      binding: binding,
+      head: {'schemaVersion':1,'scope':'client:public',
+        'snapshotId':'sha256-'+hash('b'),'snapshotHash':hash('b')},
+      pins: [pin], currentIdentity: () => events.current(binding) &&
+          roleRead && (active?.call() ?? true),
+      readCurrentHead: readHead ?? (() async => true),
+    );
+
+    test('S1 fresh view separates request preguard from disclosure; no cache authority', () async {
+      var heads = 0;
+      final view = freshView(readHead: () async {heads++; return true;});
+      final fresh = P22RatingCache(events,canRead:(_)=>roleRead,rpc:cache.rpc);
+      expect(view.labelFor(pin),isNull);
+      final first = await fresh.refreshForCurrentView(view,pin);
+      expect(first!.schemaVersion,2);
+      expect(heads,2);
+      expect(requests.single,{...pin.readBody,'acceptSchemaVersion':2});
+      expect(view.labelFor(pin),'5,0 · N=1 · предварительно');
+      expect(await fresh.cached(binding,pin,schemaVersion:2),isNull);
+      final other = freshView();
+      expect(other.labelFor(pin),isNull);
+      view.close();
+      expect(view.labelFor(pin),isNull);
+      other.close();
+    });
+
+    test('S1 HEAD change after response prevents any disclosure', () async {
+      var heads = 0;
+      final view = freshView(readHead: () async => ++heads == 1);
+      final fresh = P22RatingCache(events,canRead:(_)=>true,rpc:cache.rpc);
+      expect(await fresh.refreshForCurrentView(view,pin),isNull);
+      expect(requests.length,1);
+      expect(view.isCurrent,isFalse);
+      expect(view.labelFor(pin),isNull);
+      expect(await fresh.cached(binding,pin,schemaVersion:2),isNull);
+    });
+
+    test('S1 denial, wrong pin, identity change and failed refresh fail closed', () async {
+      final view = freshView();
+      final fresh = P22RatingCache(events,canRead:(_)=>roleRead,rpc:cache.rpc);
+      final wrong = P22RatingPin(pin.programId,{...pin.pin,'sha256':hash('f')});
+      await expectLater(fresh.refreshForCurrentView(view,wrong),throwsFormatException);
+      expect(requests,isEmpty);
+      await fresh.refreshForCurrentView(view,pin);
+      serverDenied=true;
+      await expectLater(fresh.refreshForCurrentView(view,pin),throwsA(isA<AlchemistFailure>()));
+      expect(view.labelFor(pin),isNull);
+      serverDenied=false;
+      revision++;
+      await fresh.refreshForCurrentView(view,pin);
+      generation++;
+      expect(view.labelFor(pin),isNull);
+      view.close();
+    });
+
+    test('S1 close and superseded ticket cannot resurrect delayed response', () async {
+      final view = freshView();
+      final started=Completer<void>(), pending=Completer<Map<String,dynamic>>();
+      final fresh=P22RatingCache(events,canRead:(_)=>true,
+        rpc:(_,_) {started.complete();return pending.future;});
+      final lateResult=fresh.refreshForCurrentView(view,pin);
+      final expectation=expectLater(lateResult,throwsFormatException);
+      await started.future;
+      await fresh.invalidate(binding,pin);
+      view.close();
+      pending.complete(envelope(2));
+      await expectation;
+      expect(view.labelFor(pin),isNull);
+    });
+
     test('same route, v1 default, first vote v2, separate hashes and shared revision fence', () async {
       final old=await cache.refresh(binding,pin);
       expect(requests.single,pin.readBody);

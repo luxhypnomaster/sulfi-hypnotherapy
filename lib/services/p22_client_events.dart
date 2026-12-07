@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
+import 'package:flutter/foundation.dart' show ChangeNotifier;
 
 import '../models/content_revision.dart';
 import '../models/ratings22.dart' show ProgramOverallRatingV2;
@@ -451,6 +452,98 @@ class P22RatingOverlay {
   }
 }
 
+/// One open exact catalog view. The HEAD callback is an authorized network
+/// read; the local predicate can only restrict requests and disclosure.
+/// No durable rating envelope can create a disclosure lease.
+class P22RatingViewBinding extends ChangeNotifier {
+  P22RatingViewBinding({
+    required this.binding, required Map head,
+    required Iterable<P22RatingPin> pins,
+    required this.currentIdentity, required this.readCurrentHead,
+    this.onClose,
+  }) : scope = head['scope'] as String,
+       snapshotId = head['snapshotId'] as String,
+       snapshotHash = head['snapshotHash'] as String,
+       _pins = Set<String>.unmodifiable(pins.map(_pinKey)) {
+    if (scope != 'client:public' || head['schemaVersion'] != 1 ||
+        !_sha(snapshotHash) || snapshotId != 'sha256-$snapshotHash') {
+      throw const FormatException('P22_RATING_VIEW_HEAD');
+    }
+  }
+
+  final P22EventBinding binding;
+  final String scope, snapshotId, snapshotHash;
+  final String viewTicket = newId();
+  final bool Function() currentIdentity;
+  final Future<bool> Function() readCurrentHead;
+  final void Function()? onClose;
+  final Set<String> _pins;
+  final _tickets = <String, String>{};
+  final _values = <String, P22RatingOverlay>{};
+  bool _closed = false;
+
+  static String _pinKey(P22RatingPin pin) =>
+      contentDigest([pin.programId, pin.pin]);
+
+  bool get isCurrent => !_closed && currentIdentity();
+  bool allowsRequest(P22EventBinding b, P22RatingPin pin) =>
+      isCurrent && binding == b && _pins.contains(_pinKey(pin));
+
+  Future<bool> checkHead() async {
+    if (!isCurrent) { close(); return false; }
+    try {
+      if (await readCurrentHead() && isCurrent) return true;
+    } catch (_) {
+      // Unavailable/denied HEAD is not authority.
+    }
+    close();
+    return false;
+  }
+
+  void _begin(P22RatingPin pin, String ticket) {
+    final k = _pinKey(pin);
+    _tickets[k] = ticket;
+    _values.remove(k);
+    notifyListeners();
+  }
+
+  bool _matches(P22EventBinding b, P22RatingPin pin, String ticket) =>
+      allowsRequest(b, pin) && _tickets[_pinKey(pin)] == ticket;
+
+  void _clear(P22RatingPin pin, String ticket) {
+    final k = _pinKey(pin);
+    if (_tickets[k] != ticket) return;
+    _tickets.remove(k);
+    _values.remove(k);
+    if (!_closed) notifyListeners();
+  }
+
+  void _accept(P22EventBinding b, P22RatingPin pin, String ticket,
+      P22RatingOverlay value) {
+    if (!_matches(b, pin, ticket) || value.schemaVersion != 2) {
+      throw const FormatException('P22_RATING_VIEW_CHANGED');
+    }
+    _values[_pinKey(pin)] = value;
+    notifyListeners();
+  }
+
+  /// Consult the live predicate at render time; never retain an old Future
+  /// value as permission to disclose.
+  String? labelFor(P22RatingPin? pin) {
+    if (pin == null || !allowsRequest(binding, pin)) return null;
+    return _values[_pinKey(pin)]?.label;
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _tickets.clear();
+    _values.clear();
+    onClose?.call();
+    notifyListeners();
+  }
+}
+
 /// Store an exact pin-to-epoch pointer and a separate per-program/epoch
 /// high-water. A durable per-pin ticket fences late responses across instances
 /// and invalidation. Authority and current pin must be supplied by C8.
@@ -464,6 +557,17 @@ class P22RatingCache {
   // Existing callers stay v1; no implicit downgrade or v2 UI activation.
   final bool Function(P22RatingPin)? canReadV2;
   final P22EventRpc rpc;
+  final _freshViews = <String, ({P22RatingViewBinding view,
+      P22RatingPin pin, String ticket})>{};
+
+  void _clearFresh(String key) {
+    final lease = _freshViews.remove(key);
+    if (lease != null) lease.view._clear(lease.pin, lease.ticket);
+  }
+
+  void releaseCurrentView(P22RatingViewBinding view) {
+    _freshViews.removeWhere((_, lease) => identical(lease.view, view));
+  }
 
   String _key(P22EventBinding b, P22RatingPin pin) =>
     'p22-rating-pin:${events.namespace(b.owner)}:${contentDigest([pin.programId,pin.pin])}';
@@ -520,6 +624,7 @@ class P22RatingCache {
 
   Future<void> invalidate(P22EventBinding b, P22RatingPin pin) async {
     if (!events.current(b)) return;
+    _clearFresh(_key(b,pin));
     await events.db.transaction((tx) async {
       if (!events.current(b)) return;
       final key = _key(b,pin), old = await _read(tx,key);
@@ -529,55 +634,115 @@ class P22RatingCache {
   }
 
   Future<P22RatingOverlay?> refresh(P22EventBinding b, P22RatingPin pin,
-      {int schemaVersion = 1}) async {
+      {int schemaVersion = 1}) =>
+      _refresh(b, pin, schemaVersion: schemaVersion);
+
+  /// S1 only: a fresh authenticated response for this exact open view. The
+  /// existing cache is retained as a version/revision fence, not authority.
+  Future<P22RatingOverlay?> refreshForCurrentView(
+      P22RatingViewBinding view, P22RatingPin pin) =>
+      _refresh(view.binding, pin, schemaVersion: 2, view: view);
+
+  Future<P22RatingOverlay?> _refresh(P22EventBinding b, P22RatingPin pin,
+      {required int schemaVersion, P22RatingViewBinding? view}) async {
     _version(schemaVersion);
-    _guard(b,pin,schemaVersion);
-    final key = _key(b,pin), ticket = newId();
-    await events.db.transaction((tx) async {
+    if (view == null) {
       _guard(b,pin,schemaVersion);
-      final old = await _read(tx,key);
-      await _write(tx,key,{...old,'ticket':ticket});
-      _guard(b,pin,schemaVersion);
-    });
-    Map<String,dynamic> response;
-    try {
-      response = await rpc('ratings/v1/read',{
-        ...pin.readBody, if (schemaVersion == 2) 'acceptSchemaVersion':2,
-      });
-    } on AlchemistFailure catch (failure) {
-      if (const [401,403,404].contains(failure.status) && events.current(b)) {
-        await events.db.transaction((tx) async {
-          final old = await _read(tx,key);
-          if (events.current(b) && old['ticket'] == ticket) {
-            await _write(tx,key,{...old,'ticket':newId(),'denied':true});
-          }
-        });
-      }
-      rethrow;
+    } else if (schemaVersion != 2 || !events.current(b) ||
+        !canRead(pin) || !view.allowsRequest(b,pin)) {
+      throw const FormatException('P22_RATING_VIEW_CHANGED');
     }
-    _guard(b,pin,schemaVersion);
-    final value = P22RatingOverlay(pin,response,schemaVersion:schemaVersion);
-    await events.db.transaction((tx) async {
-      _guard(b,pin,schemaVersion);
-      final pointer = await _read(tx,key);
-      if (pointer['ticket'] != ticket) return;
-      final ekey = _epochKey(b,pin,value.epoch,schemaVersion);
-      final previous = await _epochValue(tx,b,pin,value.epoch,schemaVersion);
-      final other = await _epochValue(tx,b,pin,value.epoch,schemaVersion == 1 ? 2 : 1);
-      // Never compare hashes from different projection versions.
-      if (previous != null && value.revision == previous.revision && value.hash != previous.hash) {
-        throw const FormatException('P22_RATING_REVISION_CONFLICT');
+    final key = _key(b,pin), ticket = newId();
+    _clearFresh(key);
+    if (view != null) {
+      _freshViews[key] = (view:view, pin:pin, ticket:ticket);
+      view._begin(pin,ticket);
+    }
+    void guard() {
+      if (view == null) {
+        _guard(b,pin,schemaVersion);
+      } else if (!events.current(b) || !canRead(pin) ||
+          _freshViews[key]?.ticket != ticket ||
+          _freshViews[key]?.view.viewTicket != view.viewTicket ||
+          !view._matches(b,pin,ticket)) {
+        throw const FormatException('P22_RATING_VIEW_CHANGED');
       }
-      if (previous != null && value.revision < previous.revision ||
-          other != null && value.revision < other.revision ||
-          pointer['revision'] is int && value.revision < pointer['revision'] ||
-          pointer['revision'] == value.revision && pointer['epoch'] != null && pointer['epoch'] != value.epoch) {
-        throw const FormatException('P22_RATING_ROLLBACK');
+    }
+    var disclosed = false;
+    try {
+      if (view != null && !await view.checkHead()) return null;
+      guard();
+      await events.db.transaction((tx) async {
+        guard();
+        final old = await _read(tx,key);
+        guard();
+        await _write(tx,key,{...old,'ticket':ticket});
+        guard();
+      });
+      guard();
+      Map<String,dynamic> response;
+      try {
+        response = await rpc('ratings/v1/read',{
+          ...pin.readBody, if (schemaVersion == 2) 'acceptSchemaVersion':2,
+        });
+      } on AlchemistFailure catch (failure) {
+        if (const [401,403,404].contains(failure.status) && events.current(b)) {
+          await events.db.transaction((tx) async {
+            final old = await _read(tx,key);
+            if (events.current(b) && old['ticket'] == ticket) {
+              await _write(tx,key,{...old,'ticket':newId(),'denied':true});
+            }
+          });
+        }
+        rethrow;
       }
-      await _write(tx,ekey,{'envelope':value.envelope});
-      await _write(tx,key,{'ticket':ticket,'epoch':value.epoch,'revision':value.revision,'denied':false});
-      _guard(b,pin,schemaVersion);
-    });
-    return cached(b,pin,schemaVersion:schemaVersion);
+      guard();
+      final value = P22RatingOverlay(pin,response,schemaVersion:schemaVersion);
+      // The exact authenticated v2 response is the deny observation. The
+      // second authorized HEAD must still be the selected immutable HEAD.
+      if (view != null && !await view.checkHead()) return null;
+      guard();
+      var wrote = false;
+      await events.db.transaction((tx) async {
+        guard();
+        final pointer = await _read(tx,key);
+        if (pointer['ticket'] != ticket) return;
+        final ekey = _epochKey(b,pin,value.epoch,schemaVersion);
+        final previous = await _epochValue(tx,b,pin,value.epoch,schemaVersion);
+        final other = await _epochValue(tx,b,pin,value.epoch,schemaVersion == 1 ? 2 : 1);
+        // Never compare hashes from different projection versions.
+        if (previous != null && value.revision == previous.revision && value.hash != previous.hash) {
+          throw const FormatException('P22_RATING_REVISION_CONFLICT');
+        }
+        if (previous != null && value.revision < previous.revision ||
+            other != null && value.revision < other.revision ||
+            pointer['revision'] is int && value.revision < pointer['revision'] ||
+            pointer['revision'] == value.revision && pointer['epoch'] != null && pointer['epoch'] != value.epoch) {
+          throw const FormatException('P22_RATING_ROLLBACK');
+        }
+        guard();
+        await _write(tx,ekey,{'envelope':value.envelope});
+        await _write(tx,key,{'ticket':ticket,'epoch':value.epoch,'revision':value.revision,'denied':false});
+        guard();
+        wrote = true;
+      });
+      if (view == null) return cached(b,pin,schemaVersion:schemaVersion);
+      if (!wrote) return null;
+      // A newer refresh/deny can supersede the durable ticket while local I/O
+      // is pending. Read back the fence, never the cached rating payload.
+      final pointer = await _read(events.db,key);
+      guard();
+      if (pointer['ticket'] != ticket || pointer['denied'] != false ||
+          pointer['epoch'] != value.epoch || pointer['revision'] != value.revision) {
+        return null;
+      }
+      view._accept(b,pin,ticket,value);
+      disclosed = true;
+      return value;
+    } finally {
+      if (view != null && !disclosed && _freshViews[key]?.ticket == ticket) {
+        _clearFresh(key);
+      }
+    }
   }
 }

@@ -376,6 +376,91 @@ class SessionController extends ChangeNotifier {
     }
   }
 
+  P22RatingViewBinding? _currentRatingView;
+  int _ratingViewSerial = 0;
+
+  /// Build a disclosure view only from a hash-verified immutable snapshot and
+  /// a fresh authorized R1 HEAD. Identity flags are preguards, not authority.
+  Future<P22RatingViewBinding?> openP22RatingView(
+      Map head, Map snapshot, {
+      required bool Function() foreground,
+      VerifiedCatalogProjection? projection,
+    }) async {
+    final serial = ++_ratingViewSerial;
+    _currentRatingView?.close();
+    final cache = p22RatingCache, client = _p22;
+    final b = cache?.events.capture();
+    if (cache == null || client == null || b == null ||
+        !P22StagingClient.r1Enabled || client.r1Credentials == null ||
+        isEditor || backgroundWorker || !_verifiedClient || !foreground()) return null;
+    bool current() => !_disposed && serial == _ratingViewSerial &&
+        foreground() && !isEditor && !backgroundWorker && _verifiedClient &&
+        cache.events.current(b) && client.owner() == b.owner &&
+        client.epoch() == b.generation;
+    try {
+      CatalogSnapshotSync.verify(head,snapshot,P22StagingClient.scope);
+      final headDigest = contentDigest(head);
+      final projectionDigest = projection == null ? null : contentDigest(projection.head);
+      if (projection != null &&
+          (contentDigest(projection.baseHead) != headDigest ||
+           contentDigest(projection.baseSnapshot) != contentDigest(snapshot))) return null;
+      final pins = <P22RatingPin>[];
+      for (final item in snapshot['items'] as List) {
+        final pin = ratingPinForCatalog(item as Map);
+        if (pin != null) pins.add(pin);
+      }
+      if (pins.isEmpty || !current()) return null;
+      final sync = p22Catalog, diarySource = diary, policySource = policy;
+      late final P22RatingViewBinding view;
+      void identityChanged() { if (!current()) view.close(); }
+      // CatalogSnapshotSync notifies on a newly committed observed HEAD.
+      // Conservatively close the view rather than rebinding its rating leases.
+      void catalogChanged() => view.close();
+      view = P22RatingViewBinding(
+        binding:b, head:head, pins:pins, currentIdentity:current,
+        readCurrentHead:() async {
+          if (!current()) return false;
+          final latest = await client.head(P22StagingClient.scope);
+          if (!current() || contentDigest(latest) != headDigest) return false;
+          if (projectionDigest != null) {
+            final latestProjection = await client.headV2(P22StagingClient.scope);
+            if (!current() || contentDigest(latestProjection) != projectionDigest) return false;
+          }
+          return current();
+        },
+        onClose:() {
+          sync?.removeListener(catalogChanged);
+          diarySource?.removeListener(identityChanged);
+          policySource.removeListener(identityChanged);
+          cache.releaseCurrentView(view);
+          if (identical(_currentRatingView,view)) _currentRatingView = null;
+        },
+      );
+      _currentRatingView = view;
+      sync?.addListener(catalogChanged);
+      diarySource?.addListener(identityChanged);
+      policySource.addListener(identityChanged);
+      if (!await view.checkHead()) return null;
+      return view.isCurrent ? view : null;
+    } catch (_) {
+      if (serial == _ratingViewSerial) _currentRatingView?.close();
+      return null;
+    }
+  }
+
+  Future<void> refreshP22RatingView(P22RatingViewBinding view,
+      P22RatingPin pin) async {
+    final cache = p22RatingCache;
+    if (cache == null || !identical(_currentRatingView,view) || !view.isCurrent) return;
+    try {
+      await cache.refreshForCurrentView(view,pin);
+    } catch (_) {
+      // No legacy downgrade, durable-cache fallback or stale label.
+      // A rejected/failed refresh invalidates this exact open view.
+      view.close();
+    }
+  }
+
   Future<P22RatingOverlay?> readP22CatalogProgramRating(
     P22RatingPin pin,
   ) async {
@@ -2079,6 +2164,8 @@ class SessionController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _ratingViewSerial++;
+    _currentRatingView?.close();
     library.policy.removeListener(_notify);
     _cloudQueue?.dispose();
     _snapshotSync?.dispose();

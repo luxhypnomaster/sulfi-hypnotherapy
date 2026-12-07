@@ -30,7 +30,8 @@ class AlchemistStoreScreen extends StatefulWidget {
   State<AlchemistStoreScreen> createState() => _AlchemistStoreScreenState();
 }
 
-class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
+class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
+    with WidgetsBindingObserver {
   final query = TextEditingController();
   final category = TextEditingController(), tag = TextEditingController();
   List<Map<String, dynamic>> cards = [];
@@ -40,6 +41,43 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
   bool paused = false, loading = false, authenticated = false;
   int _loadGeneration = 0;
   String _scope = 'public';
+  P22RatingViewBinding? _visibleRatingView;
+  bool get _ratingForeground => mounted &&
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  void _closeRatingView(P22RatingViewBinding? view) {
+    view?.close();
+    if (identical(_visibleRatingView,view)) _visibleRatingView = null;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _closeRatingView(_visibleRatingView);
+  }
+
+  Future<P22RatingViewBinding?> _openRatingView(Map head, Map snapshot,
+      Iterable<P22RatingPin> pins, {VerifiedCatalogProjection? projection}) async {
+    _closeRatingView(_visibleRatingView);
+    final selected = pins.take(12).toList(growable:false);
+    if (!_ratingForeground || selected.isEmpty) return null;
+    final controller = widget.controller;
+    final view = await controller.openP22RatingView(head,snapshot,
+      foreground:()=>_ratingForeground,projection:projection);
+    if (view == null) return null;
+    if (!_ratingForeground || !view.isCurrent) {
+      view.close();
+      return null;
+    }
+    _visibleRatingView = view;
+    unawaited(() async {
+      for (final pin in selected) {
+        if (!view.isCurrent) break;
+        await controller.refreshP22RatingView(view,pin);
+      }
+    }());
+    return view;
+  }
+
   Future<void> metadataChanged() async {
     final generation = _loadGeneration;
     final cached = await widget.controller.metadata?.cachedCards();
@@ -90,8 +128,31 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
     final categories=(projection.snapshot['categories'] as List).toList()
       ..sort((a,b)=>(a['order'] as int).compareTo(b['order'] as int));
     final selected=<String>{};
-    await showDialog<void>(context:context,builder:(dialog)=>StatefulBuilder(
-      builder:(context,refresh)=>ListenableBuilder(listenable:c,builder:(_,__)=>SimpleDialog(
+    // Only canonical v1 root pins can use the existing program-rating route.
+    // The projected item must identify the same root/package, never a child.
+    final basePins = <Object?, P22RatingPin>{};
+    for (final raw in projection.baseSnapshot['items'] as List) {
+      final item = raw as Map;
+      final pin = c.ratingPinForCatalog(item);
+      if (pin != null) basePins[item['contentId']] = pin;
+    }
+    final ratingPins = <Object?, P22RatingPin>{};
+    for (final entry in entries) {
+      final item = entry.item;
+      final pin = basePins[item['contentId']];
+      if (pin != null && item['revisionId'] == pin.pin['revisionId'] &&
+          item['sha256'] == pin.pin['sha256'] &&
+          item['packageClosureHash'] == pin.pin['closureHash']) {
+        ratingPins[item['contentId']] = pin;
+      }
+    }
+    final ratingView = await _openRatingView(projection.baseHead,
+      projection.baseSnapshot,ratingPins.values,projection:projection);
+    if (!current()) { _closeRatingView(ratingView); return; }
+    try {
+      await showDialog<void>(context:context,builder:(dialog)=>StatefulBuilder(
+      builder:(context,refresh)=>ListenableBuilder(
+        listenable:Listenable.merge([c,?ratingView]),builder:(_,__)=>SimpleDialog(
         title:const Text('Каталог P22'),
         children:!current()?const [ListTile(title:Text('Аккаунт изменён'))]:[
           if(c.policy.isAuthor)ListTile(
@@ -115,6 +176,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
                 entry.card['annotation'] as String,entry.card['description'] as String,
                 projectionDurationLabel(entry.card['durationMs'],entry.card['durationEstimate'] as bool),
                 entry.categoryNames.join(' · '),
+                if (ratingView?.labelFor(ratingPins[entry.item['contentId']]) case final String label) label,
                 'Объём аудио: '+projectionBytesLabel(entry.sizes['requiredBytes']),
                 'Локально проверено: '+projectionBytesLabel(entry.sizes['localBytes']),
                 'Осталось скачать: '+projectionBytesLabel(entry.sizes['missingBytes']),
@@ -122,7 +184,8 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
             ),
         ],
       )),
-    ));
+      ));
+    } finally { _closeRatingView(ratingView); }
   }
 
   Future<void> chooseP22Package() async {
@@ -157,22 +220,20 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
         setState(() => error = 'В каталоге P22 пока нет материалов');
         return;
       }
-      var viewOpen = true;
-      final ratings = <Object?, Future<P22RatingOverlay?>>{};
-      if (widget.controller.p22RatingCache != null) {
-        Future<P22RatingOverlay?> previous = Future.value();
-        for (final item in items.where((v) => widget.controller.ratingPinForCatalog(v) != null).take(12)) {
-          final pin = widget.controller.ratingPinForCatalog(item)!;
-          final next = previous.then((_) =>
-              viewOpen && sameIdentity() ? widget.controller.readP22CatalogProgramRating(pin) : null);
-          ratings[item['contentId']] = next;
-          previous = next.then((value) => value, onError: (Object _) => null);
-        }
+      final ratingPins = <Object?, P22RatingPin>{};
+      for (final item in items) {
+        final pin = widget.controller.ratingPinForCatalog(item);
+        if (pin != null) ratingPins[item['contentId']] = pin;
       }
-      final choice = await showDialog<Map<String, dynamic>>(
+      final ratingView = await _openRatingView(view['head'] as Map,
+        view['snapshot'] as Map,ratingPins.values);
+      if (!sameIdentity()) { _closeRatingView(ratingView); return; }
+      Map<String,dynamic>? choice;
+      try {
+        choice = await showDialog<Map<String, dynamic>>(
         context: context,
         builder: (dialog) => ListenableBuilder(
-          listenable: Listenable.merge([widget.controller, ?diary]),
+          listenable: Listenable.merge([widget.controller, ?diary, ?ratingView]),
           builder: (_, _) => SimpleDialog(
             title: const Text('Файлы каталога P22'),
             children: sameIdentity() ? [
@@ -183,20 +244,16 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(item['title'] as String? ?? item['contentId'] as String),
-                      if (ratings[item['contentId']] case final rating?)
-                        FutureBuilder<P22RatingOverlay?>(
-                          future: rating,
-                          builder: (context, result) => sameIdentity() && result.data != null
-                            ? Text(result.data!.label) : const SizedBox.shrink(),
-                        ),
+                      if (ratingView?.labelFor(ratingPins[item['contentId']]) case final String label)
+                        Text(label),
                     ],
                   ),
                 ),
             ] : const [ListTile(title: Text('Аккаунт изменён'))],
           ),
         ),
-      );
-      viewOpen = false;
+        );
+      } finally { _closeRatingView(ratingView); }
       if (!mounted || choice == null || !sameIdentity()) return;
       if (choice['course']?['schemaVersion'] == 2) {
         await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => Course22Screen(
@@ -305,6 +362,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     kind = widget.productKind;
     _scope = widget.controller.diary?.api?.readerScope ?? 'public';
     authenticated = widget.controller.diary?.authenticated ?? false;
@@ -316,6 +374,8 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen> {
 
   @override
   void dispose() {
+    _closeRatingView(_visibleRatingView);
+    WidgetsBinding.instance.removeObserver(this);
     paused = true;
     widget.controller.diary?.removeListener(accountChanged);
     widget.controller.metadata?.removeListener(metadataChanged);
