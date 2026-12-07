@@ -1,0 +1,409 @@
+// Minimal GAS7 composition, no deployment, scheduled mutation or legacy admission.
+// All bindings are trusted server-only values. No binding may come from request JSON.
+import {createGas7AuthorityStore} from './drive-authority.mjs';
+import {createPassiveGasRuntime} from './passive-gas-runtime.mjs';
+import {createPassiveObserver} from './passive-observer.mjs';
+import {createCf1Contract} from './cf1-contract.mjs';
+import {createCf1Diagnostics} from './cf1-diagnostics.mjs';
+import {createMvpManualRuntime} from './mvp-manual-runtime.mjs';
+import {createR1AuthorityCodec} from './r1-authority-codec.mjs';
+import {createGas7EffectState} from './gas7-effect-protocol.mjs';
+import {createGas7MasterProof,createGas7ProofPrimitives} from './gas7-master-proof.mjs';
+import {createGas7EnrollmentOffers} from './gas7-enrollment-offers.mjs';
+import {createOnrezaManualControl} from './onreza-manual.mjs';
+const documentId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4';
+const parentId='0ABrLaZRM6rT6Uk9PVA';
+const fail=code=>{throw Error(code);};
+const unavailable=()=>({ok:false,status:503,error:{code:'GAS7_BINDING_REQUIRED'}});
+export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profile,
+  admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
+  readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings,clock=()=>Date.now()}){
+  if(profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
+    profile.authority?.parentId!==parentId||typeof verifyMachineIdentity!=='function'||
+    typeof readProviderCredential!=='function'||typeof admitProviderRead!=='function'||
+    typeof clock!=='function')fail('GAS7_BINDING_REQUIRED');
+  const codec=createR1AuthorityCodec({ownerSubject:profile.authority.ownerSubject});
+  const canonical=x=>JSON.stringify(x);
+  const effect=createGas7EffectState({storePort,scope:profile.authority.scope,epoch:profile.authority.epoch,targetRef:profile.targetRef});
+  const proofPort=createGas7MasterProof({storePort,environment:profile.r1Environment,audience:profile.r1Audience,
+    googleAudience:profile.googleAudience,primitives:proofPrimitives,verifyGoogle,clock});
+  const action=(operation,request)=>({operation,request});
+  const offers=createGas7EnrollmentOffers({storePort,codec,primitives:proofPrimitives,hash:proofPort.actionHash,clock});
+  const verifyMaster=({credential,current})=>proofPort.verify({current,credential,
+    action:action('gas7.status',{targetRef:profile.targetRef}),consume:true});
+  const verifyAuthorityActor=({phase,current,action:a,credential,stepUp,requestId,expectedDigest})=>
+    proofPort.verify({current,credential,stepUp,consume:phase==='COMMIT',action:action('gas7.authorityMutate',{
+      targetRef:profile.targetRef,operation:a.operation,requestId,expectedDigest,request:a.request})});
+  const admitAuthorityMutationFence=()=>effect.assertIdle();
+  function authorizeManual({current,phase,action:a,proof}){
+    const op=phase==='PREVIEW'?'gas7.recoveryPreview':phase==='STATUS'?'gas7.recoveryStatus':'gas7.recoveryConfirm';
+    const request=phase==='PREVIEW'?{targetRef:profile.targetRef,action:a.action,requestId:a.requestId}:
+      phase==='STATUS'?{targetRef:profile.targetRef,requestId:a.requestId}:{targetRef:profile.targetRef,intent:a};
+    if(phase==='QUEUE_INITIALIZE')return proofPort.verify({current,credential:proof.credential,stepUp:proof.stepUp,
+      action:action('gas7.queueInitialize',{targetRef:profile.targetRef}),consume:true});
+    return proofPort.verify({current,credential:proof.credential,stepUp:proof.stepUp,
+      action:action(op,request),consume:phase!=='CONFIRM_PREPARE'});
+  }
+  const updateIntent=intent=>intent.action==='release.update';
+  const jobKind=job=>updateIntent(job.request.nativeIntent)?'DEPLOY':'MANUAL';
+  const jobBinding=job=>jobKind(job)==='DEPLOY'?'deploy:'+job.request.nativeIntent.commitSha:'manual:'+job.id+':'+job.fence;
+  // All callers are inside the current authority lock after an independent
+  // OWNER proof, or use the exact durable job/claim with another current proof.
+  function prepareUpdate({current,owner,requestId,intent,phase}){
+    if(typeof authorizeNativeUpdate!=='function')fail('UPDATE_BINDING_REQUIRED');
+    const pin=authorizeNativeUpdate({current,owner,requestId,intent,phase});
+    if(phase!=='SETTLEMENT'){
+      const old=deliveryInspector.inspectDelivery(pin.previous.deploymentId,pin.previous.commitSha);
+      if(!confirmServing(old,pin.previous))fail('DEPLOY_PREVIOUS_RELEASE_CHANGED');
+    }
+    return pin;
+  }
+  function claimCommonEffect({current,job,intent}){
+    const kind=jobKind(job),binding=jobBinding(job);
+    if(kind==='DEPLOY')prepareUpdate({current,owner:{role:'OWNER',principalRef:job.principalRef},
+      requestId:intent.requestId,intent,phase:'CLAIM'});
+    let claim;
+    try{claim=effect.claim(current,{operationId:intent.requestId,kind,principal:job.principalRef,binding});}
+    catch(e){
+      // COMMON_EFFECT_BUSY is emitted before any property write. Confirm a
+      // different active claim and no exact completed claim before classifying
+      // this local job as provably unsent.
+      if(e?.message==='COMMON_EFFECT_BUSY'){
+        const s=effect.read();
+        if(s.active&&s.active.operationId!==intent.requestId&&s.last?.claim.operationId!==intent.requestId&&
+          s.startup?.claim.operationId!==intent.requestId&&s.startupLast?.claim.operationId!==intent.requestId)
+          fail('MANUAL_COMMON_BUSY_UNSENT');
+      }
+      throw e;
+    }
+    return {verified:true,jobId:job.id,fence:job.fence,targetRef:profile.targetRef,currentDigest:current.digest,claim};
+  }
+  function assertCommonEffect({claim,current,job,intent}){
+    if(claim?.jobId!==job.id||claim.fence!==job.fence||claim.claim?.operationId!==intent.requestId||
+      claim.claim.kind!==jobKind(job)||claim.claim.binding!==jobBinding(job)||
+      claim.claim.principal!==job.principalRef||!effect.assertClaim(current,claim.claim))return false;
+    // Refresh the protected admission and backup/readback immediately before
+    // the one native POST. Preview alone never authorizes delivery.
+    if(jobKind(job)==='DEPLOY')prepareUpdate({current,owner:{role:'OWNER',principalRef:job.principalRef},
+      requestId:intent.requestId,intent,phase:'CLAIM'});
+    return true;
+  }
+  function finalizeCommonEffect({current,job,observation,receipt}){
+    const state=effect.read(),claim=state.active?.operationId===job.request.requestId?state.active:state.last?.claim;
+    const kind=jobKind(job);
+    if(!claim||claim.kind!==kind||claim.operationId!==job.request.requestId||claim.principal!==job.principalRef||
+      claim.binding!==jobBinding(job)||receipt.jobId!==job.id||receipt.fence!==job.fence||
+      receipt.runRef!==job.runRef||receipt.final!==true||
+      (observation.state==='SERVING_CONFIRMED'?'PASS':observation.state==='PROVIDER_FAILED'?'FAIL':null)!==receipt.status)fail('MANUAL_COMMON_FENCE_REQUIRED');
+    const terminal={claim,outcome:receipt.status,receiptId:receipt.receiptId};
+    if(kind==='DEPLOY'&&canonical(state.last)!==canonical(terminal)){
+      effect.assertClaim(current,claim);
+      const provider=job.providerReceipt;
+      if(!provider||provider.operationId!==job.runRef||observation.operationId!==provider.operationId||
+         observation.deploymentId!==provider.deploymentId)fail('DEPLOY_READBACK_UNCONFIRMED');
+      if(receipt.status==='PASS'){
+        // native.observe has verified the exact operation, generation,
+        // deployment, commit and current provider convergence. DEPLOY finish
+        // additionally requires the same parent's SETTLED startup child.
+        if(observation.generation!==provider.generation||
+          state.startup!==null||state.startupLast?.parentOperationId!==claim.operationId||
+          state.startupLast.outcome!=='SETTLED')fail('COMMON_EFFECT_STARTUP_UNSETTLED');
+      }else{
+        // Provider failure is NOT safe release. Require actual protected
+        // rollback evidence and independent exact prior serving readback.
+        if(typeof readDeploySettlement!=='function')fail('DEPLOY_SETTLEMENT_REQUIRED');
+        const pin=prepareUpdate({current,owner:{role:'OWNER',principalRef:job.principalRef},
+          requestId:job.request.requestId,intent:job.request.nativeIntent,phase:'SETTLEMENT'});
+        const proof=readDeploySettlement(pin,{outcome:'FAIL',receiptId:receipt.receiptId}),d=proof.delivery;
+        if(d.operationId!==provider.operationId||d.deploymentId!==provider.deploymentId||
+           d.generation!==provider.generation||d.commitSha!==provider.commitSha||
+           !greater(proof.rollback.generation,d.generation)||
+           !confirmServing(deliveryInspector.inspectDelivery(proof.rollback.deploymentId,proof.rollback.commitSha),proof.rollback))
+          fail('DEPLOY_ROLLBACK_UNCONFIRMED');
+      }
+    }
+    effect.finish(current,claim,{outcome:receipt.status,receiptId:receipt.receiptId});
+    return {verified:true,safeToRelease:true,receiptId:receipt.receiptId,jobId:job.id,fence:job.fence,status:receipt.status,runRef:job.runRef};
+  }
+  function checkedActor(current,verified){return codec.resolveMaster(current.record.authority,verified,clock());}
+  // Final mutation admission happens inside the existing authority lock, after
+  // CAS predecessor check. Exact R1 proof and cross-server interlock are real bindings.
+  function admitMutation(old,next,proof){
+    if(proof?.kind==='R1_ADMIN_ACTION'){
+      if(typeof verifyAuthorityActor!=='function'||typeof admitAuthorityMutationFence!=='function')return false;
+      const current={record:old,digest:storePort.sha256(canonical(old))};
+      if(proof.expectedDigest!==current.digest||proof.requestId!==next.operationId)return false;
+      const a=checkedActor(current,verifyAuthorityActor({phase:'COMMIT',current,action:proof.action,
+        credential:proof.credential,stepUp:proof.stepUp,requestId:proof.requestId,expectedDigest:proof.expectedDigest}));
+      const plan=codec.plan(old.authority,a,proof.action.operation,proof.action.request);
+      return plan.changed&&canonical(plan.authority)===canonical(next.authority)&&
+        admitAuthorityMutationFence({current,next,action:proof.action,actor:a,operationId:proof.requestId})===true;
+    }
+    // Other positive account/device admission requires actual verified R1
+    // enrollment and exact owner/scoped-admin approval. No generic fallback.
+    if(proof?.kind!=='R1_VERIFIED_ENROLLMENT')return false;
+    const current={record:old,digest:storePort.sha256(canonical(old))};
+    if(current.digest!==proof.request.expectedDigest||next.operationId!==proof.request.requestId)return false;
+    effect.assertIdle();
+    const a=checkedActor(current,proofPort.verify({current,credential:proof.credential,stepUp:proof.stepUp,
+      action:action('gas7.enrollmentAdmit',proof.request),consume:true}));
+    const plan=offers.plan(current,a,proof.request);
+    return plan.changed&&canonical(plan.authority)===canonical(next.authority);
+  }
+  const authority=createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,
+    profile:profile.authority,normalizeAuthority:codec.normalizeAuthority,admitBootstrap:(record,proof)=>{
+      if(admitBootstrap(record,proof)!==true)return false;
+      // This callback runs under the virgin Docs authority lock. Initialize
+      // the common fence before publishing ACTIVE; no separate partial-open window.
+      if(storePort.get('gas7.iam.effect.v1')===null)effect.initialize();
+      else{const s=effect.read();if(s.active!==null||s.last!==null)fail('COMMON_EFFECT_BOOTSTRAP_NOT_VIRGIN');}
+      return true;
+    },admitMutation});
+  // Actual verifier must establish identity/device/proof (never a role boolean).
+  // Role, scope and generations are rederived from the current external record.
+  function readActor(credential,ctx,current){return checkedActor(current,verifyMaster({credential,context:ctx,current}));}
+  const verifyCurrentMaster=(credential,ctx)=>authority.withCurrent(current=>{
+    try{readActor(credential,ctx,current);return true;}catch(e){if(e?.message==='AUTHORITY_ACTOR_DENIED')return false;throw e;}
+  });
+  function mutateAuthority(q,credential){
+    if(typeof verifyAuthorityActor!=='function'||typeof admitAuthorityMutationFence!=='function')fail('AUTHORITY_MUTATION_BINDING_REQUIRED');
+    if(typeof q.requestId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(q.requestId)||
+      typeof q.expectedDigest!=='string'||!/^[a-f0-9]{64}$/.test(q.expectedDigest)||
+      !['ROLE_SET','TRUST_SET'].includes(q.operation)||(q.operation==='ROLE_SET'&&q.request?.requestId!==q.requestId))fail('AUTHORITY_ACTION_INVALID');
+    const action={operation:q.operation,request:q.request};
+    const proof={kind:'R1_ADMIN_ACTION',action,requestId:q.requestId,expectedDigest:q.expectedDigest,credential,stepUp:q.proof};
+    const p=authority.withCurrent(current=>{
+      if(current.digest!==q.expectedDigest)fail('AUTHORITY_VERSION_CONFLICT');
+      const a=checkedActor(current,verifyAuthorityActor({phase:'PLAN',current,action,credential,stepUp:q.proof,
+        requestId:q.requestId,expectedDigest:q.expectedDigest}));
+      const plan=codec.plan(current.record.authority,a,q.operation,q.request);
+      if(!plan.changed)return {plan,record:current.record,digest:current.digest};
+      if(!Number.isSafeInteger(current.record.sequence+1))fail('AUTHORITY_REVISION_LIMIT');
+      return {plan,digest:current.digest,record:{version:1,state:'ACTIVE',scope:current.record.scope,epoch:current.record.epoch,
+        sequence:current.record.sequence+1,previous:current.digest,operationId:q.requestId,authority:plan.authority}};
+    });
+    if(!p.plan.changed){
+      authority.withCurrent(current=>{if(current.digest!==p.digest)fail('AUTHORITY_VERSION_CONFLICT');
+        effect.assertIdle();verifyAuthorityActor({phase:'COMMIT',current,action,credential,stepUp:q.proof,requestId:q.requestId,expectedDigest:q.expectedDigest});});
+      return {...p.plan.result,sequence:p.record.sequence,digest:p.digest};
+    }
+    const committed=authority.replace(p.digest,p.record,proof);
+    return {...p.plan.result,...committed};
+  }
+  function admitEnrollment(q,credential){
+    const request={targetRef:q.targetRef,offerId:q.offerId,offerDigest:q.offerDigest,expectedDigest:q.expectedDigest,requestId:q.requestId};
+    if(typeof q.requestId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(q.requestId)||
+      typeof q.offerId!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(q.offerId)||
+      !/^[a-f0-9]{64}$/.test(q.offerDigest??'')||!/^[a-f0-9]{64}$/.test(q.expectedDigest??''))fail('AUTHORITY_ACTION_INVALID');
+    const p=authority.withCurrent(current=>{
+      if(current.digest!==q.expectedDigest)fail('AUTHORITY_VERSION_CONFLICT');
+      effect.assertIdle();
+      const a=checkedActor(current,proofPort.verify({current,credential,stepUp:q.proof,
+       action:action('gas7.enrollmentAdmit',request)}));
+      const plan=offers.plan(current,a,request);
+      if(!plan.changed){
+       proofPort.verify({current,credential,stepUp:q.proof,action:action('gas7.enrollmentAdmit',request),consume:true});
+       return {plan,record:current.record,digest:current.digest};
+      }
+      if(!Number.isSafeInteger(current.record.sequence+1))fail('AUTHORITY_REVISION_LIMIT');
+      return {plan,digest:current.digest,record:{version:1,state:'ACTIVE',scope:current.record.scope,epoch:current.record.epoch,
+       sequence:current.record.sequence+1,previous:current.digest,operationId:q.requestId,authority:plan.authority}};
+    });
+    const receipt=p.plan.changed?authority.replace(p.digest,p.record,{kind:'R1_VERIFIED_ENROLLMENT',request,credential,stepUp:q.proof}):
+      {sequence:p.record.sequence,digest:p.digest,operationId:q.requestId};
+    try{authority.withCurrent(()=>offers.remove(request));}catch(_){}
+    return {...receipt,state:'ADMITTED',uid:p.plan.uid,iid:p.plan.iid};
+  }
+  const contract=createCf1Contract(storePort.sha256);
+  const passive=createPassiveGasRuntime({targetRef:profile.targetRef,
+    environmentId:profile.environmentId,clock,UrlFetchApp,storePort,
+    readCredential:readProviderCredential,admitProvider:admitProviderRead,verifyCurrentMaster,
+    observerFactory:createPassiveObserver,diagnosticClassifier:createCf1Diagnostics(contract).classify});
+  function status(request){
+    const before=passive.status(request);
+    if(before.ok!==true)return before;
+    // Existing passive observer enforces a 60-second minimum interval and no wake.
+    // Read-only status refresh, not an exposed tick/dispatch or scheduler.
+    try{passive.scheduledTick();}catch(_){}
+    const after=passive.status(request);
+    if(after.ok!==true)return after;
+    let backup={state:'UNKNOWN'};
+    // Never return arbitrary receipt contents or report a backup from a missing proof.
+    if(typeof readVerifiedBackupStatus==='function'){
+      try{
+        const now=clock(),v=readVerifiedBackupStatus({targetRef:profile.targetRef,now});
+        if(v?.targetRef===profile.targetRef&&v.verified===true&&
+          ['PASS','FAIL','IN_PROGRESS'].includes(v.state)&&
+          Number.isSafeInteger(v.observedAt)&&v.observedAt>=0&&v.observedAt<=now&&
+          Number.isSafeInteger(v.validUntil)&&v.validUntil>now)
+          backup={state:v.state,observedAt:v.observedAt,validUntil:v.validUntil};
+      }catch(_){}
+    }
+    let authorityHead;
+    try{authorityHead=authority.withCurrent(current=>{
+      readActor(request.credential,{targetRef:profile.targetRef,mode:'PASSIVE',now:clock()},current);
+      return {sequence:current.record.sequence,digest:current.digest};
+    });}catch(e){return e?.message==='AUTHORITY_ACTOR_DENIED'?{ok:false,status:403,error:{code:'OBSERVER_ACCESS_DENIED'}}:unavailable();}
+    return {...after,result:{...after.result,backup,authorityHead}};
+  }
+  // No effect path is constructed unless all real private binding ports exist.
+  let manual=null;
+  if(manualBindings!==undefined&&manualBindings!==null&&typeof manualBindings.readManualCredential!=='function')fail('MANUAL_BINDING_REQUIRED');
+  if(manualBindings!==undefined&&manualBindings!==null)manual=createMvpManualRuntime({
+    authority,storePort,UrlFetchApp,profile,clock,
+    readManualCredential:manualBindings.readManualCredential,
+    authorizeOwner:x=>checkedActor(x.current,authorizeManual(x)),claimCommonEffect,
+    assertCommonEffect,finalizeCommonEffect,prepareUpdate,
+    readLostReceipt:({current,job})=>{
+      if(typeof readLostManualReceipt!=='function')return null;
+      const claim=effect.read().active;
+      if(!claim||claim.kind!==jobKind(job)||claim.operationId!==job.request.requestId||claim.principal!==job.principalRef||
+        claim.binding!==jobBinding(job))return null;
+      effect.assertClaim(current,claim);
+      return readLostManualReceipt({claim,job});
+    }});
+  // Reuse the native provider's exact read-only target/source verification.
+  // This inspector cannot dispatch an ONREZA mutation.
+  const deliveryInspector=createOnrezaManualControl({UrlFetchApp,profile:profile.provider,
+    readCredential:kind=>kind==='read'?readProviderCredential()?.token??null:null,admitEffect:()=>false,clock});
+  const greater=(x,y)=>typeof x==='string'&&typeof y==='string'&&(x.length>y.length||x.length===y.length&&x>y);
+  function confirmServing(actual,want){
+    const s=actual.serving,d=actual.deployment;
+    return s.converged===true&&s.deploymentId===want.deploymentId&&s.observedReleaseId===want.releaseId&&
+      s.desiredReleaseId===want.releaseId&&s.generation===want.generation&&d.status==='LIVE'&&
+      d.commitSha===want.commitSha&&(!want.operationId||s.operationId===want.operationId);
+  }
+  function deployClaim(q,credential){
+    if(typeof authorizeDeploy!=='function')fail('DEPLOY_BINDING_REQUIRED');
+    return authority.withCurrent(current=>{
+      const pin=authorizeDeploy({credential,current,operationId:q.operationId,binding:q.binding,phase:'CLAIM'});
+      effect.assertIdle();
+      const old=deliveryInspector.inspectDelivery(pin.previous.deploymentId,pin.previous.commitSha);
+      if(!confirmServing(old,pin.previous))fail('DEPLOY_PREVIOUS_RELEASE_CHANGED');
+      return effect.claim(current,{operationId:pin.operationId,kind:'DEPLOY',principal:pin.principal,binding:q.binding});
+    });
+  }
+  function deployFinish(q,credential){
+    if(typeof authorizeDeploy!=='function'||typeof readDeploySettlement!=='function')fail('DEPLOY_BINDING_REQUIRED');
+    return authority.withCurrent(current=>{
+      const c=q.claim,pin=authorizeDeploy({credential,current,operationId:c.operationId,binding:c.binding,phase:'FINISH'});
+      if(c.kind!=='DEPLOY'||c.principal!==pin.principal||c.floor?.digest!==pin.authorityDigest)fail('DEPLOY_IDENTITY_DENIED');
+      // Exact already-persisted terminal receipt is a readback, not a new effect.
+      const last=effect.read().last;
+      if(last&&canonical(last)===canonical({claim:c,outcome:q.outcome,receiptId:q.receiptId}))return last;
+      effect.assertClaim(current,c);
+      const proof=readDeploySettlement(pin,{outcome:q.outcome,receiptId:q.receiptId});
+      const d=proof.delivery;
+      if(!greater(d.generation,pin.previous.generation))fail('DEPLOY_GENERATION_MISMATCH');
+      const observed=deliveryInspector.inspectDelivery(d.deploymentId,d.commitSha);
+      if(q.outcome==='PASS'){
+        if(!confirmServing(observed,d))fail('DEPLOY_READBACK_UNCONFIRMED');
+      }else{
+        // Fail closed until actual terminal candidate + exact prior release
+        // rollback readback; no automatic recovery or release by timeout.
+        if(!['FAILED','CANCELLED'].includes(observed.deployment.status)||
+          !greater(proof.rollback.generation,d.generation)||
+          !confirmServing(deliveryInspector.inspectDelivery(proof.rollback.deploymentId,proof.rollback.commitSha),proof.rollback))
+          fail('DEPLOY_ROLLBACK_UNCONFIRMED');
+      }
+      return effect.finish(current,c,{outcome:q.outcome,receiptId:q.receiptId});
+    });
+  }
+  function effectStatus(q,credential){
+    return authority.withCurrent(current=>{
+      const s=effect.read(),records=[s.active,s.startup?.claim,s.last?.claim,s.startupLast?.claim];
+      const c=records.find(x=>x?.operationId===q.operationId);
+      if(!c)fail('COMMON_EFFECT_STATUS_UNKNOWN');
+      if(c.kind==='P22'){
+        const principal=verifyMachineIdentity(credential,profile.effectMachineSubject,profile.effectMachineAudience);
+        if(principal!==profile.effectMachineSubject||c.principal!==principal)fail('AUTHORITY_ACTOR_DENIED');
+      }else if(c.kind==='DEPLOY'){
+        if(typeof authorizeDeploy!=='function')fail('DEPLOY_BINDING_REQUIRED');
+        const pin=authorizeDeploy({credential,current,operationId:c.operationId,binding:c.binding,phase:'STATUS'});
+        if(c.principal!==pin.principal)fail('DEPLOY_IDENTITY_DENIED');
+      }else fail('AUTHORITY_ACTOR_DENIED');
+      const last=s.last?.claim.operationId===c.operationId?s.last:
+        s.startupLast?.claim.operationId===c.operationId?{claim:s.startupLast.claim,outcome:s.startupLast.outcome,receiptId:s.startupLast.receiptId}:null;
+      return {claim:c,state:last?'SETTLED':'ACTIVE',receipt:last};
+    });
+  }
+  function dispatch(request){
+    if(request?.operation==='gas7.status')return status(request);
+    const denied=()=>({ok:false,status:403,error:{code:'GAS7_OPERATION_DENIED'}});
+    const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.prototype.hasOwnProperty.call(v,x));
+    if(request?.version!==1||(request.operation!=='gas7.masterChallenge'&&(typeof request.credential!=='string'||request.credential.length<1||
+      request.credential.length>32768))||Object.keys(request).some(k=>!['version','operation','credential','parameters','traceId'].includes(k))||
+      ('traceId' in request&&(typeof request.traceId!=='string'||!/^[a-f0-9]{32}$/.test(request.traceId)))||
+      !request.parameters||request.parameters.targetRef!==profile.targetRef)return denied();
+    const q=request.parameters,proof={credential:request.credential,stepUp:null};
+    try{
+      let result;
+      if(request.operation==='gas7.bootstrap'&&exact(q,['targetRef','record']))
+        result=authority.initialize(q.record,{credential:request.credential});
+      else if(request.operation==='gas7.queueInitialize'&&exact(q,['targetRef'])){
+        if(!manual)return unavailable();
+        manual.initializeQueue(proof);result={state:'INITIALIZED'};
+      }
+      else if(request.operation==='gas7.masterChallenge'&&exact(q,['targetRef','uid','iid','actionHash']))
+        result=authority.withCurrent(current=>proofPort.issue(current,q));
+      else if(request.operation==='gas7.effectClaim'&&exact(q,['targetRef','operationId','binding'])){
+        if(typeof q.binding==='string'&&/^deploy:[a-f0-9]{40}$/.test(q.binding))
+          return {ok:true,status:200,result:deployClaim(q,request.credential)};
+        const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
+        if(principal!==profile.effectMachineSubject||typeof q.binding!=='string'||
+          !/^(startup|request:\/_iam\/r1\/[a-zA-Z0-9_/-]{1,180}|backup:(create|verify|restore-test|list))$/.test(q.binding))return denied();
+        result=authority.withCurrent(current=>effect.claim(current,{operationId:q.operationId,kind:'P22',principal,binding:q.binding}));
+      }else if(request.operation==='gas7.effectFinish'&&exact(q,['targetRef','claim','outcome','receiptId'])){
+        if(q.claim?.kind==='DEPLOY')return {ok:true,status:200,result:deployFinish(q,request.credential)};
+        const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
+        if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||q.claim?.kind!=='P22')return denied();
+        result=authority.withCurrent(current=>effect.finish(current,q.claim,{outcome:q.outcome,receiptId:q.receiptId}));
+      }else if(request.operation==='gas7.effectStatus'&&exact(q,['targetRef','operationId']))
+        result=effectStatus(q,request.credential);
+      else if(request.operation==='gas7.enrollmentOffer'&&exact(q,['targetRef','claim','offer'])){
+        const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
+        if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||
+          q.claim?.kind!=='P22'||q.claim.binding!=='request:/_iam/r1/enroll/complete')return denied();
+        result=authority.withCurrent(current=>{effect.assertClaim(current,q.claim);return offers.offer(current,q.offer);});
+      }else if(request.operation==='gas7.enrollmentList'&&exact(q,['targetRef'])){
+        result=authority.withCurrent(current=>{
+          const a=checkedActor(current,proofPort.verify({current,credential:request.credential,
+            action:action('gas7.enrollmentList',{targetRef:profile.targetRef}),consume:true}));
+          return {expectedDigest:current.digest,offers:offers.list(current,a)};
+        });
+      }else if(request.operation==='gas7.enrollmentAdmit'&&exact(q,['targetRef','offerId','offerDigest','expectedDigest','requestId','proof']))
+        result=admitEnrollment(q,request.credential);
+      else if(request.operation==='gas7.authorityMutate'&&exact(q,['targetRef','operation','requestId','expectedDigest','request','proof'])&&
+        exact(q.proof,['challengeId','idToken','signature'])&&typeof q.proof.challengeId==='string'&&/^[A-Za-z0-9_-]{43}$/.test(q.proof.challengeId)&&
+        typeof q.proof.idToken==='string'&&q.proof.idToken.length<=16384&&typeof q.proof.signature==='string'&&q.proof.signature.length<=108)
+        result=mutateAuthority(q,request.credential);
+      else if(!manual)return unavailable();
+      else if(request.operation==='gas7.recoveryPreview'&&exact(q,['targetRef','action','requestId']))
+        result=manual.preview(q.action,q.requestId,proof);
+      else if(request.operation==='gas7.recoveryConfirm'&&exact(q,['targetRef','intent','proof'])&&
+        exact(q.proof,['challengeId','idToken','signature'])&&
+        typeof q.proof.challengeId==='string'&&/^[A-Za-z0-9_-]{43}$/.test(q.proof.challengeId)&&
+        typeof q.proof.idToken==='string'&&q.proof.idToken.length<=16384&&
+        typeof q.proof.signature==='string'&&q.proof.signature.length<=108)
+        result=manual.confirm(q.intent,{...proof,stepUp:q.proof});
+      else if(request.operation==='gas7.recoveryStatus'&&exact(q,['targetRef','requestId']))
+        result=manual.status(q.requestId,proof);
+      else return denied();
+      return {ok:true,status:200,result};
+    }catch(e){
+      if(e?.message==='COMMON_EFFECT_BUSY')return {ok:false,status:409,error:{code:'COMMON_EFFECT_BUSY'}};
+      if(['AUTHORITY_VERSION_CONFLICT','AUTHORITY_CONFLICT','AUTHORITY_STATE_CONFLICT','IDEMPOTENCY_CONFLICT'].includes(e?.message))
+        return {ok:false,status:409,error:{code:'GAS7_STATE_CONFLICT'}};
+      return ['MANUAL_OWNER_REQUIRED','MANUAL_OWNER_CHANGED','MANUAL_ACTION_DENIED','MANUAL_TARGET_DENIED','NATIVE_INTENT_INVALID','MANUAL_JOB_NOT_FOUND',
+        'AUTHORITY_ACTOR_DENIED','AUTHORITY_TARGET_DENIED','AUTHORITY_ACTION_INVALID','AUTHORITY_MUTATION_DENIED'].includes(e?.message)?
+        denied():{ok:false,status:503,error:{code:'GAS7_OPERATION_UNAVAILABLE'}};
+    }
+  }
+  return Object.freeze({status,dispatch,
+    initializeManualQueue:proof=>{if(!manual)fail('MANUAL_BINDING_REQUIRED');return manual.initializeQueue(proof);},
+    // INTERNAL ONLY: bootstrap and mutation each check the actual proof and CAS in authority.
+    // No HTTP mapping until the exact R1 proof contract is bound.
+    initializeAuthority:(record,proof)=>authority.initialize(record,proof),
+    replaceAuthority:(expectedDigest,record,proof)=>authority.replace(expectedDigest,record,proof),
+    withCurrentAuthority:fn=>authority.withCurrent(fn)});
+}

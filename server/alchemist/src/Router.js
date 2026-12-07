@@ -1,13 +1,19 @@
 /* GAS JSON broker: no undocumented request headers or binary ContentService. */
-function alchemistCapabilities(){return {name:'Сервер Проекта Алхимик',schemaVersion:1,authorizationPolicyVersion:2,sourceSha:PropertiesService.getScriptProperties().getProperty('ALCHEMIST_SOURCE_SHA')||null,webClientId:PropertiesService.getScriptProperties().getProperty('ALCHEMIST_GOOGLE_WEB_CLIENT_ID')||null,fullSourceReady:typeof AlchemistInitialConfig!=='undefined'&&AlchemistInitialConfig.fullSourceVerified===true,mediaTransferReady:typeof AlchemistInitialConfig!=='undefined'&&AlchemistInitialConfig.fullSourceVerified===true,liveVerified:false,chunkBytes:262144,media:['image/png','image/jpeg','image/webp','audio/mpeg','audio/mp4','audio/aac','audio/wav','audio/ogg','video/mp4','video/webm','video/quicktime','application/zip'],transfer:'authenticated-json-chunks',httpRangeOnWebApp:false};}
+function alchemistCapabilities(){return {name:'Сервер Проекта Алхимик',schemaVersion:1,authorizationPolicyVersion:2,sourceSha:PropertiesService.getScriptProperties().getProperty('ALCHEMIST_SOURCE_SHA')||null,webClientId:PropertiesService.getScriptProperties().getProperty('ALCHEMIST_GOOGLE_WEB_CLIENT_ID')||null,fullSourceReady:typeof AlchemistInitialConfig!=='undefined'&&AlchemistInitialConfig.fullSourceVerified===true,mediaTransferReady:typeof AlchemistInitialConfig!=='undefined'&&AlchemistInitialConfig.fullSourceVerified===true,liveVerified:false,gas7SourceSha:typeof GAS7_MVP_SOURCE==='string'?GAS7_MVP_SOURCE:null,gas7Mode:typeof GAS7_MVP_SOURCE==='string'?'MVP_MANUAL_CANDIDATE':null,chunkBytes:262144,media:['image/png','image/jpeg','image/webp','audio/mpeg','audio/mp4','audio/aac','audio/wav','audio/ogg','video/mp4','video/webm','video/quicktime','application/zip'],transfer:'authenticated-json-chunks',httpRangeOnWebApp:false};}
 function doGet(e){var op=e&&e.parameter&&e.parameter.op;if(['health','capabilities','serverVersion'].indexOf(op)<0)return alchemistOutput({ok:false,status:405,error:{code:'USE_POST_ENVELOPE'}});return alchemistOutput({ok:true,status:200,result:alchemistCapabilities()});}
 function doPost(e){
  var request,actor=null,operations=null;
  try{
   if(!e||!e.postData||e.postData.type.split(';')[0]!=='application/json'||e.postData.contents.length>500000)AlchemistCatalog.fail(422,'INVALID_ENVELOPE');
   request=JSON.parse(e.postData.contents);
-  if(request.version!==1||typeof request.operation!=='string'||request.operation.length>80||! /^[a-zA-Z]+\.[a-zA-Z]+$/.test(request.operation)||!request.parameters||typeof request.parameters!=='object'||Array.isArray(request.parameters))AlchemistCatalog.fail(422,'INVALID_ENVELOPE');
+  if(request.version!==1||typeof request.operation!=='string'||request.operation.length>80||!( /^[a-zA-Z]+\.[a-zA-Z]+$/.test(request.operation)||['gas7.status','gas7.recoveryPreview','gas7.recoveryConfirm','gas7.recoveryStatus','gas7.authorityMutate','gas7.masterChallenge','gas7.effectClaim','gas7.effectFinish','gas7.effectStatus','gas7.enrollmentOffer','gas7.enrollmentList','gas7.enrollmentAdmit','gas7.bootstrap','gas7.queueInitialize'].indexOf(request.operation)>=0)||!request.parameters||typeof request.parameters!=='object'||Array.isArray(request.parameters))AlchemistCatalog.fail(422,'INVALID_ENVELOPE');
   AlchemistRateLimit.checkIngress();
+  // GAS7 has independent R1 admission. Never fall through to legacy role lookup.
+  if(['gas7.status','gas7.recoveryPreview','gas7.recoveryConfirm','gas7.recoveryStatus','gas7.authorityMutate','gas7.masterChallenge','gas7.effectClaim','gas7.effectFinish','gas7.effectStatus','gas7.enrollmentOffer','gas7.enrollmentList','gas7.enrollmentAdmit','gas7.bootstrap','gas7.queueInitialize'].indexOf(request.operation)>=0){
+   if(typeof gas7MvpStatus_!=='function')AlchemistCatalog.fail(503,'GAS7_BINDING_REQUIRED');
+   return alchemistOutput(gas7MvpStatus_(request));
+  }
+  if(request.operation.indexOf('gas7.')===0)AlchemistCatalog.fail(403,'GAS7_OPERATION_DENIED');
   if(request.operation==='system.authorizationStatus')return alchemistOutput({ok:true,status:200,result:AlchemistBootstrap.authorizationStatus(request.credential)});
   if(request.operation==='system.initialize')return alchemistOutput({ok:true,status:200,result:AlchemistBootstrap.initialize(request.credential)});
   actor=request.credential?AlchemistJwt.verify(request.credential):null;
