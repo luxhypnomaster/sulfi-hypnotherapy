@@ -18,14 +18,17 @@ const routes=new Map([
 const exact=(q,required,optional=[])=>q&&typeof q==='object'&&!Array.isArray(q)&&
  required.every(k=>Object.hasOwn(q,k))&&Object.keys(q).every(k=>required.includes(k)||optional.includes(k));
 export class RenewableGateway {
- constructor({enrollment,resume,codec,catalog,rateGate,admin=null,trustLogout=null,application=null}){
+ constructor({enrollment,resume,codec,catalog,rateGate,admin=null,trustLogout=null,application=null,adminReadOnly=false}){
   if(!enrollment||!resume||!codec||!catalog||typeof rateGate?.admit!=='function')throw Error('IAM_GATEWAY_ADAPTERS_REQUIRED');
   if(trustLogout!==null&&typeof trustLogout!=='function')throw Error('IAM_LOGOUT_ADAPTER_INVALID');
   if(application!==null&&(typeof application.handles!=='function'||typeof application.handle!=='function'||typeof application.maxBytes!=='function'))throw Error('IAM_APPLICATION_INVALID');
-  Object.assign(this,{enrollment,resume,codec,catalog,rateGate,admin,trustLogout,application});
+  if(typeof adminReadOnly!=='boolean')throw Error('IAM_ADMIN_MODE');
+  Object.assign(this,{enrollment,resume,codec,catalog,rateGate,admin,trustLogout,application,adminReadOnly});
  }
  maxBytes(path){return this.application?.handles(path)?this.application.maxBytes(path):path==='/_iam/r1/enroll/complete'?128*1024:32*1024;}
- handles(path){return !!this.application?.handles(path)||routes.has(path)&&(!path.startsWith('/_iam/r1/admin/')||!!this.admin)&&
+ handles(path){
+  if(this.adminReadOnly&&(path==='/_iam/r1/admin/stepup'||path==='/_iam/r1/admin/mutate'))return false;
+  return !!this.application?.handles(path)||routes.has(path)&&(!path.startsWith('/_iam/r1/admin/')||!!this.admin)&&
   (path!=='/_iam/r1/session/logout'||!!this.trustLogout);}
  async handle({method,path,body,bearer,trustedPeer}){
   if(method!=='POST'||!this.handles(path))fail('NOT_FOUND',404);

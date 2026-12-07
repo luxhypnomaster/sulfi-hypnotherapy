@@ -51,13 +51,15 @@ function validateRegistered(row,ch,fingerprint) {
 }
 export class EnrollmentRepository {
  constructor(repository,{environment,audience,googleAudience,verifyGoogle,verifyAttestation,
-  assertCurrentBuildPolicy,admitAttempt,allowNew=false,recordEnrollment=null,clock=()=>Math.floor(Date.now()/1000)}) {
+  assertCurrentBuildPolicy,admitAttempt,allowNew=false,recordEnrollment=null,resolveAdmission=null,assertAccess=null,clock=()=>Math.floor(Date.now()/1000)}) {
   if(!validId(environment)||!validId(audience)||typeof googleAudience!=='string'||!googleAudience||
      ![verifyGoogle,verifyAttestation,assertCurrentBuildPolicy,admitAttempt].every(x=>typeof x==='function'))
    throw Error('IAM_ENROLLMENT_ADAPTERS_REQUIRED');
   if(recordEnrollment!==null&&typeof recordEnrollment!=='function')throw Error('IAM_ACCOUNT_TRACKING_CONFIG');
+  if((resolveAdmission===null)!==(assertAccess===null)||
+     resolveAdmission!==null&&(typeof resolveAdmission!=='function'||typeof assertAccess!=='function'))throw Error('IAM_ENROLLMENT_AUTHORITY_CONFIG');
   Object.assign(this,{repository,environment,audience,googleAudience,verifyGoogle,verifyAttestation,
-   assertCurrentBuildPolicy,admitAttempt,allowNew,clock,recordEnrollment});
+   assertCurrentBuildPolicy,admitAttempt,allowNew,clock,recordEnrollment,resolveAdmission,assertAccess});
  }
  async issue({purpose,iid,product}) {
   if(!['REGISTER','LINK'].includes(purpose)||!validId(iid)||!allowedProduct(product))deny();
@@ -120,11 +122,17 @@ export class EnrollmentRepository {
    if(await this.assertCurrentBuildPolicy(c,evidence)!==true)deny();
    let user=(await c.query('SELECT uid FROM '+S+'identities WHERE issuer=$1 AND subject=$2 FOR UPDATE',[identity.iss,identity.sub])).rows[0];
    const isNew=!user;
+   // The verified external account assignment precedes SQL identity creation.
+   const admittedUid=this.resolveAdmission===null?null:await this.resolveAdmission({
+    issuer:identity.iss,subject:identity.sub,existingUid:user?.uid??null,
+    product:ch.product,iid:ch.iid,keyFingerprint:fingerprint,
+    keyVersion:String(installation?.key_version??1),purpose:ch.purpose,scope:'client:public'});
+   if(this.resolveAdmission!==null&&(!validId(admittedUid)||user&&user.uid!==admittedUid))deny();
    if(!user){
     if(!this.allowNew)deny();
-    await c.query('INSERT INTO '+S+'identities(uid,issuer,subject) VALUES($1,$2,$3) ON CONFLICT(issuer,subject) DO NOTHING',[randomUUID(),identity.iss,identity.sub]);
+    await c.query('INSERT INTO '+S+'identities(uid,issuer,subject) VALUES($1,$2,$3) ON CONFLICT(issuer,subject) DO NOTHING',[admittedUid??randomUUID(),identity.iss,identity.sub]);
     user=(await c.query('SELECT uid FROM '+S+'identities WHERE issuer=$1 AND subject=$2 FOR UPDATE',[identity.iss,identity.sub])).rows[0];
-    if(!user)deny();
+    if(!user||admittedUid!==null&&user.uid!==admittedUid)deny();
     await c.query('INSERT INTO '+S+'authority(uid) VALUES($1) ON CONFLICT DO NOTHING',[user.uid]);
    }
    const uid=user.uid;
@@ -167,6 +175,7 @@ export class EnrollmentRepository {
    await appendSecurityMutation(c,{eventType:ch.purpose==='REGISTER'?'INSTALLATION_REGISTERED':'INSTALLATION_LINKED',actorUid:uid,subjectUid:uid,iid:ch.iid,reasonCode:'GOOGLE_AND_KEY_PROOF'});
    const session=await insertBoundAccess(c,{uid,iid:ch.iid,product:ch.product,familyId,roleVersion:role.role_version,
     installationGeneration:installation.generation,requestId:challengeId,now});
+   if(this.assertAccess!==null)await this.assertAccess(c,session);
    return {familyId,session};
   });
  }

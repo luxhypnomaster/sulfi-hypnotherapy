@@ -49,10 +49,11 @@ function storedChallenge(row,record,environment,audience) {
   createdAt:toNumber(record.created_at),expiresAt:toNumber(record.expires_at)};
 }
 export class ResumeRepository {
- constructor(repository,{environment,audience,assertCurrentBuildPolicy=null,clock=()=>Math.floor(Date.now()/1000)}) {
+ constructor(repository,{environment,audience,assertCurrentBuildPolicy=null,assertAccess=null,clock=()=>Math.floor(Date.now()/1000)}) {
   if(!validId(environment)||!validId(audience))throw Error('IAM_ENVIRONMENT_REQUIRED');
   if(assertCurrentBuildPolicy!==null&&typeof assertCurrentBuildPolicy!=='function')throw Error('IAM_BUILD_POLICY_INVALID');
-  Object.assign(this,{repository,environment,audience,clock,assertCurrentBuildPolicy});
+  if(assertAccess!==null&&typeof assertAccess!=='function')throw Error('IAM_RESUME_AUTHORITY_CONFIG');
+  Object.assign(this,{repository,environment,audience,clock,assertCurrentBuildPolicy,assertAccess});
  }
  async assertBuild(c,row){
   if(this.assertCurrentBuildPolicy!==null&&await this.assertCurrentBuildPolicy(c,{product:row.product,
@@ -95,8 +96,10 @@ export class ResumeRepository {
     AND created_at<=$3 AND expires_at>$3 RETURNING challenge_id`,[familyId,challengeId,now]);
    if(result.rows.length!==1)denied();
    // Both the challenge consume and the new session commit atomically.
-   return insertBoundAccess(c,{uid:row.uid,iid:row.iid,product:row.product,familyId:row.family_id,
+   const session=await insertBoundAccess(c,{uid:row.uid,iid:row.iid,product:row.product,familyId:row.family_id,
     roleVersion:row.role_version,installationGeneration:row.installation_generation,requestId:challengeId,now});
+   if(this.assertAccess!==null)await this.assertAccess(c,session);
+   return session;
   });
  }
 }
