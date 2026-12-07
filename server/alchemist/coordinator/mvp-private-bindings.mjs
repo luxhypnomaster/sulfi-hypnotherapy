@@ -10,7 +10,7 @@ const documentId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4',parentId='0ABrLa
 const backupFolderId='1WwvrZWNmldIB6zQG67cVxdxH4B-_-_gc';
 const scriptId='1810esAOGDfsUf6EYdT9y7uY5_v0dzBmb5YSfwPZkxtZJsKw_ByEre0Vc';
 export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,verifyMachineIdentity,initialConfig,primitives,clock=()=>Date.now()}){
- if(ScriptApp.getScriptId()!==scriptId||!sha(sourceSha)||typeof verifyMachineIdentity!=='function'||
+ if(ScriptApp.getScriptId()!==scriptId||typeof sourceSha!=='string'||!/^[a-f0-9]{40}$/.test(sourceSha)||typeof verifyMachineIdentity!=='function'||
    [storePort?.get,storePort?.sha256,primitives?.verifyKey].some(f=>typeof f!=='function'))fail('GAS7_BINDING_REQUIRED');
  function property(name){const raw=storePort.get(name);if(raw===null)return null;try{return JSON.parse(raw);}catch{fail('GAS7_PRIVATE_CONFIG_INVALID');}}
  const c=property('gas7.mvp.profile.v1'),p=c?.profile,a=p?.authority;
