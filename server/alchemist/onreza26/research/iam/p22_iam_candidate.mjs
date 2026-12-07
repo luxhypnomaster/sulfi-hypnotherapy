@@ -10,6 +10,11 @@ import {BackupService} from '../../adapters/backup_service.mjs';
 import {AndroidBuildPolicy} from './android_build_policy.mjs';
 import {RenewableCatalogRepository,RenewableTokenCodec} from './renewable_token.mjs';
 import {lockSecurityRevision} from './security_revision.mjs';
+import {createGas7AuthorityReader} from './gas7_authority_reader.mjs';
+import {createStagingBackupConfig} from '../../adapters/backup_runtime.mjs';
+import {parseOwnerSubjects} from '../../adapters/google_identity.mjs';
+import {secret} from '../../core/security.mjs';
+import {digest} from '../../core/contracts.mjs';
 const err=code=>{throw Error(code)};
 const expectedTables=contract.migrations.flatMap(m=>m.tables).sort();
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -105,4 +110,104 @@ export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,do
   return backup.handle(backupCodec.verify(bearer),action,body);
  };
  return Object.freeze({http,readiness,admit,refresh,reconcilePending,restore,backupOperation});
+}
+
+
+// IAM-MVP-FINAL-01: no special-role document writer, standalone signer,
+// SQL-evidence gateway or PENDING/READY register. Preserve actual SQL
+// recovery quarantine, exact R1 proof and existing private backup machinery.
+export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,
+ verifyStartup,runtime,applicationConfig,backupConfig}){
+ if(!pool||typeof pool.connect!=='function'||!id(expectedDatabase)||!id(scope)||!id(epoch)||
+  !runtime||!Array.isArray(runtime.ownerSubjects)||!runtime.ownerSubjects.length||
+  !applicationConfig||!backupConfig||
+  [authority?.withCurrent,authority?.currentHead,authority?.assertGrant,authority?.admitEnrollment,
+   verifyStartup,backupConfig.publishArchive,backupConfig.verifyArchive].some(f=>typeof f!=='function'))
+  err('IAM_MVP_CANDIDATE_CONFIG');
+ const clock=runtime.clock??(()=>Math.floor(Date.now()/1000));
+ const actual=new PostgresRepository(pool,{expectedDatabase,clock});
+ const repository={transaction:fn=>actual.transaction(async c=>{
+  await verifySchemaTarget(c,expectedDatabase);return fn(c);
+ })};
+ const strict=createStrictIamHandler({...runtime,clock,repository,
+  rolePublication:null,mvpAuthority:authority,applicationConfig,enabled:true,adminEnabled:true});
+ const policy=new AndroidBuildPolicy(runtime.buildPolicy);
+ const catalog=new RenewableCatalogRepository(repository,{ownerSubjects:runtime.ownerSubjects,
+  assertCurrentBuildPolicy:policy.assertCurrent.bind(policy),clock,
+  assertExternalGrant:binding=>authority.assertGrant(binding)});
+ const codec=new RenewableTokenCodec({key:runtime.sessionKey,legacyKey:runtime.legacySessionKey,
+  environment:runtime.environment,clock});
+ async function authorizeIn(c,claims){
+  await verifySchemaTarget(c,expectedDatabase);await lockSecurityRevision(c);
+  const actor=await catalog.actor(c,claims);
+  if(actor.product!=='MASTER'||!['OWNER','ADMIN'].includes(actor.role))err('BACKUP_DENIED');
+  return actor;
+ }
+ const backup=new BackupService({...backupConfig,repository:actual,products:null,r1:{
+  mode:'CONTROLLED',scope,epoch,ownerSubjects:runtime.ownerSubjects,
+  publishArchive:backupConfig.publishArchive,verifyArchive:backupConfig.verifyArchive,
+  authorize:(claims,c)=>c?authorizeIn(c,claims):repository.transaction(db=>authorizeIn(db,claims))
+ }});
+ let admitted=false,busy=false;
+ const check=()=>authority.withCurrent({kind:'startup'},()=>repository.transaction(async c=>{
+  await assertR1Inventory(c);
+  const revision=await lockSecurityRevision(c),head=authority.currentHead();
+  if(head.scope!==scope||head.epoch!==epoch||!hash(head.digest))err('IAM_MVP_CURRENT_HEAD_REQUIRED');
+  // Actual local evidence and verified archive/rollback are bound by the
+  // protected executor. Never infer them from the external grant alone.
+  const evidence=await verifyStartup({client:c,database:expectedDatabase,scope,epoch,
+   revision,registerDigest:head.digest,registryHead:head});
+  if(!evidence||evidence.database!==expectedDatabase||evidence.scope!==scope||
+   evidence.epoch!==epoch||String(evidence.revision)!==revision||
+   evidence.registerDigest!==head.digest||!hash(evidence.securityDigest)||
+   evidence.verified!==true)err('IAM_MVP_STARTUP_PROOF_REQUIRED');
+  return true;
+ }));
+ async function admit(){
+  if(busy)err('IAM_R1_STARTUP_BUSY');
+  admitted=false;busy=true;
+  try{await check();admitted=true;return {status:'MVP_ADMITTED'};}
+  finally{busy=false;}
+ }
+ async function readiness(){
+  if(!admitted||busy)return false;
+  try{await check();return admitted&&!busy;}catch{admitted=false;return false;}
+ }
+ const http=async(req,res)=>{
+  if(!admitted||busy){res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});
+   res.end('{"error":"IAM_R1_NOT_ADMITTED"}');return;}
+  return strict(req,res);
+ };
+ const backupOperation=async({bearer,action,body})=>{
+  if(!admitted||busy)err('IAM_R1_BACKUP_NOT_ADMITTED');
+  if(!['create','verify','restore-test','list'].includes(action))err('IAM_R1_BACKUP_ACTION_NOT_ADMITTED');
+  const claims=codec.verify(bearer);
+  return authority.withCurrent({kind:'backup',action},()=>backup.handle(claims,action,body));
+ };
+ // No live restore, migration, scheduler, public backup route or legacy
+ // authority write. Reconciliation of quarantined recovery needs actual D1-P.
+ return Object.freeze({http,readiness,admit,backupOperation});
+}
+
+// Bind the existing STAGING database and Drive vault once. The trusted
+// deployment supplies only the actual GAS7/D1-P and R1 runtime parameters;
+// no credentials or arbitrary module/URL are accepted from HTTP.
+export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfig,
+ runtime,verifyStartup,publishArchive,verifyArchive,budget}){
+ if(env.P22_ENVIRONMENT!=='staging'||!authorityConfig||!runtime||
+  !env.P22_GOOGLE_WEB_AUDIENCE||
+  [verifyStartup,publishArchive,verifyArchive].some(f=>typeof f!=='function'))err('IAM_MVP_HOST_CONFIG');
+ const {scope,epoch}=authorityConfig,authority=createGas7AuthorityReader(authorityConfig);
+ const ownerSubjects=[...parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS)];
+ const config=createStagingBackupConfig(env,{pool,budget});
+ const mediaKey=secret(env.P22_DRIVE_VAULT_KEY);
+ const legacySessionKey=secret(env.P22_GOOGLE_SESSION_KEY);
+ const applicationConfig={store:config.sourceStore,mediaKey,
+  eventsEnabled:env.P22_ADMIN_EVENTS==='enabled',
+  driveQuota:async()=> (await config.sourceStore()).storageQuota(),
+  driveBinding:digest(['storage-quota',env.P22_DRIVE_CLIENT_ID,env.P22_DRIVE_PROBE_FOLDER_ID'])};
+ return createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,verifyStartup,
+  runtime:{...runtime,environment:env.P22_ENVIRONMENT,googleAudience:env.P22_GOOGLE_WEB_AUDIENCE,
+   ownerSubjects,legacySessionKey,allowNew:true},
+  applicationConfig,backupConfig:{...config,publishArchive,verifyArchive}});
 }

@@ -188,8 +188,29 @@ function listen(env,application) {
  return createServer(application).listen(port,'0.0.0.0');
 }
 
-export async function start(env=process.env) {
- if(env.P22_IAM_R1!==undefined&&env.P22_IAM_R1!=='disabled')fail('IAM_R1_HOSTED_ADMISSION_REQUIRED');
+export async function start(env=process.env,{mvpBindings=null}={}) {
+ if(env.P22_IAM_R1==='enabled'){
+  // Exclusive real R1 launch; never mount the legacy serving profile.
+  if(!mvpBindings||env.P22_ENVIRONMENT!=='staging'||
+   env.P22_STAGING_SYNTHETIC==='enabled'||env.P22_STAGING_GOOGLE==='enabled'||
+   env.P22_E0_PROFILE||env.P22_DRIVE_BOOTSTRAP==='enabled'||env.P22_MIGRATION_MODE==='window'||
+   env.P22_ADMIN_IAM_WRITES==='enabled')fail('IAM_R1_HOSTED_ADMISSION_REQUIRED');
+  let expectedDatabase;
+  try{const u=new URL(env.P22_STAGE26_DATABASE_URL);
+   if(['postgres:','postgresql:'].includes(u.protocol))expectedDatabase=decodeURIComponent(u.pathname.slice(1));}catch{}
+  if(!expectedDatabase)fail('STAGING_CONFIG_REQUIRED');
+  const {Pool}=await import('pg');
+  const {createHostedMvpRuntime}=await import('./research/iam/p22_iam_candidate.mjs');
+  const pool=new Pool({connectionString:env.P22_STAGE26_DATABASE_URL,max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:1000});
+  try{
+   const candidate=createHostedMvpRuntime(env,{...mvpBindings,pool,expectedDatabase});
+   await candidate.admit();
+   const server=listen(env,handler({iamR1:candidate}));
+   server.once('close',()=>void pool.end());
+   return server;
+  }catch(error){await pool.end();throw error;}
+ }
+ if(mvpBindings!==null||env.P22_IAM_R1!==undefined&&env.P22_IAM_R1!=='disabled')fail('IAM_R1_HOSTED_ADMISSION_REQUIRED');
  if (env.P22_E0_PROFILE && !isE0Profile(env)) fail('E0_WINDOW_CLOSED',403);
  if (isE0Profile(env)) {
   if (!e0RuntimeAllowed(env)) fail('E0_WINDOW_CLOSED',403);
