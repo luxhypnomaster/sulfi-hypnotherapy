@@ -11,6 +11,7 @@ import {AndroidBuildPolicy} from './android_build_policy.mjs';
 import {RenewableCatalogRepository,RenewableTokenCodec} from './renewable_token.mjs';
 import {lockSecurityRevision} from './security_revision.mjs';
 import {createGas7AuthorityReader} from './gas7_authority_reader.mjs';
+import {createGas7R1Bindings} from './gas7_r1_bindings.mjs';
 import {createStagingBackupConfig} from '../../adapters/backup_runtime.mjs';
 import {parseOwnerSubjects} from '../../adapters/google_identity.mjs';
 import {secret} from '../../core/security.mjs';
@@ -197,8 +198,10 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  if(env.P22_ENVIRONMENT!=='staging'||!authorityConfig||!runtime||
   !env.P22_GOOGLE_WEB_AUDIENCE||
   [verifyStartup,publishArchive,verifyArchive].some(f=>typeof f!=='function'))err('IAM_MVP_HOST_CONFIG');
- const {scope,epoch}=authorityConfig,authority=createGas7AuthorityReader(authorityConfig);
+ const {scope,epoch}=authorityConfig;
  const ownerSubjects=[...parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS)];
+ if(ownerSubjects.length!==1||authorityConfig.documentId!=='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4')err('IAM_MVP_AUTHORITY_CONFIG');
+ const authority=createGas7AuthorityReader({...authorityConfig,...createGas7R1Bindings(ownerSubjects[0])});
  const config=createStagingBackupConfig(env,{pool,budget});
  const mediaKey=secret(env.P22_DRIVE_VAULT_KEY);
  const legacySessionKey=secret(env.P22_GOOGLE_SESSION_KEY);
