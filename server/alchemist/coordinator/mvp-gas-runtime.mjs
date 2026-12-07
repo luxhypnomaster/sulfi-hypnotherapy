@@ -17,7 +17,7 @@ const fail=code=>{throw Error(code);};
 const unavailable=()=>({ok:false,status:503,error:{code:'GAS7_BINDING_REQUIRED'}});
 export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profile,
   admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
-  readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,readDeploySettlement,readLostManualReceipt,manualBindings,clock=()=>Date.now()}){
+  readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings,clock=()=>Date.now()}){
   if(profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
     profile.authority?.parentId!==parentId||typeof verifyMachineIdentity!=='function'||
     typeof readProviderCredential!=='function'||typeof admitProviderRead!=='function'||
@@ -44,10 +44,26 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     return proofPort.verify({current,credential:proof.credential,stepUp:proof.stepUp,
       action:action(op,request),consume:phase!=='CONFIRM_PREPARE'});
   }
+  const updateIntent=intent=>intent.action==='release.update';
+  const jobKind=job=>updateIntent(job.request.nativeIntent)?'DEPLOY':'MANUAL';
+  const jobBinding=job=>jobKind(job)==='DEPLOY'?'deploy:'+job.request.nativeIntent.commitSha:'manual:'+job.id+':'+job.fence;
+  // All callers are inside the current authority lock after an independent
+  // OWNER proof, or use the exact durable job/claim with another current proof.
+  function prepareUpdate({current,owner,requestId,intent,phase}){
+    if(typeof authorizeNativeUpdate!=='function')fail('UPDATE_BINDING_REQUIRED');
+    const pin=authorizeNativeUpdate({current,owner,requestId,intent,phase});
+    if(phase!=='SETTLEMENT'){
+      const old=deliveryInspector.inspectDelivery(pin.previous.deploymentId,pin.previous.commitSha);
+      if(!confirmServing(old,pin.previous))fail('DEPLOY_PREVIOUS_RELEASE_CHANGED');
+    }
+    return pin;
+  }
   function claimCommonEffect({current,job,intent}){
+    const kind=jobKind(job),binding=jobBinding(job);
+    if(kind==='DEPLOY')prepareUpdate({current,owner:{role:'OWNER',principalRef:job.principalRef},
+      requestId:intent.requestId,intent,phase:'CLAIM'});
     let claim;
-    try{claim=effect.claim(current,{operationId:intent.requestId,kind:'MANUAL',principal:job.principalRef,
-      binding:'manual:'+job.id+':'+job.fence});}
+    try{claim=effect.claim(current,{operationId:intent.requestId,kind,principal:job.principalRef,binding});}
     catch(e){
       // COMMON_EFFECT_BUSY is emitted before any property write. Confirm a
       // different active claim and no exact completed claim before classifying
@@ -63,15 +79,49 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     return {verified:true,jobId:job.id,fence:job.fence,targetRef:profile.targetRef,currentDigest:current.digest,claim};
   }
   function assertCommonEffect({claim,current,job,intent}){
-    return claim?.jobId===job.id&&claim.fence===job.fence&&claim.claim?.operationId===intent.requestId&&
-      effect.assertClaim(current,claim.claim);
+    if(claim?.jobId!==job.id||claim.fence!==job.fence||claim.claim?.operationId!==intent.requestId||
+      claim.claim.kind!==jobKind(job)||claim.claim.binding!==jobBinding(job)||
+      claim.claim.principal!==job.principalRef||!effect.assertClaim(current,claim.claim))return false;
+    // Refresh the protected admission and backup/readback immediately before
+    // the one native POST. Preview alone never authorizes delivery.
+    if(jobKind(job)==='DEPLOY')prepareUpdate({current,owner:{role:'OWNER',principalRef:job.principalRef},
+      requestId:intent.requestId,intent,phase:'CLAIM'});
+    return true;
   }
   function finalizeCommonEffect({current,job,observation,receipt}){
     const state=effect.read(),claim=state.active?.operationId===job.request.requestId?state.active:state.last?.claim;
-    if(!claim||claim.kind!=='MANUAL'||claim.operationId!==job.request.requestId||claim.principal!==job.principalRef||
-      claim.binding!=='manual:'+job.id+':'+job.fence||receipt.jobId!==job.id||receipt.fence!==job.fence||
+    const kind=jobKind(job);
+    if(!claim||claim.kind!==kind||claim.operationId!==job.request.requestId||claim.principal!==job.principalRef||
+      claim.binding!==jobBinding(job)||receipt.jobId!==job.id||receipt.fence!==job.fence||
       receipt.runRef!==job.runRef||receipt.final!==true||
       (observation.state==='SERVING_CONFIRMED'?'PASS':observation.state==='PROVIDER_FAILED'?'FAIL':null)!==receipt.status)fail('MANUAL_COMMON_FENCE_REQUIRED');
+    const terminal={claim,outcome:receipt.status,receiptId:receipt.receiptId};
+    if(kind==='DEPLOY'&&canonical(state.last)!==canonical(terminal)){
+      effect.assertClaim(current,claim);
+      const provider=job.providerReceipt;
+      if(!provider||provider.operationId!==job.runRef||observation.operationId!==provider.operationId||
+         observation.deploymentId!==provider.deploymentId)fail('DEPLOY_READBACK_UNCONFIRMED');
+      if(receipt.status==='PASS'){
+        // native.observe has verified the exact operation, generation,
+        // deployment, commit and current provider convergence. DEPLOY finish
+        // additionally requires the same parent's SETTLED startup child.
+        if(observation.generation!==provider.generation||
+          state.startup!==null||state.startupLast?.parentOperationId!==claim.operationId||
+          state.startupLast.outcome!=='SETTLED')fail('COMMON_EFFECT_STARTUP_UNSETTLED');
+      }else{
+        // Provider failure is NOT safe release. Require actual protected
+        // rollback evidence and independent exact prior serving readback.
+        if(typeof readDeploySettlement!=='function')fail('DEPLOY_SETTLEMENT_REQUIRED');
+        const pin=prepareUpdate({current,owner:{role:'OWNER',principalRef:job.principalRef},
+          requestId:job.request.requestId,intent:job.request.nativeIntent,phase:'SETTLEMENT'});
+        const proof=readDeploySettlement(pin,{outcome:'FAIL',receiptId:receipt.receiptId}),d=proof.delivery;
+        if(d.operationId!==provider.operationId||d.deploymentId!==provider.deploymentId||
+           d.generation!==provider.generation||d.commitSha!==provider.commitSha||
+           !greater(proof.rollback.generation,d.generation)||
+           !confirmServing(deliveryInspector.inspectDelivery(proof.rollback.deploymentId,proof.rollback.commitSha),proof.rollback))
+          fail('DEPLOY_ROLLBACK_UNCONFIRMED');
+      }
+    }
     effect.finish(current,claim,{outcome:receipt.status,receiptId:receipt.receiptId});
     return {verified:true,safeToRelease:true,receiptId:receipt.receiptId,jobId:job.id,fence:job.fence,status:receipt.status,runRef:job.runRef};
   }
@@ -203,12 +253,12 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     authority,storePort,UrlFetchApp,profile,clock,
     readManualCredential:manualBindings.readManualCredential,
     authorizeOwner:x=>checkedActor(x.current,authorizeManual(x)),claimCommonEffect,
-    assertCommonEffect,finalizeCommonEffect,
+    assertCommonEffect,finalizeCommonEffect,prepareUpdate,
     readLostReceipt:({current,job})=>{
       if(typeof readLostManualReceipt!=='function')return null;
       const claim=effect.read().active;
-      if(!claim||claim.kind!=='MANUAL'||claim.operationId!==job.request.requestId||claim.principal!==job.principalRef||
-        claim.binding!=='manual:'+job.id+':'+job.fence)return null;
+      if(!claim||claim.kind!==jobKind(job)||claim.operationId!==job.request.requestId||claim.principal!==job.principalRef||
+        claim.binding!==jobBinding(job))return null;
       effect.assertClaim(current,claim);
       return readLostManualReceipt({claim,job});
     }});
