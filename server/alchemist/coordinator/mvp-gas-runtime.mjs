@@ -17,7 +17,7 @@ const fail=code=>{throw Error(code);};
 const unavailable=()=>({ok:false,status:503,error:{code:'GAS7_BINDING_REQUIRED'}});
 export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profile,
   admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
-  readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,readDeploySettlement,manualBindings,clock=()=>Date.now()}){
+  readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,readDeploySettlement,readLostManualReceipt,manualBindings,clock=()=>Date.now()}){
   if(profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
     profile.authority?.parentId!==parentId||typeof verifyMachineIdentity!=='function'||
     typeof readProviderCredential!=='function'||typeof admitProviderRead!=='function'||
@@ -45,8 +45,21 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       action:action(op,request),consume:phase!=='CONFIRM_PREPARE'});
   }
   function claimCommonEffect({current,job,intent}){
-    const claim=effect.claim(current,{operationId:intent.requestId,kind:'MANUAL',principal:job.principalRef,
-      binding:'manual:'+job.id+':'+job.fence});
+    let claim;
+    try{claim=effect.claim(current,{operationId:intent.requestId,kind:'MANUAL',principal:job.principalRef,
+      binding:'manual:'+job.id+':'+job.fence});}
+    catch(e){
+      // COMMON_EFFECT_BUSY is emitted before any property write. Confirm a
+      // different active claim and no exact completed claim before classifying
+      // this local job as provably unsent.
+      if(e?.message==='COMMON_EFFECT_BUSY'){
+        const s=effect.read();
+        if(s.active&&s.active.operationId!==intent.requestId&&s.last?.claim.operationId!==intent.requestId&&
+          s.startup?.claim.operationId!==intent.requestId&&s.startupLast?.claim.operationId!==intent.requestId)
+          fail('MANUAL_COMMON_BUSY_UNSENT');
+      }
+      throw e;
+    }
     return {verified:true,jobId:job.id,fence:job.fence,targetRef:profile.targetRef,currentDigest:current.digest,claim};
   }
   function assertCommonEffect({claim,current,job,intent}){
@@ -190,7 +203,15 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     authority,storePort,UrlFetchApp,profile,clock,
     readManualCredential:manualBindings.readManualCredential,
     authorizeOwner:x=>checkedActor(x.current,authorizeManual(x)),claimCommonEffect,
-    assertCommonEffect,finalizeCommonEffect});
+    assertCommonEffect,finalizeCommonEffect,
+    readLostReceipt:({current,job})=>{
+      if(typeof readLostManualReceipt!=='function')return null;
+      const claim=effect.read().active;
+      if(!claim||claim.kind!=='MANUAL'||claim.operationId!==job.request.requestId||claim.principal!==job.principalRef||
+        claim.binding!=='manual:'+job.id+':'+job.fence)return null;
+      effect.assertClaim(current,claim);
+      return readLostManualReceipt({claim,job});
+    }});
   // Reuse the native provider's exact read-only target/source verification.
   // This inspector cannot dispatch an ONREZA mutation.
   const deliveryInspector=createOnrezaManualControl({UrlFetchApp,profile:profile.provider,

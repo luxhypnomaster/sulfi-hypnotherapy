@@ -151,6 +151,20 @@ export function createCoordinatorCore({cf1Controlled=false}={}) {
       j.runRef=event.runRef;j.remoteStage=event.stage;j.status="DISPATCHED";j.updatedAt=now;
       return done(j);
     }
+    if(event.type==="ABORT_UNSENT_NATIVE"){
+      const p=ctx.verifiedNoSend;
+      if(j.status!=="CLAIMED"||!j.request.nativeIntent||j.providerReceipt!==null||j.runRef!==null||
+        p?.verified!==true||p.jobId!==j.id||p.fence!==j.fence||p.reason!=="COMMON_EFFECT_BUSY_BEFORE_SEND")FAIL("NATIVE_NO_SEND_PROOF_REQUIRED");
+      j.status="CANCELLED";j.fence=null;j.nextCheckAt=null;j.pollCount=0;j.remoteStage=null;j.updatedAt=now;return done(j);
+    }
+    if(event.type==="RECONCILE_NATIVE"){
+      const p=ctx.verifiedNativeReceipt;
+      if(!["CLAIMED","UNKNOWN"].includes(j.status)||!j.request.nativeIntent||j.providerReceipt!==null||j.runRef!==null||
+        p?.verified!==true||p.jobId!==j.id||p.fence!==j.fence||!id(p.correlationRef,128))FAIL("NATIVE_CORRELATION_REQUIRED");
+      const native=normalizeNativeReceipt(event.providerReceipt,j.request);
+      if(JSON.stringify(native)!==JSON.stringify(p.providerReceipt))FAIL("NATIVE_CORRELATION_REQUIRED");
+      j.providerReceipt=native;j.runRef=native.operationId;j.status="DISPATCHED";j.remoteStage="ACCEPTED";j.updatedAt=now;return done(j);
+    }
     if(event.type==="DISPATCHED"){
       let native=null;
       if(j.request.nativeIntent){

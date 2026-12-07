@@ -11,7 +11,7 @@ const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const uuid7=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(x);
 const intentKeys=['action','requestId','projectId','environmentId','serviceId','expectedGeneration','commitSha','releaseId'];
 export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
-  readManualCredential,authorizeOwner,claimCommonEffect,assertCommonEffect,finalizeCommonEffect,clock=()=>Date.now()}){
+  readManualCredential,authorizeOwner,claimCommonEffect,assertCommonEffect,finalizeCommonEffect,readLostReceipt,clock=()=>Date.now()}){
   const p=profile;
   if(![p?.serverId,p?.environment,p?.targetRef].every(id)||!p.provider||
     p.provider.environmentId!==p.environmentId||
@@ -87,7 +87,9 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
     if(grant.expiresAt<=clock())return project(claimed);
     s=store.read();
     j=store.apply({type:'BEGIN_SEND',jobId:j.id,fence:claimed.fence},{internalVerified:true,executionGrant:grant},s.revision);
-    // No provider mutation until durable BEGIN_SEND; failure or interruption after this point is UNKNOWN.
+    // No provider mutation until durable BEGIN_SEND. Only a specifically
+    // proven busy rejection before the common claim/POST may be cancelled.
+    let enteredProvider=false;
     try{
       const receipt=authority.withCurrent(current=>{
         if(current.digest!==prepared.digest||current.record.sequence!==prepared.revision)fail('MANUAL_AUTHORITY_CHANGED');
@@ -97,13 +99,23 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
           claim.targetRef!==p.targetRef||claim.currentDigest!==current.digest)fail('MANUAL_COMMON_FENCE_REQUIRED');
         // Claim is durable and remains held across UNKNOWN; no release in finally.
         active={current,job:j,claim,owner,proof};
-        try{return native.dispatch(r.nativeIntent,active);}finally{active=null;}
+        try{enteredProvider=true;return native.dispatch(r.nativeIntent,active);}finally{active=null;}
       });
       s=store.read();
       const saved=store.apply({type:'DISPATCHED',jobId:j.id,fence:j.fence,runRef:receipt.operationId,providerReceipt:receipt},
         {internalVerified:true},s.revision);
       return project(saved);
-    }catch(_){return uncertain(j);}
+    }catch(e){
+      if(!enteredProvider&&e?.message==='MANUAL_COMMON_BUSY_UNSENT'){
+        try{
+          s=store.read();const live=find(s,j.request.requestId);
+          if(!live||live.fence!==j.fence||live.status!=='CLAIMED')return uncertain(j);
+          return project(store.apply({type:'ABORT_UNSENT_NATIVE',jobId:j.id,fence:j.fence},
+            {internalVerified:true,verifiedNoSend:{verified:true,jobId:j.id,fence:j.fence,reason:'COMMON_EFFECT_BUSY_BEFORE_SEND'}},s.revision));
+        }catch(_){}
+      }
+      return uncertain(j);
+    }
   }
   function status(requestId,proof){
     if(!uuid7(requestId))fail('MANUAL_ACTION_DENIED');
@@ -112,7 +124,21 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
     const checked=authority.withCurrent(current=>{
       const a=actor(current,'STATUS',{requestId},proof);
       if(a.principalRef!==j.principalRef)fail('MANUAL_OWNER_CHANGED');
-      if(!j.providerReceipt||['PASS','FAIL'].includes(j.status))return {observation:null};
+      if(['PASS','FAIL','CANCELLED'].includes(j.status))return {observation:null};
+      if(!j.providerReceipt){
+        if(!['CLAIMED','UNKNOWN'].includes(j.status)||typeof readLostReceipt!=='function')return {observation:null};
+        let proof,observation;
+        try{
+          // Only actual protected executor correlation; never use mobile JSON,
+          // commit equality alone or an inferred provider operation ID.
+          proof=readLostReceipt({current,job:j});
+          if(!proof||proof.verified!==true||proof.jobId!==j.id||proof.fence!==j.fence)return {observation:null};
+          const receipt=core.normalizeNativeReceipt(proof.providerReceipt,j.request);
+          observation=native.observe(receipt);
+          if(observation.state==='UNKNOWN')return {observation:null};
+          return {observation,recovered:{...proof,providerReceipt:receipt}};
+        }catch(_){return {observation:null};}
+      }
       let observation;try{observation=native.observe(j.providerReceipt);}catch(_){return {observation:null};}
       if(!['SERVING_CONFIRMED','PROVIDER_FAILED'].includes(observation.state))return {observation};
       const status=observation.state==='SERVING_CONFIRMED'?'PASS':'FAIL';
@@ -126,6 +152,16 @@ export function createMvpManualRuntime({authority,storePort,UrlFetchApp,profile,
         verified.jobId!==j.id||verified.fence!==j.fence||verified.status!==status||verified.runRef!==j.runRef)return {observation};
       return {observation,receipt,verified};
     });
+    if(checked.recovered){
+      try{
+        s=store.read();
+        j=store.apply({type:'RECONCILE_NATIVE',jobId:j.id,fence:j.fence,providerReceipt:checked.recovered.providerReceipt},
+          {internalVerified:true,verifiedNativeReceipt:checked.recovered},s.revision);
+      }catch(_){return project(j);}
+      // Exact receipt is now durable. The ordinary next status observation
+      // can settle the existing claim; no second provider mutation.
+      return project(j,checked.observation);
+    }
     if(checked.receipt){
       try{
         s=store.read();

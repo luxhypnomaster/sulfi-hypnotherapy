@@ -123,6 +123,17 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
        r.releaseId!==pin.previous.releaseId||r.commitSha!==pin.previous.commitSha)))fail('DEPLOY_SETTLEMENT_REQUIRED');
   return v;
  }
+ function readLostManualReceipt({claim,job}){
+  const v=property('gas7.mvp.manualReceipt.v1');
+  if(!exact(v,['version','sourceSha','targetRef','requestId','jobId','fence','intentDigest','claim','providerReceipt','correlationRef'])||
+    v.version!==1||v.sourceSha!==sourceSha||v.targetRef!==p.targetRef||v.requestId!==job.request.requestId||
+    v.jobId!==job.id||v.fence!==job.fence||!sha(v.intentDigest)||
+    v.intentDigest!==storePort.sha256(JSON.stringify(job.request.nativeIntent))||
+    JSON.stringify(v.claim)!==JSON.stringify(claim)||!id(v.correlationRef)||!v.providerReceipt)return null;
+  // This ref names the actual correlated provider response/operation evidence
+  // from the protected executor. Caller performs independent native readback.
+  return {verified:true,jobId:job.id,fence:job.fence,providerReceipt:v.providerReceipt,correlationRef:v.correlationRef};
+ }
  return Object.freeze({sourceSha,profile:p,admitBootstrap,readProviderCredential,admitProviderRead,readVerifiedBackupStatus,
-   authorizeDeploy,readDeploySettlement,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
+   authorizeDeploy,readDeploySettlement,readLostManualReceipt,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
 }
