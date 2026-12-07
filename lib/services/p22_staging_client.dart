@@ -428,7 +428,10 @@ class P22StagingClient implements CatalogSnapshotTransport {
           ? P22R1Wire.projectLookup(response, request) : response;
     } on AlchemistFailure catch (failure) {
       _check(binding);
-      if (failure.status == 401 || failure.status == 403) {
+      // A scope/content denial is not an expired credential.
+      final accessRejected = failure.status == 401 ||
+          (failure.status == 403 && failure.code == 'SESSION_REVOKED');
+      if (accessRejected) {
         if (identical(_session, current)) _session = null;
         if (r1Enabled && _binding == binding) {
           try {
@@ -438,10 +441,17 @@ class P22StagingClient implements CatalogSnapshotTransport {
             // Preserve the original denial; no legacy or automatic re-enrollment.
           }
         }
-        if (!r1Enabled && retry401 &&
-            failure.status == 401 &&
-            failure.code == 'AUTH_REQUIRED') {
-          return _authorized(route, parameters, retry401: false, requiredUid:requiredUid);
+        _check(binding);
+        // Retry only exact side-effect-free catalog reads in R1. Never
+        // replay a mutation, transfer admission or consumed step-up.
+        final r1Read = r1Enabled && const {
+          'catalog/sql-head', 'catalog/snapshot'
+        }.contains(route);
+        if (retry401 && failure.status == 401 &&
+            failure.code == 'AUTH_REQUIRED' && (!r1Enabled || r1Read)) {
+          return _authorized(route, request, retry401: false,
+              requiredUid: requiredUid ?? current.uid,
+              transferDirection: transferDirection);
         }
       }
       rethrow;

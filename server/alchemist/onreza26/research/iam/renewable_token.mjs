@@ -40,10 +40,11 @@ export class RenewableTokenCodec {
 // No inherited legacy login, mutation, backup or operator routes are exposed.
 // Server claims must come from RenewableTokenCodec.verify; never from JSON body.
 export class RenewableCatalogRepository {
- constructor(repository,{ownerSubjects,assertCurrentBuildPolicy=null,clock=()=>Math.floor(Date.now()/1000)}){
+ constructor(repository,{ownerSubjects,assertCurrentBuildPolicy=null,assertExternalGrant=null,clock=()=>Math.floor(Date.now()/1000)}){
   if(!Array.isArray(ownerSubjects)||ownerSubjects.some(v=>!validId(v)))throw Error('IAM_OWNER_POLICY_REQUIRED');
   if(assertCurrentBuildPolicy!==null&&typeof assertCurrentBuildPolicy!=='function')throw Error('IAM_BUILD_POLICY_INVALID');
-  this.repository=repository;this.ownerSubjects=new Set(ownerSubjects);this.clock=clock;this.assertCurrentBuildPolicy=assertCurrentBuildPolicy;
+  if(assertExternalGrant!==null&&typeof assertExternalGrant!=='function')throw Error('IAM_EXTERNAL_AUTHORITY_CONFIG');
+  this.repository=repository;this.ownerSubjects=new Set(ownerSubjects);this.clock=clock;this.assertCurrentBuildPolicy=assertCurrentBuildPolicy;this.assertExternalGrant=assertExternalGrant;
  }
  transaction(fn){return this.repository.transaction(fn);}
  async session(sid,c){
@@ -53,9 +54,21 @@ export class RenewableCatalogRepository {
    FROM p22_stage26.sessions s JOIN p22_stage26.authority a USING(uid)
    JOIN p22_stage26.identities i USING(uid) WHERE s.sid=$1`,[sid])).rows[0];
   if(!r)return null;
-  const {product}=await assertBoundSession(c,{sid:r.sid,sub:r.uid,iid:r.iid,rv:Number(r.role_version)},this.clock(),{assertCurrentBuildPolicy:this.assertCurrentBuildPolicy});
+  const binding=await assertBoundSession(c,{sid:r.sid,sub:r.uid,iid:r.iid,rv:Number(r.role_version)},this.clock(),{assertCurrentBuildPolicy:this.assertCurrentBuildPolicy,includeAuthorityBinding:this.assertExternalGrant!==null});
+  const {product}=binding;
   if(r.issuer!=='https://accounts.google.com')deny();
   const role=product==='CLIENT'?'CLIENT':this.ownerSubjects.has(r.subject)?'OWNER':r.role==='OWNER'?'CLIENT':r.role;
+  if(this.assertExternalGrant!==null){
+   // A local role or OWNER bootstrap is necessary, never sufficient. Exact
+   // positive admission must match the current externally fenced grant.
+   const grant={issuer:r.issuer,subject:r.subject,uid:r.uid,iid:r.iid,product,role,
+    scope:'client:public',roleVersion:Number(r.current_role_version),
+    canManageSubordinateRoles:role==='ADMIN'&&r.can_manage_subordinate_roles===true,
+    keyFingerprint:binding.keyFingerprint,keyVersion:binding.keyVersion,
+    trustRevision:binding.trustRevision,userGeneration:binding.userGeneration,
+    installationGeneration:binding.installationGeneration};
+   if(await this.assertExternalGrant(grant)!==true)fail('IAM_EXTERNAL_GRANT_DENIED',403);
+  }
   return {sid:r.sid,uid:r.uid,iid:r.iid,role,product,roleVersion:Number(r.current_role_version),
    expiresAt:Number(r.expires_at),revoked:r.revoked,scopes:r.scopes,version:Number(r.version),
    installationGeneration:Number(r.installation_generation),

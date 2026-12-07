@@ -2,12 +2,13 @@
 // OWNER configuration, role/operation ACL, consent, or existing signature checks.
 // Every caller must run this inside its actual transaction; mutations retain locks
 // until commit. Missing bindings never fall back to legacy session trust.
-export async function assertBoundSession(client,claims,now,{assertCurrentBuildPolicy=null}={}) {
+export async function assertBoundSession(client,claims,now,{assertCurrentBuildPolicy=null,includeAuthorityBinding=false}={}) {
  const denied=()=>{const e=new Error('SESSION_REVOKED');e.code='SESSION_REVOKED';e.status=403;throw e;};
  if(!claims || typeof claims.sid!=='string' || typeof claims.sub!=='string' ||
     typeof claims.iid!=='string' || !Number.isSafeInteger(claims.rv) ||
     !Number.isSafeInteger(now))denied();
- const {rows}=await client.query(`SELECT s.sid,i.product,i.key_fingerprint,i.package_name,i.signer_sha256,i.verification_method,i.verification_policy_revision
+ const {rows}=await client.query(`SELECT s.sid,i.product,i.key_fingerprint,i.package_name,i.signer_sha256,i.verification_method,i.verification_policy_revision,
+ f.trust_revision,f.user_generation,f.installation_generation,f.key_version
  FROM p22_stage26.sessions s
  JOIN p22_stage26.iam_access_bindings b ON b.sid=s.sid AND b.uid=s.uid AND b.iid=s.iid
  JOIN p22_stage26.iam_session_families f ON f.family_id=b.family_id AND f.uid=s.uid AND f.iid=s.iid
@@ -31,5 +32,9 @@ export async function assertBoundSession(client,claims,now,{assertCurrentBuildPo
  if(assertCurrentBuildPolicy!==null&&await assertCurrentBuildPolicy(client,{product:row.product,
   keyFingerprint:row.key_fingerprint,packageName:row.package_name,signerSha256:row.signer_sha256,
   method:row.verification_method,policyRevision:Number(row.verification_policy_revision)})!==true)denied();
- return {product:rows[0].product};
+ if(!includeAuthorityBinding)return {product:row.product};
+ const versions=[row.trust_revision,row.user_generation,row.installation_generation,row.key_version].map(v=>v==null?'':String(v));
+ if(!versions.every(v=>/^[1-9][0-9]{0,18}$/.test(v))||! /^[a-f0-9]{64}$/.test(row.key_fingerprint??''))denied();
+ return {product:row.product,keyFingerprint:row.key_fingerprint,trustRevision:versions[0],
+  userGeneration:versions[1],installationGeneration:versions[2],keyVersion:versions[3]};
 }
