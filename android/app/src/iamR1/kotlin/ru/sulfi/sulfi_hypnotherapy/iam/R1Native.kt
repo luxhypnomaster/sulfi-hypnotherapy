@@ -365,6 +365,34 @@ object R1Native {
         return mapOf("challengeId" to q.getString("challengeId"),"idToken" to token,
             "signature" to sign(iid,t+hex(sha(bytes(token)))))
     }
+    // Independent GAS7 proof uses the existing R1 Keystore identity and
+    // exact P22_STEPUP_V1 transcript, not the current P22 bearer/session.
+    // GAS7 issues its own one-use sid/challenge bound to the exact operation.
+    private fun gas7Identity(c: Context,b: Binding,g: Long,worker: Boolean,store: Store): Map<String,String> {
+        demand(!worker&&b.product=="MASTER","IAM_R1_INTERACTIVE_REQUIRED")
+        checkFence(c,b,g,false)
+        val state=store.load() ?: throw Fault("IAM_R1_INTERACTIVE_REQUIRED")
+        demand(!state.optBoolean("logoutPending")&&state.optBoolean("registered"),"IAM_R1_INTERACTIVE_REQUIRED")
+        val f=active(state,b);val uid=f.optString("uid");val iid=state.getString("iid")
+        demand(uid.matches(id)&&iid.matches(id)&&keys().containsAlias(alias(iid)),"IAM_R1_INTERACTIVE_REQUIRED")
+        return mapOf("uid" to uid,"iid" to iid,"product" to b.product)
+    }
+    private fun proveGas7(c: Context,a: Activity?,b: Binding,g: Long,worker: Boolean,store: Store,m: Map<*, *>): Map<String,String> {
+        val identity=gas7Identity(c,b,g,worker,store)
+        val q=JSONObject(m["challenge"] as Map<*, *>)
+        val iid=identity.getValue("iid")
+        challenge(q,b,180)
+        demand(q.getString("sid").matches(id)&&q.getString("uid")==identity.getValue("uid")&&q.getString("iid")==iid&&
+            q.getString("actionHash").matches(hashPattern)&&q.getString("actionHash")==m["actionHash"])
+        val t=listOf("P22_STEPUP_V1")+fields(q,"environment","audience","challengeId","nonce","sid","uid","iid","actionHash","createdAt","expiresAt")
+        val nonce=derived("P22_STEPUP_GOOGLE_V1",t)
+        demand(q.getString("googleNonce")==nonce)
+        val token=google(a,b,nonce,g)
+        val again=gas7Identity(c,b,g,false,store)
+        demand(again==identity&&q.getLong("expiresAt")>now(),"ACCOUNT_CHANGED")
+        return mapOf("challengeId" to q.getString("challengeId"),"idToken" to token,
+            "signature" to sign(iid,t+hex(sha(bytes(token)))))
+    }
     private fun logout(c: Context,g: Long,store: Store): String {
         current=null
         val state=store.load() ?: return "LOCAL_ONLY_NO_FAMILY"
@@ -413,6 +441,8 @@ object R1Native {
                                     null
                                 }
                                 "prove"->prove(c,a,b,g,worker,store,m)
+                                "gas7Identity"->gas7Identity(c,b,g,worker,store)
+                                "proveGas7"->proveGas7(c,a,b,g,worker,store,m)
                                 else->throw Fault("IAM_R1_METHOD_INVALID")
                             }
                         }

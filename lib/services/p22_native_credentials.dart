@@ -58,5 +58,28 @@ class P22NativeCredentials implements P22R1Credentials {
     if(q==null)throw const FormatException('IAM_R1_PROOF_MISMATCH');
     return Map<String,dynamic>.from(q);
   }
+  // No P22 restore or access token prerequisite. Only the existing
+  // registered MASTER installation in the current encrypted native state.
+  Future<({String uid,String iid})> gas7Identity({
+    required String owner,required int epoch,
+  }) async {
+    final q=await _invoke<Map>('gas7Identity',_binding(owner,epoch,'MASTER'));
+    if(q==null||q['product']!='MASTER'||q['uid'] is! String||q['iid'] is! String) {
+      throw const FormatException('IAM_R1_PROOF_MISMATCH');
+    }
+    return (uid:q['uid'] as String,iid:q['iid'] as String);
+  }
+  Future<Map<String,dynamic>> proveGas7({
+    required String owner,required int epoch,
+    required Map<String,dynamic> challenge,required Map<String,dynamic> action,
+  }) async {
+    final q=await _invoke<Map>('proveGas7',{..._binding(owner,epoch,'MASTER'),
+      'challenge':challenge,'actionHash':contentDigest(action)});
+    if(q==null||q.length!=3||q['challengeId']!=challenge['challengeId']||
+      q['idToken'] is! String||q['signature'] is! String) {
+      throw const FormatException('IAM_R1_PROOF_MISMATCH');
+    }
+    return Map<String,dynamic>.from(q);
+  }
   static Future<String?> revoke() => enabled ? _invoke<String>('revoke') : Future.value(null);
 }
