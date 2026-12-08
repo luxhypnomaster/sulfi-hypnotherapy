@@ -15,7 +15,7 @@ import {createGas7R1Bindings} from './gas7_r1_bindings.mjs';
 import {createGas7EffectClient,trackGas7Transaction,trackNormalEffect} from './gas7_effect_client.mjs';
 import {createNormalPlane} from './normal_plane.mjs';
 import {createPendingEnrollment} from './pending_enrollment.mjs';
-import {assertVirginTarget,assertVirginAuthority} from './greenfield_target.mjs';
+import {assertVirginTarget,assertVirginAuthority,prepareNativeFirstStart,assertGreenfieldTriggers,greenfieldReceipt,readGreenfieldReceipt} from './greenfield_target.mjs';
 import {createStagingBackupConfig} from '../../adapters/backup_runtime.mjs';
 import {parseOwnerSubjects} from '../../adapters/google_identity.mjs';
 import {secret} from '../../core/security.mjs';
@@ -122,7 +122,7 @@ export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,do
 // SQL-evidence gateway or PENDING/READY register. Preserve actual SQL
 // recovery quarantine, exact R1 proof and existing private backup machinery.
 export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,
- verifyStartup,runtime,applicationConfig,backupConfig,releaseBinding=null,normalPlane,privateControl}){
+ verifyStartup,runtime,applicationConfig,backupConfig,releaseBinding=null,normalPlane,privateControl,firstStartOperationId=null}){
  if(!pool||typeof pool.connect!=='function'||!id(expectedDatabase)||!id(scope)||!id(epoch)||
   !runtime||!Array.isArray(runtime.ownerSubjects)||!runtime.ownerSubjects.length||
   !applicationConfig||!backupConfig||!privateControl||typeof normalPlane?.readiness!=='function'||
@@ -165,44 +165,62 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
   return releaseBinding.publishReleaseArchive({...q,evidence});
  }
  let admitted=false,busy=false;
- const check=operationId=>authority.withCurrent({kind:'startup',operationId},()=>actual.transaction(async c=>{
-  // GAS7 r4 permits only this read/check under an active DEPLOY/MANUAL
-  // parent. PostgreSQL itself enforces READ ONLY; no migration, row locks,
-  // publication, archive creation or recovery writes in this callback.
-  await verifySchemaTarget(c,expectedDatabase);
-  await assertR1Inventory(c);
-  const state=(await c.query("SELECT revision,recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows;
-  if(state.length!==1)err('IAM_RECOVERY_CLOSED');
-  const revision=String(state[0].revision),head=authority.currentHead();
+ const check=(operationId,{prepare=false}={})=>authority.withCurrent({kind:'startup',operationId},async()=>{
+  const head=authority.currentHead();
   if(head.scope!==scope||head.epoch!==epoch||!hash(head.digest))err('IAM_MVP_CURRENT_HEAD_REQUIRED');
-  // Actual local evidence and verified archive/rollback are bound by the
-  // protected executor. Never infer them from the external grant alone.
   const currentBackup=releaseBinding?await releaseBinding.readStartupBackup():null;
   if(currentBackup?.mode==='GREENFIELD'){
-   if(state[0].recovery_status!=='QUARANTINED'||revision!=='0')err('IAM_GREENFIELD_NOT_VIRGIN');
+   if(currentBackup.database!==expectedDatabase||currentBackup.startupOperationId!==operationId)err('IAM_GREENFIELD_CONFIG');
    assertVirginAuthority(await authority.readFloor(head),runtime.ownerSubjects[0]);
-   return assertVirginTarget(c);
+   // Only the configured Compute cold start enters the fixed DDL path.
+   // migrate owns the exact database check, lock, pre-DDL virgin check,
+   // pinned scripts, transaction rollback and post-DDL checks.
+   const binding={database:expectedDatabase,scope,epoch,targetRef:currentBackup.targetRef,
+    operationId:currentBackup.operationId,startupOperationId:operationId,
+    installationAuthorizationRef:currentBackup.installationAuthorizationRef,authorityDigest:head.digest};
+   const nativeReceipt=greenfieldReceipt(binding);
+   if(prepare)await actual.migrate({greenfield:binding});
+   // Independent committed readback before the existing startup settlement.
+   return actual.transaction(async c=>{
+    await verifySchemaTarget(c,expectedDatabase);await assertR1Inventory(c);
+    await assertVirginTarget(c,{nativeReceipt});await assertGreenfieldTriggers(c);return true;
+   },{readOnly:true,applyFailureInjection:false});
   }
-  if(state[0].recovery_status!=='READY')err('IAM_RECOVERY_CLOSED');
-  await normalPlane.assertClosed();
-  const evidence=await verifyStartup({client:c,database:expectedDatabase,scope,epoch,
-   revision,registerDigest:head.digest,registryHead:head,currentBackup});
-  if(!evidence||evidence.database!==expectedDatabase||evidence.scope!==scope||
-   evidence.epoch!==epoch||String(evidence.revision)!==revision||
-   evidence.registerDigest!==head.digest||!hash(evidence.securityDigest)||
-   evidence.verified!==true)err('IAM_MVP_STARTUP_PROOF_REQUIRED');
-  return true;
- },{readOnly:true,applyFailureInjection:false}));
+  if(prepare)err('IAM_GREENFIELD_ADMISSION_REQUIRED');
+  // Future update/recovery still uses actual backup and read-only startup.
+  return actual.transaction(async c=>{
+   await verifySchemaTarget(c,expectedDatabase);await assertR1Inventory(c);
+   const state=(await c.query("SELECT revision,recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows;
+   if(state.length!==1||state[0].recovery_status!=='READY')err('IAM_RECOVERY_CLOSED');
+   const revision=String(state[0].revision);
+   await normalPlane.assertClosed();
+   const evidence=await verifyStartup({client:c,database:expectedDatabase,scope,epoch,
+    revision,registerDigest:head.digest,registryHead:head,currentBackup});
+   if(!evidence||evidence.database!==expectedDatabase||evidence.scope!==scope||
+    evidence.epoch!==epoch||String(evidence.revision)!==revision||
+    evidence.registerDigest!==head.digest||!hash(evidence.securityDigest)||
+    evidence.verified!==true)err('IAM_MVP_STARTUP_PROOF_REQUIRED');
+   return true;
+  },{readOnly:true,applyFailureInjection:false});
+ });
  async function admit(){
   if(busy||admitted)err('IAM_R1_STARTUP_BUSY');
   admitted=false;busy=true;
   try{
-   // Normal cold start has no GAS7 request. Closed/quarantined targets may
-   // expose process health only; the durable gate denies ordinary effects.
+   // Only an explicitly configured first start on an empty namespace can
+   // acquire a startup child claim and run the fixed initial schema.
+   // Ordinary restart (including a prepared quarantined target) never
+   // repeats DDL or automatically replays an unknown remote settlement.
+   await prepareNativeFirstStart({repository:actual,expectedDatabase,operationId:firstStartOperationId,qualify:check});
+   // Closed/quarantined targets expose process health only.
    await actual.transaction(async c=>{
     await verifySchemaTarget(c,expectedDatabase);await assertR1Inventory(c);
     const state=(await c.query("SELECT recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows;
     if(state.length!==1||!['READY','QUARANTINED'].includes(state[0].recovery_status))err('IAM_RECOVERY_CLOSED');
+    if(firstStartOperationId!==null&&state[0].recovery_status==='QUARANTINED'){
+     const nativeReceipt=await readGreenfieldReceipt(c,{database:expectedDatabase,scope,epoch,startupOperationId:firstStartOperationId});
+     await assertVirginTarget(c,{nativeReceipt});await assertGreenfieldTriggers(c);
+    }
    },{readOnly:true,applyFailureInjection:false});
    admitted=true;return {status:'MVP_CONFIGURED'};
   }finally{busy=false;}
@@ -227,7 +245,7 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
  return Object.freeze({http,readiness,admit,backupOperation,
   // Not mounted by compute.handler. Only the protected operator may call
   // exact controls, no user bearer or public control route.
-  control:Object.freeze({...privateControl,qualifyStartup:check})});
+  control:Object.freeze({...privateControl,qualifyStartup:operationId=>check(operationId)})});
 }
 
 // Bind the existing STAGING database and Drive vault once. The trusted
@@ -272,7 +290,11 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
    if(local.state!=='QUARANTINED')err('IAM_GREENFIELD_NOT_VIRGIN');
    return effect.withFence({kind:'greenfield',operationId},async head=>{
     const current=await authority.readFloor(head);assertVirginAuthority(current,ownerSubjects[0]);
-    return normalPlane.initialize({head,verifyVirgin:async c=>{await assertR1Inventory(c);return assertVirginTarget(c);}});
+    return normalPlane.initialize({head,verifyVirgin:async c=>{
+     await assertR1Inventory(c);
+     const nativeReceipt=await readGreenfieldReceipt(c,{database:expectedDatabase,scope,epoch,targetRef:authorityConfig.effect.targetRef,authorityDigest:head.digest});
+     return assertVirginTarget(c,{nativeReceipt});
+    }});
    });
   },
   inspect:normalPlane.inspect,
@@ -304,5 +326,6 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  return createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,verifyStartup,
   runtime:{...runtime,environment:env.P22_ENVIRONMENT,googleAudience:env.P22_GOOGLE_WEB_AUDIENCE,
    ownerSubjects,legacySessionKey,allowNew:true},
-  applicationConfig,backupConfig:{...config,publishArchive,verifyArchive},releaseBinding:effect,normalPlane,privateControl});
+  applicationConfig,backupConfig:{...config,publishArchive,verifyArchive},releaseBinding:effect,normalPlane,privateControl,
+  firstStartOperationId:env.P22_GREENFIELD_FIRST_START??null});
 }

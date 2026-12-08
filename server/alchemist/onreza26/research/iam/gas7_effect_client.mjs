@@ -161,7 +161,9 @@ export function createGas7EffectClient(config){
   if(claim?.binding!=='startup')fail('IAM_RELEASE_STARTUP_REQUIRED');
   const r=await invoke('gas7.startupBackup',{claim});
   if(r?.mode==='GREENFIELD'){
-   if(!exact(r,['mode','operationId','virginEvidenceRef'])||!id(r.operationId)||!id(r.virginEvidenceRef))fail('IAM_RELEASE_STARTUP_REQUIRED');
+   if(!exact(r,['mode','operationId','startupOperationId','database','targetRef','installationAuthorizationRef'])||
+    !id(r.operationId)||r.startupOperationId!==claim.operationId||r.targetRef!==targetRef||!id(r.database)||!id(r.installationAuthorizationRef))
+     fail('IAM_RELEASE_STARTUP_REQUIRED');
    return r;
   }
   if(!['MASTER_NATIVE','PROTECTED'].includes(r?.mode)||!r.receipt||

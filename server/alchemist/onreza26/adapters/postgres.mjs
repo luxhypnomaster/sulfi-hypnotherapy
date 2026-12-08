@@ -1,4 +1,5 @@
 import {inspectE0,migrateE0} from './e0_postgres.mjs';
+import {emptyGreenfieldNamespace,readGreenfieldIamSql,assertVirginTarget,assertGreenfieldTriggers,greenfieldBaseProfile,greenfieldReceipt,saveGreenfieldReceipt} from '../research/iam/greenfield_target.mjs';
 import {randomUUID} from 'node:crypto';
 import {probeSchema,readMigration,schemaProfile,verifySchemaTarget} from '../core/schema_profile.mjs';
 import {digest,validateSnapshot,buildCatalogProjectionV2,catalogProjectionCompanion,
@@ -18,17 +19,33 @@ export class PostgresRepository {
  }
  inspectE0(){return inspectE0(this.pool);}
  migrateE0(approvedCounts,options){return migrateE0(this,approvedCounts,options);}
- async migrate({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false,adminV1=false} = {}) {
-  const profile=schemaProfile({driveVault,packageAdmission,packageMedia,capsulesV2,adminV1});
+ async migrate({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false,adminV1=false,greenfield=null} = {}) {
+  // Internal R1 first-start only. Legacy HTTP migration cannot select this.
+  const nativeReceipt=greenfield===null?null:greenfieldReceipt(greenfield);
+  if(nativeReceipt!==null&&(!this.expectedDatabase||nativeReceipt.database!==this.expectedDatabase))fail('IAM_GREENFIELD_CONFIG');
+  if(nativeReceipt!==null)adminV1=true;
+  const profile=nativeReceipt!==null?greenfieldBaseProfile():schemaProfile({driveVault,packageAdmission,packageMedia,capsulesV2,adminV1});
   const sql=await Promise.all(profile.map(readMigration));
+  const iam=nativeReceipt!==null?await readGreenfieldIamSql():[];
   return this.transaction(async client => {
    await verifySchemaTarget(client,this.expectedDatabase);
    await client.query('SELECT pg_advisory_xact_lock(2726001)');
+   if(nativeReceipt!==null&&!await emptyGreenfieldNamespace(client))fail('IAM_GREENFIELD_NOT_VIRGIN');
    for (const migration of sql) await client.query(migration);
    if (adminV1) await client.query(`INSERT INTO p22_stage26.admin_tracking VALUES('client:public',$1)
     ON CONFLICT DO NOTHING`,[this.clock()*1000]);
    const observed=await probeSchema(client,profile);
    if (!observed.compatible) fail('SCHEMA_PROFILE_INCOMPATIBLE');
+   if(nativeReceipt!==null){
+    for(const migration of iam)await client.query(migration);
+    await assertVirginTarget(client);
+    await assertGreenfieldTriggers(client);
+    // 010 intentionally removes only the empty legacy installation UID.
+    const old=(await client.query("SELECT 1 FROM information_schema.columns WHERE table_schema='p22_stage26' AND table_name='installations' AND column_name='uid'")).rows;
+    if(old.length)fail('IAM_R1_INVENTORY_MISMATCH');
+    await saveGreenfieldReceipt(client,nativeReceipt);
+    await assertVirginTarget(client,{nativeReceipt});
+   }
    return observed;
   }, {applyFailureInjection: false});
  }
