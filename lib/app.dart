@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'services/library_service.dart';
+import 'services/diary_api.dart';
 import 'services/preview_player.dart';
 import 'services/session_controller.dart';
 import 'services/session_transport.dart';
@@ -73,11 +74,72 @@ class _SulfiAppState extends State<SulfiApp> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _offerInitialGoogleSignIn();
       if (mounted) {
         await const NotificationPermissionUi().offerOnce();
       }
     });
   }
+
+  Future<void> _offerInitialGoogleSignIn() async {
+    final diary = controller.diary;
+    if (diary == null) return;
+    try {
+      await diary.restoreSignIn();
+      if (!mounted || !await diary.shouldOfferInitialSignIn()) return;
+      final context = navigatorKey.currentContext;
+      if (!mounted || context == null || !context.mounted ||
+          diary.authenticated || diary.authorBusy) return;
+      final signIn = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Вход через Google'),
+          content: const Text(
+            'Войдите, чтобы пользоваться серверными материалами и '
+            'возможностями вашей учётной записи. Права подтверждает сервер.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Позже'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Войти через Google'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      await diary.markInitialSignInOffered();
+      if (signIn == true && mounted && !diary.authenticated) {
+        try {
+          await diary.signInAuthor(interactive: true);
+        } catch (e) {
+          final current = navigatorKey.currentContext;
+          if (!mounted || current == null || !current.mounted) return;
+          await showDialog<void>(
+            context: current,
+            builder: (context) => AlertDialog(
+              title: const Text('Не удалось войти'),
+              content: Text(e is DiaryApiException
+                  ? e.message
+                  : 'Не удалось завершить вход. Повторите в разделе подключения.'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Закрыть'),
+                ),
+              ],
+            ),
+          );
+        }
+      }
+    } catch (_) {
+      // A local settings/restore error must not prevent opening the app.
+    }
+  }
+
   LibraryService get library => widget.library;
   PreviewPlayer get player => widget.player;
   SessionController get controller => widget.controller;

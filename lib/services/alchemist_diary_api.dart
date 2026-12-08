@@ -223,11 +223,22 @@ class AlchemistDiaryApi extends DiaryApi {
     String? expectedScope,
   }) async {
     var generation = _accountGeneration;
-    final identity = await AlchemistApi(
-      base,
-      connection: connection,
-      credential: () async => token,
-    ).call('auth.whoami', {});
+    final Map<String, dynamic> identity;
+    try {
+      identity = await AlchemistApi(
+        base,
+        connection: connection,
+        credential: () async => token,
+      ).call('auth.whoami', {});
+    } on AlchemistFailure catch (e) {
+      // Distinguish the server stage from Google SDK; never include the JWT.
+      final code = RegExp(r'^[A-Z0-9_]{1,80}$').hasMatch(e.code)
+          ? e.code : 'AUTH_RESPONSE_INVALID';
+      throw AlchemistFailure(
+        'GAS7 auth.whoami: ${e.message} (код: $code)',
+        e.status, code, e.kind, e.retryable,
+      );
+    }
     if (generation != _accountGeneration) {
       throw const DiaryApiException(
         'Вход отменён выходом из аккаунта',

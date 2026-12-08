@@ -349,10 +349,20 @@ class P22StagingClient implements CatalogSnapshotTransport {
       return id;
     });
     _check(binding);
-    final body = await _post('session/google', {
-      'installationId': installationId,
-      'requestId': newId(),
-    }, google);
+    final Map<String, dynamic> body;
+    try {
+      body = await _post('session/google', {
+        'installationId': installationId,
+        'requestId': newId(),
+      }, google);
+    } on AlchemistFailure catch (e) {
+      final code = RegExp(r'^[A-Z0-9_]{1,80}$').hasMatch(e.code)
+          ? e.code : 'AUTH_RESPONSE_INVALID';
+      throw AlchemistFailure(
+        'P22 session/google: ${e.message} (код: $code)',
+        e.status, code, e.kind, e.retryable,
+      );
+    }
     _check(binding);
     final token = body['token'], expires = body['expiresAt'];
     final now = _clock().millisecondsSinceEpoch;

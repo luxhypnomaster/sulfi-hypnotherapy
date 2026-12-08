@@ -24,16 +24,23 @@ class GoogleDiaryIdentity implements DiaryIdentity, RestorableDiaryIdentity {
   final String serverClientId;
   Future<void>? _initialization;
 
-  Future<void> _initialize() {
+  Future<void> _initialize() async {
     if (!RegExp(r'^[\w-]+\.apps\.googleusercontent\.com$')
         .hasMatch(serverClientId)) {
       throw const DiaryApiException(
         'Вход Google ещё не настроен в этой сборке. Чтение дневника доступно без входа.',
       );
     }
-    return _initialization ??= GoogleSignIn.instance.initialize(
+    final pending = _initialization ??= GoogleSignIn.instance.initialize(
       serverClientId: serverClientId,
     );
+    try {
+      await pending;
+    } catch (_) {
+      // A failed initialization is not a permanent per-process lockout.
+      if (identical(_initialization, pending)) _initialization = null;
+      rethrow;
+    }
   }
 
   @override

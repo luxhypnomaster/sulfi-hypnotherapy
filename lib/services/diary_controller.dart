@@ -462,7 +462,26 @@ class DiaryController extends ChangeNotifier {
   }
 
   Future<void>? _restoring;
-  DiaryFailure? _restoreFailure;
+  Future<bool> shouldOfferInitialSignIn() async {
+    if (_closed || !(api?.supportsServerIdentity ?? false) ||
+        !canSignIn || authenticated || authorBusy) return false;
+    final rows = await repository.database.query(
+      'app_settings',
+      where: 'name IN (?, ?)',
+      whereArgs: ['alchemist_restore_disabled', 'alchemist_signin_offer_seen'],
+    );
+    return !_closed && !authenticated && !authorBusy &&
+        !rows.any((row) => row['value'] == '1');
+  }
+
+  Future<void> markInitialSignInOffered() async {
+    if (_closed) return;
+    await repository.database.insert('app_settings', {
+      'name': 'alchemist_signin_offer_seen',
+      'value': '1',
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
   Future<void> restoreSignIn() {
     if (_restoring case final active?) return active;
     late final Future<void> pending;
@@ -474,7 +493,6 @@ class DiaryController extends ChangeNotifier {
 
   Future<void> _restoreSignIn() async {
     if (_closed) return;
-    _restoreFailure = null;
     if (!(api?.supportsServerIdentity ?? false)) return;
     final optOut = await repository.database.query(
       'app_settings',
@@ -483,7 +501,6 @@ class DiaryController extends ChangeNotifier {
     );
     if (optOut.firstOrNull?['value'] == '1' || api!.readerAuthenticated) return;
     final generation = _authGeneration;
-    _restoreFailure = null;
     try {
       if (!await api!.restoreIdentity() || generation != _authGeneration) {
         return;
@@ -499,8 +516,7 @@ class DiaryController extends ChangeNotifier {
     } catch (e) {
       // Network loss is not logout and does not delete authority/drafts.
       final failure = AlchemistFailure.from(e);
-      _restoreFailure = failure.kind;
-      error = failure.message;
+      error = e is DiaryApiException ? e.message : failure.message;
       AlchemistDiagnostics.instance.stage(
         failure.kind == DiaryFailure.network
             ? 'SESSION_RESTORE_OFFLINE'
@@ -512,16 +528,18 @@ class DiaryController extends ChangeNotifier {
 
   /// Uses the platform account chooser. Local editing and server permissions
   /// remain separate: a network failure never deletes the author's drafts.
-  Future<void> signInAuthor() async {
+  Future<void> signInAuthor({bool interactive = false}) async {
     if (api?.supportsServerIdentity ?? false) {
-      await restoreSignIn();
-      if (api!.readerAuthenticated) return;
-      if (_restoreFailure == DiaryFailure.network) {
-        throw DiaryApiException(
-          error ?? 'Сеть недоступна. Повторите позже.',
-          DiaryFailure.network,
-        );
+      // The explicit chooser must remain available after failed lightweight
+      // authentication. Keep the existing silent-restore path for callers
+      // that have not requested an interactive account choice.
+      if (interactive) {
+        final active = _restoring;
+        if (active != null) await active;
+      } else {
+        await restoreSignIn();
       }
+      if (_closed || api!.readerAuthenticated) return;
     }
     if (!canSignIn || authorBusy) {
       throw const DiaryApiException('Вход автора недоступен');
@@ -544,6 +562,7 @@ class DiaryController extends ChangeNotifier {
         )
         .toList();
     authorBusy = true;
+    error = null;
     if (!(api?.supportsServerIdentity ?? false)) _session = null;
     notifyListeners();
     try {
@@ -601,6 +620,9 @@ class DiaryController extends ChangeNotifier {
           error = 'Вход Google выполнен. Облачный сервер не подтвердил доступ; локальные черновики доступны.';
         }
       }
+    } on DiaryApiException catch (e) {
+      if (generation == _authGeneration) error = e.message;
+      rethrow;
     } finally {
       if (generation == _authGeneration) authorBusy = false;
       notifyListeners();

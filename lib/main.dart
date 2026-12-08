@@ -255,7 +255,6 @@ class _BootstrapState extends State<_Bootstrap> {
       );
       await markStorageReady(p.join(root.path, 'library.sqlite'));
       if (mounted) setState(() => _library = library);
-      unawaited(diary.restoreSignIn());
     } catch (_) {
       await _player?.close();
       _controller?.dispose();

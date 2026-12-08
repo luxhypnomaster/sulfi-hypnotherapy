@@ -221,6 +221,51 @@ void main() {
       await f.close();
     }
   });
+  test('APK31 initial Google offer, failed silent restore, explicit retry and logout suppression', () async {
+    final f = await Fixture15.open();
+    final sdk = RestoreFails17();
+    final api = AlchemistDiaryApi(
+      endpoint16b,
+      capsules: f.c.capsules!,
+      media: DiaryMediaStore(
+        Directory('${f.root.path}/media'),
+        pick: (_) async => null,
+        probe: (_) async => null,
+      ),
+      connection: (_, _, _, body) async => ok16b(
+        jsonDecode(body!)['operation'] == 'auth.whoami'
+            ? {
+                'subject': 'controlled-client',
+                'role': 'CLIENT',
+                'expiresAt': DateTime.now()
+                    .add(const Duration(hours: 1)).millisecondsSinceEpoch ~/ 1000,
+              }
+            : {'entries': [], 'items': [], 'revision': 0},
+      ),
+    );
+    final d = DiaryController(
+      DiaryRepository(f.db), api: api, identity: sdk, policy: f.c.policy,
+      authorRepository: DiaryAuthorRepository(f.db),
+    );
+    try {
+      await d.restoreSignIn();
+      expect(d.authenticated, false);
+      expect(await d.shouldOfferInitialSignIn(), true);
+      await d.markInitialSignInOffered();
+      expect(await d.shouldOfferInitialSignIn(), false);
+      await d.signInAuthor(interactive: true);
+      expect(sdk.restores, 1);
+      expect(sdk.interactive, 1);
+      expect(d.authenticated, true);
+      expect(api.verifiedRole, 'CLIENT');
+      await d.logout();
+      expect(await d.shouldOfferInitialSignIn(), false);
+    } finally {
+      d.dispose();
+      await f.close();
+    }
+  });
+
   test(
     '17 G0 trace opt-in, bounded TTL, safe codes and explicit redacted export',
     () async {
@@ -255,4 +300,12 @@ class Deferred17 implements DiaryIdentity {
 
   @override
   Future<void> signOut() async {}
+}
+
+class RestoreFails17 extends Restore16b {
+  @override
+  Future<DiaryIdentityResult?> restore() async {
+    restores++;
+    throw const DiaryApiException('Controlled SDK restore failure');
+  }
 }
