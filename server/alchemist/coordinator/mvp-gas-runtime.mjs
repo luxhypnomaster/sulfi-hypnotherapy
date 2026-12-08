@@ -387,7 +387,9 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       if(operation==='gas7.startupBackup'){
         if(q.claim.binding!=='startup')fail('AUTHORITY_ACTOR_DENIED');
         const s=effect.read(),parent=s.active?.operationId===q.claim.operationId?null:s.active;
-        return startupBackup(current,parent);
+        const proof=startupBackup(current,parent);
+        if(proof?.mode==='GREENFIELD'&&proof.startupOperationId!==q.claim.operationId)fail('GREENFIELD_DEPLOY_ADMISSION_REQUIRED');
+        return proof;
       }
       if(q.claim.binding!==preparationPath)fail('AUTHORITY_ACTOR_DENIED');
       if(operation==='gas7.releasePreparationReadback')return readNativePreparationReceipt(current,q.claim,q.operationId,q.commitSha);
@@ -440,7 +442,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       if(pin.deliveryMode==='GREENFIELD_AUTO'){
         if(q.outcome!=='PASS'||effect.read().startupLast?.outcome!=='SETTLED'||
            effect.read().startupLast?.parentOperationId!==c.operationId||
-           typeof markGreenfieldDelivery!=='function'||markGreenfieldDelivery(pin)!==true)fail('GREENFIELD_DEPLOY_HOLD');
+           typeof markGreenfieldDelivery!=='function'||markGreenfieldDelivery(pin,effect.read().startupLast)!==true)fail('GREENFIELD_DEPLOY_HOLD');
       }
       const terminal=effect.finish(current,c,{outcome:q.outcome,receiptId:q.receiptId});
       if(['ONREZA_AUTO','GREENFIELD_AUTO'].includes(pin.deliveryMode))retireNativePreparation?.(c.operationId);
