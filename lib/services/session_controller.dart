@@ -92,11 +92,13 @@ class SessionController extends ChangeNotifier {
       if (api is AlchemistDiaryApi) {
         api.enqueueReaderSync = _enqueueReaderSync;
         diary?.enqueueCloudOperation = (entry, published) async {
+          if (api.usesR1Identity) throw AlchemistFailure.server(403,'GAS_LEGACY_IDENTITY_UNBOUND');
           await ensurePublicationIdentity();
           await api.enqueueDurablePublication(entry, published: published);
           await cloudQueue.enqueue('alchemist_diary_queue:${entry.id}');
         };
         diary?.enqueueCloudMutation = (entry, action) async {
+          if (api.usesR1Identity) throw AlchemistFailure.server(403,'GAS_LEGACY_IDENTITY_UNBOUND');
           await ensurePublicationIdentity();
           await api.enqueueDurableMutation(entry, action);
           await cloudQueue.enqueue('alchemist_diary_queue:${entry.id}');
@@ -730,7 +732,7 @@ class SessionController extends ChangeNotifier {
   AlchemistIdentitySession? _catalogIdentity;
   Future<void> signInAlchemistReader() async {
     if (diary?.api?.supportsServerIdentity ?? false) {
-      await diary!.signInAuthor();
+      await diary!.signInAuthor(interactive: true);
       notifyListeners();
       return;
     }

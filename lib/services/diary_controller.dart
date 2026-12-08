@@ -680,16 +680,23 @@ class DiaryController extends ChangeNotifier {
   Future<void> logout() async {
     ++_authGeneration;
     ++_loadGeneration;
-    await beforeAccountLogout?.call();
-    authorBusy = false;
+    final r1 = api?.usesR1Identity ?? false;
+    if (!r1) await beforeAccountLogout?.call();
+    authorBusy = r1;
     _restoring = null;
+    // In R1 hide the authenticated workspace before waiting for remote
+    // family revocation. A pending remote revoke stays closed in native state.
+    if (r1) {
+      api?.clearSession();
+      policy?.applyVerifiedServerRole(null);
+    }
     if (api?.supportsServerIdentity ?? false) {
       await repository.database.insert('app_settings', {
         'name': 'alchemist_restore_disabled',
         'value': '1',
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
-    api?.clearSession();
+    if (!r1) api?.clearSession();
     if (api?.supportsServerIdentity ?? false) {
       policy?.applyVerifiedServerRole(null);
     }
@@ -707,10 +714,19 @@ class DiaryController extends ChangeNotifier {
     if (identity != null) drafts = [];
     error = null;
     notifyListeners();
-    await pauseReaders();
     try {
-      await identity?.signOut();
+      await pauseReaders();
+      if (r1) {
+        await beforeAccountLogout?.call();
+      } else {
+        await identity?.signOut();
+      }
+    } catch (e) {
+      if (!r1) rethrow;
+      error = e is DiaryApiException ? e.message
+          : 'Protocol22 R1: выход на сервере ожидает подтверждения.';
     } finally {
+      if (r1) authorBusy = false;
       await load();
     }
   }

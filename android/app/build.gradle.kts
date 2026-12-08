@@ -37,9 +37,12 @@ android {
     }
 
     defaultConfig {
-        // Keep this ID stable to preserve the on-device library across upgrades.
-        applicationId = (if (sulfiClientTest) "ru.sulfi.sulfi_hypnotherapy.clienttest" else "ru.sulfi.sulfi_hypnotherapy") + (if (sulfiTransferProbe) ".transferprobe" else if (sulfiAuth19) ".auth19" else "")
-        manifestPlaceholders["sulfiAppLabel"] = if (sulfiClientTest) "Сульфи — клиент (тест)" else "Сульфи"
+        // New MASTER is a separate installation; the legacy Sulfi package
+        // and its data remain untouched. Existing isolated probes keep their IDs.
+        val masterPackage = if (sulfiTransferProbe || sulfiAuth19)
+            "ru.sulfi.sulfi_hypnotherapy" else "ru.sulfi.sulfi_hypnotherapy.master"
+        applicationId = (if (sulfiClientTest) "ru.sulfi.sulfi_hypnotherapy.clienttest" else masterPackage) + (if (sulfiTransferProbe) ".transferprobe" else if (sulfiAuth19) ".auth19" else "")
+        manifestPlaceholders["sulfiAppLabel"] = if (sulfiClientTest) "Алхимик — CLIENT" else "Алхимик — MASTER"
         manifestPlaceholders["sulfiLauncherIcon"] = if (sulfiClientTest) "@mipmap/ic_launcher_client" else "@mipmap/ic_launcher"
         minSdk = 24
         targetSdk = flutter.targetSdkVersion

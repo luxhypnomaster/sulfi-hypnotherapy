@@ -222,7 +222,7 @@ class _BootstrapState extends State<_Bootstrap> {
       await diary.load();
       // Startup never reclaims audio/diary/history media. Visibility, cache
       // completeness or a missing row is not ownership evidence for deletion.
-      if (diary.api != null) unawaited(diary.sync());
+      if (diary.api != null && !diary.api!.usesR1Identity) unawaited(diary.sync());
       final historyMedia = DiaryMediaStore(
         Directory(p.join(root.path, 'history_media')),
         stripImageMetadata: true,

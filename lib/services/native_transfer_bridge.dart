@@ -89,8 +89,14 @@ class NativeTransferBridge {
 
   static Future<void> revoke() async {
     if (available) {
-      try { await P22NativeCredentials.revoke(); }
-      finally { await channel.invokeMethod('revoke'); }
+      try {
+        final state = await P22NativeCredentials.revoke();
+        if (state == 'REMOTE_PENDING') {
+          throw const AlchemistFailure(
+            'Protocol22 R1: локальный выход выполнен; удалённый ожидает подтверждения.',
+            409, 'IAM_R1_LOGOUT_PENDING', DiaryFailure.authorization);
+        }
+      } finally { await channel.invokeMethod('revoke'); }
     }
   }
 

@@ -80,7 +80,7 @@ class _ServerAuthorizationScreenState extends State<ServerAuthorizationScreen> {
                       if (d.authenticated) {
                         await d.logout();
                       } else {
-                        await d.signInAuthor();
+                        await d.signInAuthor(interactive: true);
                       }
                     }),
               icon: Icon(d.authenticated ? Icons.logout : Icons.login),
@@ -90,11 +90,21 @@ class _ServerAuthorizationScreenState extends State<ServerAuthorizationScreen> {
             ),
             if (d.error != null)
               Text(d.error!, style: const TextStyle(color: neonPink)),
+            if (d.api?.usesR1Identity == true && d.authenticated)
+              OutlinedButton(
+                onPressed: busy || d.authorBusy ? null
+                    : () => run(d.switchGoogleAccount),
+                child: const Text('Сменить Google-аккаунт'),
+              ),
             const SizedBox(height: 16),
-            const Text(
-              'Проверка прав создаёт и закрывает только собственную закрытую контрольную публикацию мастера. Для клиента проверяется отказ в публикации. Личные файлы и записи сохраняются. Проверка может занять несколько минут.',
-            ),
+            if (d.api?.usesR1Identity == true)
+              const Text('Права подтверждает Protocol22 при входе и каждой защищённой операции. Проверка старой GAS-публикации не используется в R1.')
+            else
+              const Text(
+                'Проверка прав создаёт и закрывает только собственную закрытую контрольную публикацию мастера. Для клиента проверяется отказ в публикации. Личные файлы и записи сохраняются. Проверка может занять несколько минут.',
+              ),
             const SizedBox(height: 12),
+            if (d.api?.usesR1Identity != true)
             OutlinedButton.icon(
               onPressed: busy || !d.authenticated ? null : check,
               icon: const Icon(Icons.verified_user_outlined),

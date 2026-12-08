@@ -90,7 +90,7 @@ class _SulfiAppState extends State<SulfiApp> {
       final context = navigatorKey.currentContext;
       if (!mounted || context == null || !context.mounted ||
           diary.authenticated || diary.authorBusy) return;
-      final signIn = await showDialog<bool>(
+      var signIn = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('Вход через Google'),
@@ -112,13 +112,14 @@ class _SulfiAppState extends State<SulfiApp> {
       );
       if (!mounted) return;
       await diary.markInitialSignInOffered();
-      if (signIn == true && mounted && !diary.authenticated) {
+      while (signIn == true && mounted && !diary.authenticated) {
         try {
           await diary.signInAuthor(interactive: true);
+          break;
         } catch (e) {
           final current = navigatorKey.currentContext;
           if (!mounted || current == null || !current.mounted) return;
-          await showDialog<void>(
+          signIn = await showDialog<bool>(
             context: current,
             builder: (context) => AlertDialog(
               title: const Text('Не удалось войти'),
@@ -127,8 +128,12 @@ class _SulfiAppState extends State<SulfiApp> {
                   : 'Не удалось завершить вход. Повторите в разделе подключения.'),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.pop(context),
+                  onPressed: () => Navigator.pop(context, false),
                   child: const Text('Закрыть'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Повторить'),
                 ),
               ],
             ),
@@ -148,7 +153,8 @@ class _SulfiAppState extends State<SulfiApp> {
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
     navigatorKey: navigatorKey,
-    title: 'Сульфи — Самогипноз',
+    title: const String.fromEnvironment('SULFI_EDITION') == 'client'
+        ? 'Алхимик — CLIENT' : 'Алхимик — MASTER',
     locale: const Locale('ru'),
     supportedLocales: const [Locale('ru')],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,

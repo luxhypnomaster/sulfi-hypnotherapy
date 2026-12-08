@@ -94,7 +94,11 @@ export class RenewableGateway {
  response(s){
   // Token issued only after the actual repository transaction commits.
   // No resume secret, Google token or key material is returned or logged.
+  const identity=s.identity;
+  const projection=identity&&typeof identity.subject==='string'&&
+   /^[A-Za-z0-9_-]{1,128}$/.test(identity.subject)&&['OWNER','ADMIN','CLIENT'].includes(identity.role)&&
+   (s.product!=='CLIENT'||identity.role==='CLIENT')?{subject:identity.subject,role:identity.role}:null;
   return {token:this.codec.issue(s),uid:s.uid,installationId:s.iid,product:s.product,expiresAt:s.expiresAt*1000,
-   ...(s.identity?{identity:s.identity}:{})};
+   ...(projection?{identity:projection}:{})};
  }
 }

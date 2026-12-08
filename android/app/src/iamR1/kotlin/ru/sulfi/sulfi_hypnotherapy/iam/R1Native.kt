@@ -15,6 +15,7 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetCredentialResponse
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import io.flutter.plugin.common.BinaryMessenger
@@ -88,7 +89,7 @@ object R1Native {
             m["environment"] as String,m["audience"] as String,m["googleAudience"] as String,
             (m["minValidityMs"] as? Number)?.toLong() ?: 0,workerEpoch)
         val actual = when(c.packageName) {
-            "ru.sulfi.sulfi_hypnotherapy" -> "MASTER"
+            "ru.sulfi.sulfi_hypnotherapy.master" -> "MASTER"
             "ru.sulfi.sulfi_hypnotherapy.clienttest" -> "CLIENT"
             else -> throw Fault("IAM_R1_PRODUCT_REQUIRED")
         }
@@ -185,14 +186,15 @@ object R1Native {
             conn.outputStream.use { it.write(payload) }
             val status=conn.responseCode
             if(status!=200){
-                if(status==409){
-                    val error=try{conn.errorStream?.use{input->
-                        val out=java.io.ByteArrayOutputStream();val buf=ByteArray(1024)
-                        while(true){val n=input.read(buf);if(n<0)break;demand(out.size()+n<=8192);out.write(buf,0,n)}
-                        JSONObject(String(out.toByteArray(),Charsets.UTF_8)).optString("error")
-                    }}catch(_:Exception){null}
-                    if(error=="IAM_ENROLLMENT_PENDING")throw Fault(error)
-                }
+                val error=try{conn.errorStream?.use{input->
+                    val out=java.io.ByteArrayOutputStream();val buf=ByteArray(1024)
+                    while(true){val n=input.read(buf);if(n<0)break;demand(out.size()+n<=8192);out.write(buf,0,n)}
+                    JSONObject(String(out.toByteArray(),Charsets.UTF_8)).optString("error")
+                }}catch(_:Exception){null}
+                // Preserve only bounded machine codes; never show raw bodies.
+                if(status==409 && error=="IAM_ENROLLMENT_PENDING")throw Fault(error)
+                if(status==404)throw Fault("IAM_R1_ROUTE_NOT_AVAILABLE")
+                if(status==503 && error=="IAM_R1_NOT_ADMITTED")throw Fault(error)
                 throw Fault(if(status in 401..403) "IAM_R1_DENIED" else "IAM_R1_UNAVAILABLE")
             }
             val reply=conn.inputStream.use { input ->
@@ -230,6 +232,7 @@ object R1Native {
     private fun google(activity: Activity?,b: Binding,nonce: String,g: Long): String {
         val a=activity ?: throw Fault("IAM_R1_INTERACTIVE_REQUIRED")
         val latch=CountDownLatch(1);var token: String?=null
+        var failure="IAM_R1_GOOGLE_UNAVAILABLE"
         val cancel=CancellationSignal()
         synchronized(gate){demand(generation.get()==g,"ACCOUNT_CHANGED");credentialCancel=cancel}
         main.post {
@@ -247,14 +250,18 @@ object R1Native {
                                     token=GoogleIdTokenCredential.createFrom(c.data).idToken
                             }catch(_:Exception){}finally{latch.countDown()}
                         }
-                        override fun onError(e: GetCredentialException){latch.countDown()}
+                        override fun onError(e: GetCredentialException){
+                            failure=if(e is GetCredentialCancellationException)
+                                "IAM_R1_GOOGLE_CANCELED" else "IAM_R1_GOOGLE_UNAVAILABLE"
+                            latch.countDown()
+                        }
                     })
             }catch(_:Exception){latch.countDown()}
         }
         try {
-            if(!latch.await(100,TimeUnit.SECONDS)){cancel.cancel();throw Fault("IAM_R1_INTERACTIVE_REQUIRED")}
+            if(!latch.await(100,TimeUnit.SECONDS)){cancel.cancel();throw Fault("IAM_R1_GOOGLE_TIMEOUT")}
             demand(generation.get()==g,"ACCOUNT_CHANGED")
-            return token?.also{checkGoogle(it,b,nonce)} ?: throw Fault("IAM_R1_INTERACTIVE_REQUIRED")
+            return token?.also{checkGoogle(it,b,nonce)} ?: throw Fault(failure)
         } finally { synchronized(gate){if(credentialCancel===cancel)credentialCancel=null} }
     }
     private fun result(q: JSONObject,b: Binding,iid: String,uid: String?=null): JSONObject {
