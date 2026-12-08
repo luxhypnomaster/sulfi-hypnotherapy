@@ -274,13 +274,21 @@ void main() {
     final role = edition == 'client' ? 'CLIENT' : 'OWNER';
     final f = await Fixture15.open();
     final sdk = Restore16b();
-    var opens = 0, gasCalls = 0;
+    var opens = 0, gasCalls = 0, forcedChecks = 0;
+    var denyForcedCheck = false;
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(P22NativeCredentials.channel, (call) async {
       expect(call.method, 'openIdentity');
       expect(call.arguments['owner'], '');
       expect(call.arguments['product'], product);
       opens++;
+      if (call.arguments['forceOnline'] == true) {
+        expect(call.arguments['interactive'], false);
+        forcedChecks++;
+        if (denyForcedCheck) throw PlatformException(code:'IAM_R1_DENIED');
+        return {'subject':'server-verified-subject','role':role,'product':product,
+          'expiresAt':DateTime.now().add(const Duration(minutes:4)).millisecondsSinceEpoch};
+      }
       if (call.arguments['interactive'] != true) {
         throw PlatformException(code:'IAM_R1_INTERACTIVE_REQUIRED');
       }
@@ -311,6 +319,16 @@ void main() {
       expect(d.authenticated,true);
       expect(api.verifiedRole,edition=='client'?'CLIENT':'MASTER');
       expect(api.readerScope,startsWith('account:'));
+      final boundScope = api.readerScope;
+      await d.verifyGoogleRights();
+      expect(forcedChecks,1); // valid cached token cannot satisfy explicit check
+      expect(d.authenticated,true);
+      denyForcedCheck = true;
+      await expectLater(d.verifyGoogleRights(),throwsA(isA<DiaryApiException>()));
+      expect(forcedChecks,2);
+      expect(d.authenticated,false);
+      expect(api.verifiedRole,isNull);
+      expect(api.readerScope,boundScope); // preserve ownership, not authority
       expect(sdk.interactive,0);
       expect(sdk.restores,0);
       expect(gasCalls,0);

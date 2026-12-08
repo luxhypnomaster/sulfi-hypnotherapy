@@ -37,7 +37,7 @@ class P22NativeCredentials implements P22R1Credentials {
 
   // Foreground only: native selects the Google account using the existing
   // nonce-bound enrollment and returns identity only after P22 admission.
-  Future<({String subject,String role,int expiresAt})?> openIdentity({required bool interactive}) async {
+  Future<({String subject,String role,int expiresAt})?> openIdentity({required bool interactive, bool forceOnline = false}) async {
     const edition=String.fromEnvironment('SULFI_EDITION');
     final product=edition=='master'?'MASTER':edition=='client'?'CLIENT':null;
     if(product==null)throw AlchemistFailure.server(503,'IAM_R1_PRODUCT_REQUIRED');
@@ -45,6 +45,7 @@ class P22NativeCredentials implements P22R1Credentials {
     try {
       q=await _invoke<Map>('openIdentity',{
         ..._binding('',0,product),'interactive':interactive,'minValidityMs':5000,
+        if(forceOnline) 'forceOnline':true,
       });
     } on AlchemistFailure catch(e) {
       if(!interactive && e.code=='IAM_R1_INTERACTIVE_REQUIRED')return null;

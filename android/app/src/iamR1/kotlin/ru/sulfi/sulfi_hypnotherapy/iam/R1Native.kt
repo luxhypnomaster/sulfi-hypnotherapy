@@ -308,7 +308,7 @@ object R1Native {
         return result(post("resume/complete",obj("familyId" to family,"challengeId" to q.getString("challengeId"),
             "secret" to secret,"signature" to sign(iid,transcript))),b,iid,q.getString("uid"))
     }
-    private fun restore(c: Context,a: Activity?,initial: Binding,g: Long,worker: Boolean,store: Store): JSONObject {
+    private fun restore(c: Context,a: Activity?,initial: Binding,g: Long,worker: Boolean,store: Store,forceOnline: Boolean = false): JSONObject {
         var b=initial
         checkFence(c,b,g,worker)
         val old=store.load()
@@ -325,6 +325,9 @@ object R1Native {
         demand(old?.optBoolean("logoutPending")!=true,"IAM_R1_LOGOUT_PENDING")
         if(old!=null && old.optJSONObject("family")!=null){
             val f=active(old,b)
+            // A foreground explicit rights check cannot be satisfied by
+            // an unexpired RAM token. Keep the durable family and key.
+            if(forceOnline)current=null
             val cached=current
             if(cached!=null && cached.getString("installationId")==old.getString("iid") &&
                 f.optString("uid")==cached.getString("uid") && cached.getLong("expiresAt")>System.currentTimeMillis()+b.minValidity)
@@ -489,7 +492,9 @@ object R1Native {
                                     val interactive=m["interactive"]==true
                                     if(interactive && store.load()?.optBoolean("logoutPending")==true)
                                         demand(logout(c,g,store)=="REMOTE_CONFIRMED","IAM_R1_LOGOUT_PENDING")
-                                    val q=restore(c,if(interactive)a else null,b,g,false,store)
+                                    val forceOnline=m["forceOnline"]==true
+                                    demand(!forceOnline || !interactive,"IAM_R1_CONFIG_REQUIRED")
+                                    val q=restore(c,if(interactive)a else null,b,g,false,store,forceOnline)
                                     demand(q.has("subject") && q.has("role"),"IAM_R1_IDENTITY_MISMATCH")
                                     listOf("subject","role","product","expiresAt").associateWith{q.get(it)}
                                 }

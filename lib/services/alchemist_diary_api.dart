@@ -136,7 +136,7 @@ class AlchemistDiaryApi extends DiaryApi {
         )) {
       return true;
     }
-    if (usesR1Identity) return _openR1(interactive: false);
+    if (usesR1Identity) return _openR1(interactive: false, forceOnline: force);
     await loadLocalIdentityHint();
     final identity = _identity;
     if (identity is! RestorableDiaryIdentity) return false;
@@ -163,10 +163,10 @@ class AlchemistDiaryApi extends DiaryApi {
     return true;
   }
 
-  Future<bool> _openR1({required bool interactive}) async {
+  Future<bool> _openR1({required bool interactive, bool forceOnline = false}) async {
     final generation = _accountGeneration;
     final result = await P22NativeCredentials(base.toString())
-        .openIdentity(interactive: interactive);
+        .openIdentity(interactive: interactive, forceOnline: forceOnline);
     if (generation != _accountGeneration) {
       throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
     }
@@ -205,7 +205,35 @@ class AlchemistDiaryApi extends DiaryApi {
   @override
   Future<void> refreshIdentity() async {
     if (usesR1Identity) {
-      if (!await restoreIdentity()) throw AlchemistFailure.server(401,'AUTH_REQUIRED');
+      // An explicit rights check must obtain a fresh P22 response, not the
+      // cached native access token or a legacy GAS identity.
+      final generation = _accountGeneration;
+      try {
+        // Do not join an ordinary cached restore after waiting for an
+        // earlier refresh; the next request must itself be forced online.
+        while (_refreshing != null) {
+          final active = _refreshing!;
+          try { await active; } catch (_) { /* explicit online retry */ }
+          if (generation != _accountGeneration) {
+            throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+          }
+        }
+        if (generation != _accountGeneration) {
+          throw AlchemistFailure.server(401,'ACCOUNT_CHANGED');
+        }
+        if (!await _singleRefresh(force: true)) {
+          throw AlchemistFailure.server(401,'AUTH_REQUIRED');
+        }
+      } catch (_) {
+        if (generation == _accountGeneration) {
+          _r1Verified = false;
+          _identityRejected = true;
+          _verifiedRole = null;
+          _localRole = null;
+          _identityExpiresAt = null;
+        }
+        rethrow;
+      }
     } else {
       await verifiedIdentityToken();
     }

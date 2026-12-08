@@ -648,8 +648,22 @@ class DiaryController extends ChangeNotifier {
 
   Future<void> verifyGoogleRights() async {
     if (api?.usesR1Identity ?? false) {
-      await api!.refreshIdentity();
-      policy?.applyVerifiedServerRole(api!.verifiedRole);
+      final generation = _authGeneration;
+      try {
+        await api!.refreshIdentity();
+        if (generation != _authGeneration) return;
+        policy?.applyVerifiedServerRole(api!.verifiedRole);
+        _localAuthor = api!.verifiedRole == 'MASTER';
+        await load();
+      } catch (_) {
+        if (generation == _authGeneration && !api!.readerAuthenticated) {
+          policy?.applyVerifiedServerRole(null);
+          _localAuthor = false;
+          // Do not erase drafts or the native family; hide stale authority.
+          await load();
+        }
+        rethrow;
+      }
       return;
     }
     final token = await api?.verifiedIdentityToken();
