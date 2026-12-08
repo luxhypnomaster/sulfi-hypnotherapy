@@ -301,17 +301,21 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  function installedMarker(){
   const v=property(greenfieldKey);
   if(v===null)return null;
-  if(!exact(v,['version','targetRef','scope','epoch','operationId','commitSha','authorityDigest','deliveryEvidenceRef','virginEvidenceRef'])||
+  if(!exact(v,['version','targetRef','scope','epoch','operationId','commitSha','authorityDigest','deliveryEvidenceRef','installationAuthorizationRef','database','startupOperationId','startupReceiptId'])||
    v.version!==1||v.targetRef!==p.targetRef||v.scope!==a.scope||v.epoch!==a.epoch||
-   !id(v.operationId)||!git(v.commitSha)||!sha(v.authorityDigest)||![v.deliveryEvidenceRef,v.virginEvidenceRef].every(id))
+   !id(v.operationId)||!git(v.commitSha)||!sha(v.authorityDigest)||![v.deliveryEvidenceRef,v.installationAuthorizationRef,v.database,v.startupOperationId].every(id)||v.startupReceiptId!==v.startupOperationId)
     fail('GREENFIELD_DELIVERY_STATE');
   return v;
  }
  function assertGreenfieldInstalled(){if(!installedMarker())fail('GREENFIELD_DELIVERY_REQUIRED');return true;}
- function markGreenfieldDelivery(pin){
-  if(pin.deliveryMode!=='GREENFIELD_AUTO')fail('GREENFIELD_DELIVERY_STATE');
+ function markGreenfieldDelivery(pin,startup){
+  if(pin.deliveryMode!=='GREENFIELD_AUTO'||startup?.parentOperationId!==pin.operationId||
+   startup.claim?.operationId!==pin.startupOperationId||startup.claim?.binding!=='startup'||
+   startup.claim?.floor?.digest!==pin.authorityDigest||startup.outcome!=='SETTLED'||startup.receiptId!==pin.startupOperationId)
+    fail('GREENFIELD_DELIVERY_STATE');
   const next={version:1,targetRef:p.targetRef,scope:a.scope,epoch:a.epoch,operationId:pin.operationId,commitSha:pin.commitSha,
-   authorityDigest:pin.authorityDigest,deliveryEvidenceRef:pin.deliveryEvidenceRef,virginEvidenceRef:pin.virginEvidenceRef};
+   authorityDigest:pin.authorityDigest,deliveryEvidenceRef:pin.deliveryEvidenceRef,
+   installationAuthorizationRef:pin.installationAuthorizationRef,database:pin.database,startupOperationId:pin.startupOperationId,startupReceiptId:startup.receiptId};
   const prior=installedMarker();
   if(prior){if(!same(prior,next))fail('GREENFIELD_DELIVERY_STATE');return true;}
   const raw=JSON.stringify(next);storePort.set(greenfieldKey,raw);
@@ -390,7 +394,8 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  function startupBackup(current,parent){
   if(parent?.kind==='DEPLOY'&&property(admissionKey)?.deliveryMode==='GREENFIELD_AUTO'){
    const pin=deployPin({current,operationId:parent.operationId,binding:parent.binding,phase:'STARTUP',native:false});
-   return {mode:'GREENFIELD',operationId:pin.operationId,virginEvidenceRef:pin.virginEvidenceRef};
+   return {mode:'GREENFIELD',operationId:pin.operationId,startupOperationId:pin.startupOperationId,
+    database:pin.database,installationAuthorizationRef:pin.installationAuthorizationRef};
   }
   const b=property(backupKey);
   if(readVerifiedBackupStatus({targetRef:p.targetRef,now:clock()})?.state!=='PASS')fail('DEPLOY_BACKUP_REQUIRED');
@@ -417,14 +422,18 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  function deployPin({current,operationId,binding,phase,native}){
   const v=property('gas7.mvp.deployAdmission.v1'),old=v?.previous;
   const keys=['version','sourceSha','targetRef','scope','epoch','operationId','commitSha','authorityDigest','previous','backupReceiptDigest','drainEvidenceRef','deliveryEvidenceRef'];
-  // Initial installation: real target/provider/drain evidence, no old archive.
+  // Initial installation: real target/provider/drain evidence and explicit
+  // authorization of isolated DDL, NOT a pre-install claim of virgin SQL.
+  // Native first-start checks virgin state internally before mutation; the
+  // exact authenticated startup settlement is required before activation.
   if(!native&&v?.deliveryMode==='GREENFIELD_AUTO'){
-   const expected=[...keys,'deliveryMode','releaseRef','promotionEvidenceRef','cutoverEvidenceRef','virginEvidenceRef','validUntil'];
+   const expected=[...keys,'deliveryMode','releaseRef','promotionEvidenceRef','cutoverEvidenceRef','installationAuthorizationRef','database','startupOperationId','validUntil'];
    if(!exact(v,expected)||v.version!==1||v.sourceSha!==sourceSha||v.targetRef!==p.targetRef||
     v.scope!==a.scope||v.epoch!==a.epoch||!uuid7(v.operationId)||v.operationId!==operationId||
     !git(v.commitSha)||binding!=='deploy:'+v.commitSha||v.authorityDigest!==current.digest||
     !virginAuthority(current)||v.backupReceiptDigest!==null||
-    ![v.drainEvidenceRef,v.deliveryEvidenceRef,v.promotionEvidenceRef,v.cutoverEvidenceRef,v.virginEvidenceRef].every(id)||
+    ![v.drainEvidenceRef,v.deliveryEvidenceRef,v.promotionEvidenceRef,v.cutoverEvidenceRef,v.installationAuthorizationRef,v.database,v.startupOperationId].every(id)||
+    v.startupOperationId===v.operationId||
     v.releaseRef!=='refs/heads/'+p.provider.branch||!exact(old,['deploymentId','releaseId','generation','commitSha'])||
     !uuid(old.deploymentId)||!uuid(old.releaseId)||!gen(old.generation)||!git(old.commitSha)||v.commitSha===old.commitSha||
     !Number.isSafeInteger(v.validUntil)||phase==='CLAIM'&&v.validUntil<=clock()||!providerKey('read'))
