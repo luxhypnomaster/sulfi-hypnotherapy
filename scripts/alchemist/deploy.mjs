@@ -47,9 +47,13 @@ try{
    projectFolderId:'1b-FP_emjwE5LpTyx4TFzkbzlffEE7pLl',sourceSha};
  if(!config.androidWebAudience||!/^[\w-]+\.apps\.googleusercontent\.com$/.test(config.androidWebAudience))throw Error('INVALID_ANDROID_OAUTH_AUDIENCE');
  let provisioning=null;
- if(gas7Approval){
+ // A null digest is an explicit unconfigured installation; never use the
+ // legacy profile fallback. A later approved run with a verified plan pins
+ // its digest in InitialConfig and uses the existing authenticated bootstrap.
+ if(gas7Approval)config.gas7ProvisioningDigest=null;
+ if(gas7Approval&&gas7Approval.provisioning!=null){
   const q=gas7Approval.provisioning;
-  if(!q||Object.keys(q).sort().join(',')!=='plan,providerReadKey,providerWriteKey')throw Error('GAS7_PROVISION_PLAN_REQUIRED');
+  if(Object.keys(q).sort().join(',')!=='plan,providerReadKey,providerWriteKey')throw Error('GAS7_PROVISION_PLAN_INVALID');
   // Typed plan contains non-secret fields only. Raw provider credentials stay
   // in memory in this trusted process, never in the generated source or evidence.
   const {deriveGas7Provisioning}=await import('../../server/alchemist/coordinator/mvp-private-bindings.mjs');
@@ -128,20 +132,20 @@ try{
   const a=gas7Approval,sid=target.scriptId,did=a.deploymentId;
   if(a.scriptId!==sid||typeof did!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(did)||
     !Number.isSafeInteger(a.previousVersion)||a.previousVersion<1||
-    !/^[a-f0-9]{64}$/.test(a.previousVersionHash||'')||!/^[a-f0-9]{64}$/.test(a.previousHeadHash||''))
+    (a.previousVersionHash!==undefined&&!/^[a-f0-9]{64}$/.test(a.previousVersionHash))||!/^[a-f0-9]{64}$/.test(a.previousHeadHash||''))
    throw Error('GAS7_MVP_APPROVAL_INVALID');
   const readFiles=async(id,n)=>{
     const v=await google('GET',scriptApi(id)+'/content'+(n?'?versionNumber='+n:''));
-    if(!Array.isArray(v.files))throw Error('GAS7_SOURCE_READBACK_REQUIRED');
+    if(v.scriptId!==id||!Array.isArray(v.files))throw Error('GAS7_SOURCE_READBACK_REQUIRED');
     return v.files.map(({name,type,source})=>({name,type,source}));
   };
   const old=await readFiles(sid,a.previousVersion);
-  if(sourceFingerprint(old)!==a.previousVersionHash)throw Error('GAS7_PREVIOUS_VERSION_CHANGED');
+  if(a.previousVersionHash!==undefined&&sourceFingerprint(old)!==a.previousVersionHash)throw Error('GAS7_PREVIOUS_VERSION_CHANGED');
   const priorConfig=old.filter(f=>f.name==='InitialConfig'&&f.type==='SERVER_JS');
   if(priorConfig.length!==1)throw Error('GAS7_LEGACY_CONFIG_REQUIRED');
   // GAS6 generated this literal; do not evaluate old live source or accept
-  // changed owner/audience/folder. Only refresh the non-secret source and
-  // provisioning-plan digest. Actual previous version is retained for rollback.
+  // changed owner/audience/folder. The deployed version is read only as
+  // a conflict/scope baseline; no GAS6 recovery evidence is required.
   const match=/^var AlchemistInitialConfig=(\{[^\r\n]*\});\s*$/.exec(priorConfig[0].source);
   let previousConfig;try{previousConfig=match?JSON.parse(match[1]):null;}catch{}
   const immutable=['fullSourceVerified','ownerSubject','ownerEmail','ciAudience','androidWebAudience','projectFolderId'];
@@ -154,7 +158,7 @@ try{
   const readDeployment=async(id,deploymentId)=>{
     const d=await google('GET',scriptApi(id)+'/deployments/'+encodeURIComponent(deploymentId));
     const web=d.entryPoints?.find(x=>x.entryPointType==='WEB_APP')?.webApp;
-    if(d.deploymentId!==deploymentId||!web||typeof web.url!=='string'||
+    if(d.deploymentId!==deploymentId||d.deploymentConfig?.scriptId!==id||!web||typeof web.url!=='string'||
       !/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(web.url))
       throw Error('GAS7_DEPLOYMENT_READBACK_REQUIRED');
     return {id:d.deploymentId,versionNumber:d.deploymentConfig?.versionNumber,
@@ -165,19 +169,14 @@ try{
     versions:adapter.versions,createVersion:adapter.createVersion,pushExistingSource:adapter.pushSource,
     async inspect(id,deploymentId){
       const p=await adapter.inspectProject(id),d=await readDeployment(id,deploymentId);
-      // The remaining refs are protected executor attestations of the actual
-      // trigger inventory, exclusive writer and durable rollback. Their
-      // external verification is not inferred from source or API health.
-      return {scriptId:id,deploymentId:d.id,ownerVerified:p.owned===true,privateVerified:p.private===true,
-        aclEvidenceRef:a.aclEvidenceRef,triggerEvidenceRef:a.triggerEvidenceRef,
-        exclusiveWriterEvidenceRef:a.exclusiveWriterEvidenceRef,rollbackRef:a.rollbackRef};
+      return {scriptId:id,deploymentId:d.id,ownerVerified:p.owned===true,privateVerified:p.private===true};
     },
     async updateExistingDeployment(id,deploymentId,n,text){
       const d=await adapter.deployVersion(id,n,deploymentId,text);
       if(d.id!==deploymentId)throw Error('GAS7_EXISTING_DEPLOYMENT_REQUIRED');
     },
     async health(id,deploymentId){const d=await readDeployment(id,deploymentId);return broker(d.endpoint+'?op=health');},
-    async initialize(id,deploymentId,versionNumber){
+    initialize:provisioning===null?undefined:async function(id,deploymentId,versionNumber){
       const d=await readDeployment(id,deploymentId);
       if(d.versionNumber!==versionNumber)throw Error('GAS7_PROVISION_DEPLOYMENT_CHANGED');
       // Refresh the existing lawful CI identity if necessary, not a new OAuth
