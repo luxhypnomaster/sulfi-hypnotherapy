@@ -300,7 +300,7 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  const applicationConfig={store:config.sourceStore,mediaKey,
   eventsEnabled:env.P22_ADMIN_EVENTS==='enabled',
   driveQuota:async()=> (await config.sourceStore()).storageQuota(),
-  driveBinding:digest(['storage-quota',env.P22_DRIVE_CLIENT_ID,env.P22_DRIVE_PROBE_FOLDER_ID'])};
+  driveBinding:digest(['storage-quota',env.P22_DRIVE_CLIENT_ID,env.P22_DRIVE_PROBE_FOLDER_ID])};
  return createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,verifyStartup,
   runtime:{...runtime,environment:env.P22_ENVIRONMENT,googleAudience:env.P22_GOOGLE_WEB_AUDIENCE,
    ownerSubjects,legacySessionKey,allowNew:true},
