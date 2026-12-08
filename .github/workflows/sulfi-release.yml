@@ -113,7 +113,7 @@ jobs:
               assert d.get('SULFI_PROJECT22') in ('true','false'), 'EXPLICIT_PROJECT22_MODE_REQUIRED'
               if d.get('SULFI_P22_IAM_R1') != 'true':
                   # Exact internal practical MVP: existing Google session, no GAS7/R1 writes.
-                  assert os.environ['SOURCE_SHA'] == 'ad5c76e1087e793b5a3e5061094ad586d5e967db', 'R1_REQUIRED'
+                  assert os.environ['SOURCE_SHA'] == 'cdb020bfe23bc4bedea994ca056fafb69b5d5b76', 'R1_REQUIRED'
                   assert d.get('SULFI_P22_IAM_R1') == 'false', 'EXPLICIT_LEGACY_SESSION_REQUIRED'
                   assert all(d.get(k) == 'true' for k in ('SULFI_PROJECT22','SULFI_P22_CATALOG_READ','SULFI_P22_PACKAGE_MEDIA','SULFI_P22_FILES_V2')), 'PRACTICAL_MVP_PROFILE_REQUIRED'
                   assert all(d.get(k) == 'false' for k in ('SULFI_GAS7_R1','SULFI_GAS7_RELEASE_UPDATE','SULFI_P22_ADMIN_IAM_WRITES','SULFI_TRANSFER_PROBE','SULFI_AUTH19_STAGING')), 'PRACTICAL_MVP_DEPENDENCIES_MUST_BE_DISABLED'
