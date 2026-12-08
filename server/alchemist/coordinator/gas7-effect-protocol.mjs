@@ -83,6 +83,11 @@ export function createGas7EffectState({storePort,scope,epoch,targetRef}){
  }
  function finish(current,c,{outcome,receiptId}){
   if(!validClaim(c)||!['SETTLED','NOT_STARTED','DENIED','PASS','FAIL'].includes(outcome)||!id(receiptId))fail('COMMON_EFFECT_FINISH_INVALID');
+  // A persistent normal-plane claim is released only by the authenticated
+  // P22 control executor's exact durable drain receipt. No generic request
+  // settlement, expiry or timeout may release it.
+  if(c.kind==='P22'&&c.binding==='normal-plane'&&
+     (outcome!=='SETTLED'||!/^normal-close-[a-f0-9]{64}$/.test(receiptId)))fail('COMMON_EFFECT_FINISH_INVALID');
   const s=load(),last={claim:c,outcome,receiptId};
   if(equal(s.last,last))return last; // exact readback, never clears another claim
   if(s.startupLast&&equal({claim:s.startupLast.claim,outcome:s.startupLast.outcome,receiptId:s.startupLast.receiptId},last))return last;

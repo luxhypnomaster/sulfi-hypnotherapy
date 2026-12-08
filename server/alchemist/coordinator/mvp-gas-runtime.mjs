@@ -483,9 +483,15 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
           return {ok:true,status:200,result:deployClaim(q,request.credential)};
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
         if(principal!==profile.effectMachineSubject||typeof q.binding!=='string'||
-          !/^(startup|request:\/_iam\/r1\/[a-zA-Z0-9_/-]{1,180}|backup:(create|verify|restore-test|list))$/.test(q.binding))return denied();
+          !/^(startup|normal-plane|control:greenfield|request:\/_iam\/r1\/enroll\/complete|request:\/_iam\/r1\/p22\/admin\/release-prepare|backup:(create|verify|restore-test|list))$/.test(q.binding))return denied();
         result=authority.withCurrent(current=>{
           if(q.binding!=='startup')assertReleaseWritesAllowed?.();
+          if(q.binding==='control:greenfield'){
+            const a=current.record.authority;
+            if(current.record.sequence!==1||a.accounts.length!==1||a.accounts[0].role!=='OWNER'||
+               a.accounts[0].blocked||a.installations.length||a.links.length||a.securityRevision!=='0')
+              fail('AUTHORITY_BOOTSTRAP_DENIED');
+          }
           return effect.claim(current,{operationId:q.operationId,kind:'P22',principal,binding:q.binding});
         });
       }else if(request.operation==='gas7.effectFinish'&&exact(q,['targetRef','claim','outcome','receiptId'])){
