@@ -391,11 +391,21 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   const raw=JSON.stringify({...v,validUntil:clock()-1});storePort.set(admissionKey,raw);
   if(storePort.get(admissionKey)!==raw)fail('UPDATE_PREPARATION_WRITE_UNKNOWN');
  }
+ function admitStartupClaim(current,parent,operationId){
+  const v=property(admissionKey);
+  if(v?.deliveryMode==='GREENFIELD_AUTO'){
+   if(parent?.kind==='DEPLOY'&&parent.operationId===v.operationId){
+    const pin=deployPin({current,operationId:parent.operationId,binding:parent.binding,phase:'STARTUP',native:false});
+    if(operationId!==pin.startupOperationId)fail('GREENFIELD_DEPLOY_ADMISSION_REQUIRED');
+   }else if(operationId===v.startupOperationId)fail('GREENFIELD_DEPLOY_ADMISSION_REQUIRED');
+  }
+  return true;
+ }
  function startupBackup(current,parent){
   if(parent?.kind==='DEPLOY'&&property(admissionKey)?.deliveryMode==='GREENFIELD_AUTO'){
    const pin=deployPin({current,operationId:parent.operationId,binding:parent.binding,phase:'STARTUP',native:false});
    return {mode:'GREENFIELD',operationId:pin.operationId,startupOperationId:pin.startupOperationId,
-    database:pin.database,installationAuthorizationRef:pin.installationAuthorizationRef};
+    database:pin.database,targetRef:pin.targetRef,installationAuthorizationRef:pin.installationAuthorizationRef};
   }
   const b=property(backupKey);
   if(readVerifiedBackupStatus({targetRef:p.targetRef,now:clock()})?.state!=='PASS')fail('DEPLOY_BACKUP_REQUIRED');
@@ -507,6 +517,6 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  }
  return Object.freeze({sourceSha,profile:p,admitBootstrap,readProviderCredential,admitProviderRead,readVerifiedBackupStatus,
    authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,
-   nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,
+   nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,admitStartupClaim,
    assertGreenfieldInstalled,markGreenfieldDelivery,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
 }

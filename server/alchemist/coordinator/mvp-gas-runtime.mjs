@@ -18,7 +18,7 @@ const unavailable=()=>({ok:false,status:503,error:{code:'GAS7_BINDING_REQUIRED'}
 export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profile,
   admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
   readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings,
-  nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,
+  nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,admitStartupClaim,
   assertGreenfieldInstalled,markGreenfieldDelivery,clock=()=>Date.now()}){
   const ownerOnly=profile?.mode==='MVP_OWNER_ONLY';
   if(!ownerOnly&&profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
@@ -493,7 +493,8 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
         if(principal!==profile.effectMachineSubject||typeof q.binding!=='string'||
           !/^(startup|normal-plane|control:greenfield|request:\/_iam\/r1\/enroll\/complete|request:\/_iam\/r1\/p22\/admin\/release-prepare|backup:(create|verify|restore-test|list))$/.test(q.binding))return denied();
         result=authority.withCurrent(current=>{
-          if(q.binding!=='startup')assertReleaseWritesAllowed?.();
+          if(q.binding==='startup')admitStartupClaim?.(current,effect.read().active,q.operationId);
+          else assertReleaseWritesAllowed?.();
           if(['control:greenfield','normal-plane'].includes(q.binding)&&
              (typeof assertGreenfieldInstalled!=='function'||assertGreenfieldInstalled()!==true))fail('GREENFIELD_DELIVERY_REQUIRED');
           if(q.binding==='control:greenfield'){
