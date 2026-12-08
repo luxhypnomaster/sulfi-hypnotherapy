@@ -96,8 +96,11 @@ jobs:
           temp.mkdir()
           oauth = json.loads((root / 'server/alchemist/android-oauth-public.json').read_text())
           assert oauth['signingSha256'].lower() == '0b7435682d27200e630d5837d40457fa64e905d8c43c4ea692c7e1a2d810afc6'
-          assert oauth['authorPackage'] == 'ru.sulfi.sulfi_hypnotherapy'
+          assert oauth['authorPackage'] in ('ru.sulfi.sulfi_hypnotherapy', 'ru.sulfi.sulfi_hypnotherapy.master')
           assert oauth['clientPackage'] == 'ru.sulfi.sulfi_hypnotherapy.clienttest'
+          separate_master = oauth['authorPackage'] == 'ru.sulfi.sulfi_hypnotherapy.master'
+          if separate_master:
+              assert oauth['androidRegistrations'] == 'OWNER_CONFIRMED_SDK_LIVE_PENDING', 'NEW_MASTER_ANDROID_OAUTH_NOT_VERIFIED'
           configs = {}
           for edition in ('master', 'client'):
               d = json.loads(os.environ[edition.upper() + '_DEFINES'])
@@ -111,6 +114,15 @@ jobs:
               api = urlsplit(d['SULFI_ALCHEMIST_API'])
               assert api.scheme == 'https' and api.hostname and not api.username and not api.password and not api.query and not api.fragment, 'ACTUAL_HTTPS_API_REQUIRED'
               assert d.get('SULFI_PROJECT22') in ('true','false'), 'EXPLICIT_PROJECT22_MODE_REQUIRED'
+              if separate_master:
+                  assert d.get('SULFI_P22_IAM_R1') == 'true', 'DIRECT_R1_REQUIRED'
+                  assert all(d.get(k) == 'true' for k in ('SULFI_PROJECT22','SULFI_P22_CATALOG_READ','SULFI_P22_PACKAGE_MEDIA','SULFI_P22_FILES_V2')), 'R1_MVP_PROFILE_REQUIRED'
+                  assert d.get('SULFI_P22_IAM_ENVIRONMENT') == 'staging' and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', d.get('SULFI_P22_IAM_AUDIENCE','')), 'ACTUAL_R1_CONFIG_REQUIRED'
+                  assert all(d.get(k) == 'false' for k in ('SULFI_GAS7_RELEASE_UPDATE','SULFI_P22_ADMIN_IAM_WRITES')), 'DEFERRED_EFFECTS_MUST_BE_DISABLED'
+                  if edition == 'client':
+                      assert d.get('SULFI_GAS7_R1','false') == 'false', 'CLIENT_GAS7_DISABLED'
+                  elif d.get('SULFI_GAS7_R1','false') == 'true':
+                      assert re.fullmatch(r'[A-Za-z0-9_-]{1,128}', d.get('SULFI_GAS7_TARGET_REF','')), 'ACTUAL_GAS7_TARGET_REQUIRED'
               if d.get('SULFI_P22_IAM_R1') != 'true':
                   # Exact internal practical MVP: existing Google session, no GAS7/R1 writes.
                   assert os.environ['SOURCE_SHA'] == 'cdb020bfe23bc4bedea994ca056fafb69b5d5b76', 'R1_REQUIRED'
@@ -121,6 +133,8 @@ jobs:
               if edition == 'client':
                   assert all(d.get(k) == 'false' for k in ('SULFI_P22_ADMIN_READ','SULFI_P22_ADMIN_V1','SULFI_P22_ADMIN_IAM_WRITES')), 'CLIENT_ADMIN_MUST_BE_DISABLED'
               configs[edition] = d
+          if separate_master:
+              assert all(configs['master'][k] == configs['client'][k] for k in ('SULFI_ALCHEMIST_API','SULFI_P22_IAM_ENVIRONMENT','SULFI_P22_IAM_AUDIENCE')), 'PAIR_SERVER_CONFIG_MISMATCH'
           subprocess.run(['flutter','pub','get','--enforce-lockfile'], cwd=root, check=True)
           for edition,d in configs.items():
               apk = root / 'build/app/outputs/flutter-apk/app-release.apk'
@@ -165,12 +179,51 @@ jobs:
             test "$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2)}' "$keydir/$edition-certs.txt")" = "$expected"
             "$tools/zipalign" -c -P 16 4 "$out/$edition.apk"
             "$tools/aapt" dump badging "$out/$edition.apk" > "$keydir/$edition-badging.txt"
-            package=ru.sulfi.sulfi_hypnotherapy
-            if [ "$edition" = client ]; then package="$package.clienttest"; fi
+            package="$(python3 -c 'import json,sys; d=json.load(open("appsource/server/alchemist/android-oauth-public.json")); print(d["clientPackage" if sys.argv[1]=="client" else "authorPackage"])' "$edition")"
             grep -F "package: name='$package' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" "$keydir/$edition-badging.txt"
             if grep -q '^application-debuggable' "$keydir/$edition-badging.txt"; then exit 1; fi
           done
           (cd "$out" && sha256sum master.apk client.apk > SHA256SUMS)
+      - name: Verify actual signed APK configuration and launcher resources
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess, zipfile
+          out = pathlib.Path(os.environ['RUNNER_TEMP']) / 'alchemic-release'
+          tools = pathlib.Path(os.environ['ANDROID_HOME']) / 'build-tools/36.0.0'
+          oauth = json.loads(pathlib.Path('appsource/server/alchemist/android-oauth-public.json').read_text())
+          p22_host = 'protocol22-staging-protokol22.onreza.app'
+          for edition in ('master', 'client'):
+              d = json.loads(os.environ[edition.upper() + '_DEFINES'])
+              apk = out / (edition + '.apk')
+              markers = (d['SULFI_ALCHEMIST_API'], oauth['webClientId'])
+              if str(d.get('SULFI_PROJECT22')).lower() == 'true':
+                  markers += (p22_host,)
+              with zipfile.ZipFile(apk) as z:
+                  names = z.namelist()
+                  assert len(names) == len(set(names)) and z.testzip() is None, 'APK_ZIP_INVALID'
+                  assert not any(n.startswith('/') or '..' in n.split('/') or re.search(r'\.(?:jks|keystore|p12)$|(?:^|/)\.env(?:$|\.)', n, re.I) for n in names), 'UNSAFE_ZIP_CONTENT'
+                  assert 'AndroidManifest.xml' in names and 'assets/flutter_assets/kernel_blob.bin' not in names, 'RELEASE_AOT_REQUIRED'
+                  libraries = sorted(n for n in names if re.fullmatch(r'lib/[^/]+/libapp\.so', n))
+                  assert 'lib/arm64-v8a/libapp.so' in libraries and 'lib/arm64-v8a/libflutter.so' in names, 'ARM64_AOT_REQUIRED'
+                  for name in libraries:
+                      data = z.read(name)
+                      assert all(v.encode() in data or v.encode('utf-16le') in data for v in markers), 'AOT_PUBLIC_CONFIG_MARKER_MISSING'
+              badging = subprocess.check_output([tools / 'aapt', 'dump', 'badging', apk], text=True)
+              assert re.search(r"^sdkVersion:'24'$", badging, re.M) and re.search(r"^targetSdkVersion:'36'$", badging, re.M), 'APK_SDK_MISMATCH'
+              assert 'application-debuggable' not in badging and 'application-testOnly' not in badging, 'UNSAFE_BUILD'
+              if oauth['authorPackage'] == 'ru.sulfi.sulfi_hypnotherapy.master':
+                  expected_label = 'Алхимик — ' + edition.upper()
+                  assert "application-label:'" + expected_label + "'" in badging, 'APK_EDITION_LABEL_DRIFT'
+              resources = subprocess.check_output([tools / 'aapt2', 'dump', 'resources', apk], text=True)
+              manifest = subprocess.check_output([tools / 'aapt2', 'dump', 'xmltree', '--file', 'AndroidManifest.xml', apk], text=True)
+              icon_name = 'ic_launcher_client' if edition == 'client' else 'ic_launcher'
+              icon = re.search(rf'\bresource\s+(0x[0-9a-fA-F]+)\s+(?:[^\s:]+:)?mipmap/{icon_name}\b', resources)
+              reference = re.search(r'\bA:\s+(?:http://schemas\.android\.com/apk/res/)?android:icon(?:\([^)]*\))?=@(0x[0-9a-fA-F]+)', manifest)
+              assert icon and reference and int(icon.group(1),16) == int(reference.group(1),16), 'APK_ICON_RESOURCE_DRIFT'
+              assert ('mipmap/ic_launcher_client' in resources) == (edition == 'client'), 'APK_ICON_EDITION_DRIFT'
+              assert not any(re.search(r'(?:debuggable|testOnly|usesCleartextTraffic)', line) and re.search(r'(?:0xffffffff|=true)', line) for line in manifest.splitlines()), 'UNSAFE_MANIFEST_FLAG'
+              print(edition + ': CRC/AOT/public config markers/SDK/icon resource PASS; runtime auth NOT_RUN')
+          PY
       - name: Deliver verified signed APK pair
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
