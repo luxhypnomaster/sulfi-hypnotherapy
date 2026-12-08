@@ -291,6 +291,33 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  // existing privileged operator. Only the exact three capture-derived fields
  // are null. A draft NEVER permits a provider POST.
  const admissionKey='gas7.mvp.deployAdmission.v1',backupKey='gas7.mvp.backupReceipt.v1';
+ const greenfieldKey='gas7.mvp.greenfieldDelivery.v1';
+ function virginAuthority(current){
+  const a=current?.record?.authority,o=a?.accounts?.[0];
+  return current?.record?.sequence===1&&current.record.previous==='0'.repeat(64)&&
+   a?.securityRevision==='0'&&a.accounts.length===1&&o.role==='OWNER'&&o.subject===owner&&
+   !o.blocked&&!a.installations.length&&!a.links.length;
+ }
+ function installedMarker(){
+  const v=property(greenfieldKey);
+  if(v===null)return null;
+  if(!exact(v,['version','targetRef','scope','epoch','operationId','commitSha','authorityDigest','deliveryEvidenceRef','virginEvidenceRef'])||
+   v.version!==1||v.targetRef!==p.targetRef||v.scope!==a.scope||v.epoch!==a.epoch||
+   !id(v.operationId)||!git(v.commitSha)||!sha(v.authorityDigest)||![v.deliveryEvidenceRef,v.virginEvidenceRef].every(id))
+    fail('GREENFIELD_DELIVERY_STATE');
+  return v;
+ }
+ function assertGreenfieldInstalled(){if(!installedMarker())fail('GREENFIELD_DELIVERY_REQUIRED');return true;}
+ function markGreenfieldDelivery(pin){
+  if(pin.deliveryMode!=='GREENFIELD_AUTO')fail('GREENFIELD_DELIVERY_STATE');
+  const next={version:1,targetRef:p.targetRef,scope:a.scope,epoch:a.epoch,operationId:pin.operationId,commitSha:pin.commitSha,
+   authorityDigest:pin.authorityDigest,deliveryEvidenceRef:pin.deliveryEvidenceRef,virginEvidenceRef:pin.virginEvidenceRef};
+  const prior=installedMarker();
+  if(prior){if(!same(prior,next))fail('GREENFIELD_DELIVERY_STATE');return true;}
+  const raw=JSON.stringify(next);storePort.set(greenfieldKey,raw);
+  if(storePort.get(greenfieldKey)!==raw)fail('GREENFIELD_DELIVERY_UNKNOWN');
+  return true;
+ }
  function nativeDraft(current){
   const v=property(admissionKey),old=v?.previous;
   if(!exact(v,['version','sourceSha','targetRef','scope','epoch','operationId','commitSha','authorityDigest','previous','backupReceiptDigest','drainEvidenceRef','deliveryEvidenceRef','deliveryMode','releaseRef','promotionEvidenceRef','cutoverEvidenceRef','rollbackEvidenceRef','validUntil'])||
@@ -347,18 +374,24 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   // A published unexpired native admission is the existing durable
   // quiescence pin. All R1 writers remain fenced from archive through claim.
   // Expiry invalidates the unused admission, never an active effect.
-  if(['MASTER_NATIVE','ONREZA_AUTO'].includes(v?.deliveryMode)&&sha(v.backupReceiptDigest)&&
+  if((['MASTER_NATIVE','ONREZA_AUTO'].includes(v?.deliveryMode)&&sha(v.backupReceiptDigest)||
+      v?.deliveryMode==='GREENFIELD_AUTO'&&sha(v.authorityDigest))&&
    (!Number.isSafeInteger(v.validUntil)||v.validUntil>clock()))fail('COMMON_EFFECT_BUSY');
   return true;
  }
  function retireNativePreparation(operationId){
   const v=property(admissionKey);
-  if(!['MASTER_NATIVE','ONREZA_AUTO'].includes(v?.deliveryMode)||v.operationId!==operationId||!sha(v.backupReceiptDigest))fail('UPDATE_ADMISSION_REQUIRED');
+  if(!['MASTER_NATIVE','ONREZA_AUTO','GREENFIELD_AUTO'].includes(v?.deliveryMode)||v.operationId!==operationId||
+   (v.deliveryMode==='GREENFIELD_AUTO'?installedMarker()?.operationId!==operationId:!sha(v.backupReceiptDigest)))fail('UPDATE_ADMISSION_REQUIRED');
   if(v.validUntil<=clock())return;
   const raw=JSON.stringify({...v,validUntil:clock()-1});storePort.set(admissionKey,raw);
   if(storePort.get(admissionKey)!==raw)fail('UPDATE_PREPARATION_WRITE_UNKNOWN');
  }
  function startupBackup(current,parent){
+  if(parent?.kind==='DEPLOY'&&property(admissionKey)?.deliveryMode==='GREENFIELD_AUTO'){
+   const pin=deployPin({current,operationId:parent.operationId,binding:parent.binding,phase:'STARTUP',native:false});
+   return {mode:'GREENFIELD',operationId:pin.operationId,virginEvidenceRef:pin.virginEvidenceRef};
+  }
   const b=property(backupKey);
   if(readVerifiedBackupStatus({targetRef:p.targetRef,now:clock()})?.state!=='PASS')fail('DEPLOY_BACKUP_REQUIRED');
   if(parent?.kind==='DEPLOY'){
@@ -384,6 +417,23 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  function deployPin({current,operationId,binding,phase,native}){
   const v=property('gas7.mvp.deployAdmission.v1'),old=v?.previous;
   const keys=['version','sourceSha','targetRef','scope','epoch','operationId','commitSha','authorityDigest','previous','backupReceiptDigest','drainEvidenceRef','deliveryEvidenceRef'];
+  // Initial installation: real target/provider/drain evidence, no old archive.
+  if(!native&&v?.deliveryMode==='GREENFIELD_AUTO'){
+   const expected=[...keys,'deliveryMode','releaseRef','promotionEvidenceRef','cutoverEvidenceRef','virginEvidenceRef','validUntil'];
+   if(!exact(v,expected)||v.version!==1||v.sourceSha!==sourceSha||v.targetRef!==p.targetRef||
+    v.scope!==a.scope||v.epoch!==a.epoch||!uuid7(v.operationId)||v.operationId!==operationId||
+    !git(v.commitSha)||binding!=='deploy:'+v.commitSha||v.authorityDigest!==current.digest||
+    !virginAuthority(current)||v.backupReceiptDigest!==null||
+    ![v.drainEvidenceRef,v.deliveryEvidenceRef,v.promotionEvidenceRef,v.cutoverEvidenceRef,v.virginEvidenceRef].every(id)||
+    v.releaseRef!=='refs/heads/'+p.provider.branch||!exact(old,['deploymentId','releaseId','generation','commitSha'])||
+    !uuid(old.deploymentId)||!uuid(old.releaseId)||!gen(old.generation)||!git(old.commitSha)||v.commitSha===old.commitSha||
+    !Number.isSafeInteger(v.validUntil)||phase==='CLAIM'&&v.validUntil<=clock()||!providerKey('read'))
+     fail('GREENFIELD_DEPLOY_ADMISSION_REQUIRED');
+   const marker=installedMarker();
+   if(marker&&(phase==='CLAIM'||marker.operationId!==v.operationId||marker.commitSha!==v.commitSha))
+    fail('GREENFIELD_ALREADY_INSTALLED');
+   return v;
+  }
   const auto=!native&&v?.deliveryMode==='ONREZA_AUTO';
   if(native||auto)keys.push('deliveryMode','releaseRef','promotionEvidenceRef','cutoverEvidenceRef','rollbackEvidenceRef','validUntil');
   if(!exact(v,keys)||
@@ -422,6 +472,7 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   return pin;
  }
  function readDeploySettlement(pin,{outcome,receiptId}){
+  if(pin.deliveryMode==='GREENFIELD_AUTO'&&outcome!=='PASS')fail('GREENFIELD_DEPLOY_HOLD');
   const v=property('gas7.mvp.deploySettlement.v1'),d=v?.delivery,r=v?.rollback;
   const validDelivery=x=>exact(x,['operationId','deploymentId','releaseId','generation','commitSha'])&&
     uuid(x.operationId)&&uuid(x.deploymentId)&&uuid(x.releaseId)&&gen(x.generation)&&git(x.commitSha);
@@ -447,5 +498,6 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  }
  return Object.freeze({sourceSha,profile:p,admitBootstrap,readProviderCredential,admitProviderRead,readVerifiedBackupStatus,
    authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,
-   nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
+   nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,
+   assertGreenfieldInstalled,markGreenfieldDelivery,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
 }

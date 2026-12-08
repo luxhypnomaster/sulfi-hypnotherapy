@@ -18,7 +18,8 @@ const unavailable=()=>({ok:false,status:503,error:{code:'GAS7_BINDING_REQUIRED'}
 export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profile,
   admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
   readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings,
-  nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,clock=()=>Date.now()}){
+  nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,
+  assertGreenfieldInstalled,markGreenfieldDelivery,clock=()=>Date.now()}){
   const ownerOnly=profile?.mode==='MVP_OWNER_ONLY';
   if(!ownerOnly&&profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
     profile.authority?.parentId!==parentId||typeof verifyMachineIdentity!=='function'||
@@ -418,7 +419,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       // Exact already-persisted terminal receipt is a readback, not a new effect.
       const last=effect.read().last;
       if(last&&canonical(last)===canonical({claim:c,outcome:q.outcome,receiptId:q.receiptId})){
-        if(pin.deliveryMode==='ONREZA_AUTO')retireNativePreparation?.(c.operationId);
+        if(['ONREZA_AUTO','GREENFIELD_AUTO'].includes(pin.deliveryMode))retireNativePreparation?.(c.operationId);
         return last;
       }
       effect.assertClaim(current,c);
@@ -436,8 +437,13 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
           !confirmServing(deliveryInspector.inspectDelivery(proof.rollback.deploymentId,proof.rollback.commitSha),proof.rollback))
           fail('DEPLOY_ROLLBACK_UNCONFIRMED');
       }
+      if(pin.deliveryMode==='GREENFIELD_AUTO'){
+        if(q.outcome!=='PASS'||effect.read().startupLast?.outcome!=='SETTLED'||
+           effect.read().startupLast?.parentOperationId!==c.operationId||
+           typeof markGreenfieldDelivery!=='function'||markGreenfieldDelivery(pin)!==true)fail('GREENFIELD_DEPLOY_HOLD');
+      }
       const terminal=effect.finish(current,c,{outcome:q.outcome,receiptId:q.receiptId});
-      if(pin.deliveryMode==='ONREZA_AUTO')retireNativePreparation?.(c.operationId);
+      if(['ONREZA_AUTO','GREENFIELD_AUTO'].includes(pin.deliveryMode))retireNativePreparation?.(c.operationId);
       return terminal;
     });
   }
@@ -486,6 +492,8 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
           !/^(startup|normal-plane|control:greenfield|request:\/_iam\/r1\/enroll\/complete|request:\/_iam\/r1\/p22\/admin\/release-prepare|backup:(create|verify|restore-test|list))$/.test(q.binding))return denied();
         result=authority.withCurrent(current=>{
           if(q.binding!=='startup')assertReleaseWritesAllowed?.();
+          if(['control:greenfield','normal-plane'].includes(q.binding)&&
+             (typeof assertGreenfieldInstalled!=='function'||assertGreenfieldInstalled()!==true))fail('GREENFIELD_DELIVERY_REQUIRED');
           if(q.binding==='control:greenfield'){
             const a=current.record.authority;
             if(current.record.sequence!==1||a.accounts.length!==1||a.accounts[0].role!=='OWNER'||
