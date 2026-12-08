@@ -109,7 +109,7 @@ export class EnrollmentRepository {
    evidence=attested(await this.verifyAttestation({attestation,expectedNonce:nonces.attestationNonce,
     expectedProduct:ch.product,expectedSpki:spki}),ch,fingerprint,nonces.attestationNonce);
   }
-  return this.repository.transaction(async c=>{
+  const result=await this.repository.transaction(async c=>{
    const revision=await lockSecurityRevision(c);
    const row=(await c.query('SELECT * FROM '+S+'iam_enrollment_challenges WHERE challenge_id=$1 FOR UPDATE',[challengeId])).rows[0];
    if(!row||String(row.security_revision)!==revision)deny();
@@ -143,10 +143,10 @@ export class EnrollmentRepository {
     keyVersion:String(installation?.key_version??1),purpose:ch.purpose,scope:'client:public'};
    const grant=this.resolveAdmission===null?null:await this.resolveAdmission(verifiedBinding);
    if(this.resolveAdmission!==null&&!grant&&ch.purpose==='REGISTER'){
-    // P22 has verified Google identity, attestation and PoP, but cannot create
-    // a positive grant. Submit only the exact pending offer while fenced.
-    await this.offerEnrollment(verifiedBinding);
-    pending(); // rollback SQL; confirmed pending offer survives independently
+    // Persist verified pending evidence within this transaction; no positive
+    // grant or GAS7 RPC. Only actual SQL commit permits the pending response.
+    await this.offerEnrollment(verifiedBinding,c);
+    return {pending:true};
    }
    const admittedUid=grant?.uid??null;
    if(this.resolveAdmission!==null&&(!validId(admittedUid)||user&&user.uid!==admittedUid||
@@ -223,5 +223,7 @@ export class EnrollmentRepository {
    if(this.assertAccess!==null)session.identity=await this.assertAccess(c,session);
    return {familyId,session};
   });
+  if(result?.pending===true)pending();
+  return result;
  }
 }

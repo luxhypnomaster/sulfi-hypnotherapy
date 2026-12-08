@@ -82,11 +82,11 @@ export function createGas7AuthorityReader({documentId,scope,epoch,readAccessToke
    return result;
   }finally{closed=true;}
  }
- return Object.freeze({withCurrent,
+ return Object.freeze({withCurrent,readFloor:read,
   currentHead:()=>current().head,
   assertGrant:async binding=>await verifyGrant(current().record.authority,binding)===true,
   enrollmentDevice:async binding=>resolveEnrollmentDevice(current().record.authority,binding),
-  offerEnrollment:async binding=>{current();return offerEnrollment(binding);},
+  offerEnrollment:async (binding,c)=>{current();return offerEnrollment(binding,c);},
   admitEnrollment:async binding=>{
    const payload=current().record.authority;
    const grant=resolveEnrollmentGrant(payload,binding);

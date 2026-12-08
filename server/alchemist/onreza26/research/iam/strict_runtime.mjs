@@ -25,8 +25,9 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
  if(typeof repository?.transaction!=='function'||typeof peerFromRequest!=='function'||
     !Array.isArray(ownerSubjects)||!ownerSubjects.length||
     typeof enabled!=='boolean'||typeof allowNew!=='boolean'||typeof adminEnabled!=='boolean'||
-    ![sessionKey,legacySessionKey,rateKey].every(k=>Buffer.isBuffer(k)&&k.length>=32)||
-    rateKey.equals(sessionKey)||rateKey.equals(legacySessionKey))throw Error('IAM_RUNTIME_CONFIG_REQUIRED');
+    ![sessionKey,rateKey].every(k=>Buffer.isBuffer(k)&&k.length>=32)||
+    legacySessionKey!==null&&(!Buffer.isBuffer(legacySessionKey)||legacySessionKey.length<32)||
+    rateKey.equals(sessionKey)||legacySessionKey!==null&&rateKey.equals(legacySessionKey))throw Error('IAM_RUNTIME_CONFIG_REQUIRED');
  if(mvpAuthority!==null&&(rolePublication!==null||
     [mvpAuthority.withCurrent,mvpAuthority.assertGrant,mvpAuthority.admitEnrollment,mvpAuthority.enrollmentDevice,mvpAuthority.offerEnrollment].some(f=>typeof f!=='function')))
   throw Error('IAM_MVP_AUTHORITY_CONFIG');
@@ -72,7 +73,7 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
   verifyGoogle,verifyAttestation,assertCurrentBuildPolicy,admitAttempt:guard('ENROLL'),allowNew,clock,
   resolveAdmission:mvpAuthority===null?null:binding=>mvpAuthority.admitEnrollment(binding),assertAccess,
   resolveExternalDevice:mvpAuthority===null?null:binding=>mvpAuthority.enrollmentDevice(binding),
-  offerEnrollment:mvpAuthority===null?null:binding=>mvpAuthority.offerEnrollment(binding),
+  offerEnrollment:mvpAuthority===null?null:(binding,c)=>mvpAuthority.offerEnrollment(binding,c),
   recordEnrollment:applicationConfig===null?null:(c,uid,info)=>recordAccount({adminV1:true,clock,iamLookupKey:null},c,uid,info)});
  const resume=new ResumeRepository(repository,{environment,audience,assertCurrentBuildPolicy,assertAccess,clock});
  const logoutControl=new TrustControl(repository,{ownerSubjects,assertCurrentBuildPolicy,clock,assertStepUp:async()=>false});
@@ -83,7 +84,7 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
   admin=new RenewableAdmin(repository,{catalog,stepUp,ownerSubjects,googleAudience,clock,rolePublication});
  }
  if(applicationConfig!==null&&!adminEnabled)throw Error('IAM_APPLICATION_REQUIRES_ADMIN_GUARD');
- if(applicationConfig?.mediaKey?.equals(legacySessionKey)||applicationConfig?.mediaKey?.equals(rateKey))throw Error('IAM_APPLICATION_KEY_CONFLICT');
+ if(legacySessionKey!==null&&applicationConfig?.mediaKey?.equals(legacySessionKey)||applicationConfig?.mediaKey?.equals(rateKey))throw Error('IAM_APPLICATION_KEY_CONFLICT');
  // The MVP actor already requires the external grant. Reuse the application
  // guard without enabling the former SQL role writer.
  const appPublication=mvpAuthority===null?rolePublication:{assertCurrent:(c,claims)=>catalog.actor(c,claims)};

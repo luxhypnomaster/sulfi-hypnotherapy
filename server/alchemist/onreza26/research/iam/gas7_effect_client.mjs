@@ -7,7 +7,7 @@ const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const deniedCodes=new Set(['AUTH_REQUIRED','SESSION_REVOKED','IAM_ENROLLMENT_DENIED','IAM_PROOF_DENIED',
  'IAM_RESUME_DENIED','IAM_ENROLLMENT_PENDING','IAM_STEP_UP_REQUIRED','IAM_EXTERNAL_GRANT_DENIED','IAM_REQUEST_INVALID',
- 'IAM_RATE_LIMITED','PUBLISH_DENIED','ADMIN_SCOPE_DENIED','SCOPE_DENIED','IAM_CONTENT_SECURITY_DENIED',
+ 'IAM_RATE_LIMITED','IAM_PENDING_CONFLICT','IAM_PENDING_CAPACITY','PUBLISH_DENIED','ADMIN_SCOPE_DENIED','SCOPE_DENIED','IAM_CONTENT_SECURITY_DENIED',
  'IAM_SECURITY_DENIED','IAM_SECURITY_INVALID','IAM_SECURITY_VERSION_CHANGED','IAM_RELEASE_PREPARATION_DENIED','BACKUP_DENIED']);
 const effects=new AsyncLocalStorage();
 // Trusted repository uses the actual SQL COMMIT/ROLLBACK acknowledgement;
@@ -21,6 +21,19 @@ export async function trackGas7Transaction(run){
   settled=outcome==='COMMITTED'||outcome==='ROLLED_BACK';
   if(!settled)state.uncertain=true;
  });}finally{state.inFlight--;if(!settled)state.uncertain=true;}
+}
+// Local settlement uses the same transaction tracking, without GAS7 RPC.
+export async function trackNormalEffect(perform){
+ const state={claim:null,transactions:0,inFlight:0,uncertain:false};
+ let value,error=null;
+ try{
+  value=await effects.run(state,perform);
+  if(state.inFlight||state.uncertain)fail('IAM_EFFECT_SETTLEMENT_UNKNOWN');
+ }catch(e){
+  if(state.inFlight||state.uncertain||!(e?.gas7NoEffect===true||deniedCodes.has(e?.code)))throw e;
+  error=e;
+ }
+ return {value,error};
 }
 async function readReply(response){
  if(response.status!==200||!response.body)fail('IAM_EFFECT_TRANSPORT_UNKNOWN');
@@ -62,6 +75,7 @@ export function createGas7EffectClient(config){
  function binding(p){
   if(p?.kind==='request'&&typeof p.path==='string'&&/^\/_iam\/r1\/[a-zA-Z0-9_/-]{1,180}$/.test(p.path))return 'request:'+p.path;
   if(p?.kind==='startup')return 'startup';
+  if(p?.kind==='greenfield')return 'control:greenfield';
   if(p?.kind==='backup'&&['create','verify','restore-test','list'].includes(p.action))return 'backup:'+p.action;
   fail('IAM_EFFECT_PURPOSE_DENIED');
  }
@@ -73,7 +87,9 @@ export function createGas7EffectClient(config){
    Number.isSafeInteger(f.sequence)&&f.sequence>=1&&sha(f.digest)&&id(f.operationId);
  }
  async function withFence(purpose,perform){
-  const b=binding(purpose),operationId=randomUUID();
+  const b=binding(purpose),operationId=purpose.operationId??randomUUID();
+  if(!id(operationId)||purpose.operationId!==undefined&&!['startup','control:greenfield','request:/_iam/r1/enroll/complete'].includes(b))
+   fail('IAM_EFFECT_PURPOSE_DENIED');
   const claim=await invoke('gas7.effectClaim',{operationId,binding:b});
   if(!validClaim(claim,operationId,b))fail('IAM_EFFECT_CLAIM_UNKNOWN');
   let value,error,outcome='SETTLED';
@@ -144,11 +160,42 @@ export function createGas7EffectClient(config){
   const claim=effects.getStore()?.claim;
   if(claim?.binding!=='startup')fail('IAM_RELEASE_STARTUP_REQUIRED');
   const r=await invoke('gas7.startupBackup',{claim});
+  if(r?.mode==='GREENFIELD'){
+   if(!exact(r,['mode','operationId','virginEvidenceRef'])||!id(r.operationId)||!id(r.virginEvidenceRef))fail('IAM_RELEASE_STARTUP_REQUIRED');
+   return r;
+  }
   if(!['MASTER_NATIVE','PROTECTED'].includes(r?.mode)||!r.receipt||
    r.mode==='MASTER_NATIVE'&&!id(r.operationId))fail('IAM_RELEASE_STARTUP_REQUIRED');
   return r;
  }
- return Object.freeze({withFence,offerEnrollment,releaseDraft,publishReleaseArchive,readStartupBackup});
+ async function openNormal(operationId){
+  if(!id(operationId))fail('IAM_NORMAL_CLAIM_INVALID');
+  const c=await invoke('gas7.effectClaim',{operationId,binding:'normal-plane'});
+  if(!validClaim(c,operationId,'normal-plane'))fail('IAM_NORMAL_CLAIM_UNKNOWN');
+  return c;
+ }
+ async function normalStatus(operationId){
+  if(!id(operationId))fail('IAM_NORMAL_CLAIM_INVALID');
+  const r=await invoke('gas7.effectStatus',{operationId});
+  if(!validClaim(r?.claim,operationId,'normal-plane')||
+   !['ACTIVE','SETTLED'].includes(r.state)||r.state==='ACTIVE'&&r.receipt!==null||
+   r.state==='SETTLED'&&(!exact(r.receipt,['claim','outcome','receiptId'])||!equal(r.receipt.claim,r.claim)||
+    r.receipt.outcome!=='SETTLED'||!/^normal-close-[a-f0-9]{64}$/.test(r.receipt.receiptId)))fail('IAM_NORMAL_STATUS_UNKNOWN');
+  return r;
+ }
+ async function closeNormal(claim,receiptId){
+  if(!validClaim(claim,claim?.operationId,'normal-plane')||!/^normal-close-[a-f0-9]{64}$/.test(receiptId))fail('IAM_NORMAL_CLOSE_UNKNOWN');
+  const expected={claim,outcome:'SETTLED',receiptId};let r;
+  try{r=await invoke('gas7.effectFinish',expected);}
+  catch{
+   const status=await normalStatus(claim.operationId);
+   if(status.state!=='SETTLED')fail('IAM_NORMAL_CLOSE_UNKNOWN');
+   r=status.receipt;
+  }
+  if(!equal(r,expected))fail('IAM_NORMAL_CLOSE_UNKNOWN');
+  return r;
+ }
+ return Object.freeze({withFence,offerEnrollment,releaseDraft,publishReleaseArchive,readStartupBackup,openNormal,normalStatus,closeNormal});
 }
 
 // Operator-side companion for the existing GitHub delivery route only. The

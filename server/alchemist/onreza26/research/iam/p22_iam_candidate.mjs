@@ -12,7 +12,10 @@ import {RenewableCatalogRepository,RenewableTokenCodec} from './renewable_token.
 import {lockSecurityRevision} from './security_revision.mjs';
 import {createGas7AuthorityReader} from './gas7_authority_reader.mjs';
 import {createGas7R1Bindings} from './gas7_r1_bindings.mjs';
-import {createGas7EffectClient,trackGas7Transaction} from './gas7_effect_client.mjs';
+import {createGas7EffectClient,trackGas7Transaction,trackNormalEffect} from './gas7_effect_client.mjs';
+import {createNormalPlane} from './normal_plane.mjs';
+import {createPendingEnrollment} from './pending_enrollment.mjs';
+import {assertVirginTarget,assertVirginAuthority} from './greenfield_target.mjs';
 import {createStagingBackupConfig} from '../../adapters/backup_runtime.mjs';
 import {parseOwnerSubjects} from '../../adapters/google_identity.mjs';
 import {secret} from '../../core/security.mjs';
@@ -119,10 +122,10 @@ export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,do
 // SQL-evidence gateway or PENDING/READY register. Preserve actual SQL
 // recovery quarantine, exact R1 proof and existing private backup machinery.
 export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,
- verifyStartup,runtime,applicationConfig,backupConfig,releaseBinding=null}){
+ verifyStartup,runtime,applicationConfig,backupConfig,releaseBinding=null,normalPlane,privateControl}){
  if(!pool||typeof pool.connect!=='function'||!id(expectedDatabase)||!id(scope)||!id(epoch)||
   !runtime||!Array.isArray(runtime.ownerSubjects)||!runtime.ownerSubjects.length||
-  !applicationConfig||!backupConfig||
+  !applicationConfig||!backupConfig||!privateControl||typeof normalPlane?.readiness!=='function'||
   [authority?.withCurrent,authority?.currentHead,authority?.assertGrant,authority?.admitEnrollment,
    authority?.enrollmentDevice,authority?.offerEnrollment,
    verifyStartup,backupConfig.publishArchive,backupConfig.verifyArchive].some(f=>typeof f!=='function'))
@@ -162,19 +165,26 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
   return releaseBinding.publishReleaseArchive({...q,evidence});
  }
  let admitted=false,busy=false;
- const check=()=>authority.withCurrent({kind:'startup'},()=>actual.transaction(async c=>{
+ const check=operationId=>authority.withCurrent({kind:'startup',operationId},()=>actual.transaction(async c=>{
   // GAS7 r4 permits only this read/check under an active DEPLOY/MANUAL
   // parent. PostgreSQL itself enforces READ ONLY; no migration, row locks,
   // publication, archive creation or recovery writes in this callback.
   await verifySchemaTarget(c,expectedDatabase);
   await assertR1Inventory(c);
   const state=(await c.query("SELECT revision,recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows;
-  if(state.length!==1||state[0].recovery_status!=='READY')err('IAM_RECOVERY_CLOSED');
+  if(state.length!==1)err('IAM_RECOVERY_CLOSED');
   const revision=String(state[0].revision),head=authority.currentHead();
   if(head.scope!==scope||head.epoch!==epoch||!hash(head.digest))err('IAM_MVP_CURRENT_HEAD_REQUIRED');
   // Actual local evidence and verified archive/rollback are bound by the
   // protected executor. Never infer them from the external grant alone.
   const currentBackup=releaseBinding?await releaseBinding.readStartupBackup():null;
+  if(currentBackup?.mode==='GREENFIELD'){
+   if(state[0].recovery_status!=='QUARANTINED'||revision!=='0')err('IAM_GREENFIELD_NOT_VIRGIN');
+   assertVirginAuthority(await authority.readFloor(head),runtime.ownerSubjects[0]);
+   return assertVirginTarget(c);
+  }
+  if(state[0].recovery_status!=='READY')err('IAM_RECOVERY_CLOSED');
+  await normalPlane.assertClosed();
   const evidence=await verifyStartup({client:c,database:expectedDatabase,scope,epoch,
    revision,registerDigest:head.digest,registryHead:head,currentBackup});
   if(!evidence||evidence.database!==expectedDatabase||evidence.scope!==scope||
@@ -186,19 +196,20 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
  async function admit(){
   if(busy||admitted)err('IAM_R1_STARTUP_BUSY');
   admitted=false;busy=true;
-  try{await check();admitted=true;return {status:'MVP_ADMITTED'};}
-  finally{busy=false;}
+  try{
+   // Normal cold start has no GAS7 request. Closed/quarantined targets may
+   // expose process health only; the durable gate denies ordinary effects.
+   await actual.transaction(async c=>{
+    await verifySchemaTarget(c,expectedDatabase);await assertR1Inventory(c);
+    const state=(await c.query("SELECT recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows;
+    if(state.length!==1||!['READY','QUARANTINED'].includes(state[0].recovery_status))err('IAM_RECOVERY_CLOSED');
+   },{readOnly:true,applyFailureInjection:false});
+   admitted=true;return {status:'MVP_CONFIGURED'};
+  }finally{busy=false;}
  }
  async function readiness(){
-  // Startup admission is a single process-lifetime check, not an anonymous
-  // /readyz-triggered startup subclaim. Every protected request still obtains
-  // a fresh current external grant. This health projection grants no rights.
   if(!admitted||busy)return false;
-  try{return await actual.transaction(async c=>{
-   await verifySchemaTarget(c,expectedDatabase);
-   const state=(await c.query("SELECT recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows;
-   return admitted&&!busy&&state.length===1&&state[0].recovery_status==='READY';
-  },{readOnly:true,applyFailureInjection:false});}catch{return false;}
+  return normalPlane.readiness();
  }
  const http=async(req,res)=>{
   if(!admitted||busy){res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});
@@ -213,7 +224,10 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
  };
  // No live restore, migration, scheduler, public backup route or legacy
  // authority write. Reconciliation of quarantined recovery needs actual D1-P.
- return Object.freeze({http,readiness,admit,backupOperation});
+ return Object.freeze({http,readiness,admit,backupOperation,
+  // Not mounted by compute.handler. Only the protected operator may call
+  // exact controls, no user bearer or public control route.
+  control:Object.freeze({...privateControl,qualifyStartup:check})});
 }
 
 // Bind the existing STAGING database and Drive vault once. The trusted
@@ -228,11 +242,61 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  const ownerSubjects=[...parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS)];
  if(ownerSubjects.length!==1||authorityConfig.documentId!=='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4')err('IAM_MVP_AUTHORITY_CONFIG');
  const effect=createGas7EffectClient({...authorityConfig.effect,scope,epoch});
- const authority=createGas7AuthorityReader({...authorityConfig,...createGas7R1Bindings(ownerSubjects[0]),withFence:effect.withFence,offerEnrollment:effect.offerEnrollment});
+ const actualControl=new PostgresRepository(pool,{expectedDatabase,clock:runtime.clock});
+ const controlRepo={transaction:(fn,options)=>actualControl.transaction(async c=>{
+  await verifySchemaTarget(c,expectedDatabase);return fn(c);
+ },options)};
+ const pending=createPendingEnrollment({repository:controlRepo});
+ let normalPlane;
+ const authority=createGas7AuthorityReader({...authorityConfig,...createGas7R1Bindings(ownerSubjects[0]),
+  withFence:async(purpose,perform)=>{
+   // Explicit qualification or release only. Normal compute startup never
+   // calls the private qualification method.
+   if(purpose?.kind==='startup')return effect.withFence(purpose,perform);
+   if(purpose?.kind==='request'&&purpose.path==='/_iam/r1/p22/admin/release-prepare'){
+    await normalPlane.assertClosed();return effect.withFence(purpose,perform);
+   }
+   return normalPlane.withFence(purpose,perform);
+  },offerEnrollment:pending.store});
+ normalPlane=createNormalPlane({repository:controlRepo,expectedDatabase,scope,epoch,
+  targetRef:authorityConfig.effect.targetRef,principal:authorityConfig.effect.principal,
+  control:effect,readFloor:authority.readFloor,track:trackNormalEffect});
+ const privateControl={
+  initialize:async operationId=>{
+   if(!id(operationId))err('IAM_GREENFIELD_OPERATION_REQUIRED');
+   const local=await normalPlane.inspect();
+   if(local.initialized){
+    if(local.state==='QUARANTINED'||local.state==='MISSING')err('IAM_RECOVERY_CLOSED');
+    return {state:'LOCAL_ALREADY_INITIALIZED',head:local.head};
+   }
+   if(local.state!=='QUARANTINED')err('IAM_GREENFIELD_NOT_VIRGIN');
+   return effect.withFence({kind:'greenfield',operationId},async head=>{
+    const current=await authority.readFloor(head);assertVirginAuthority(current,ownerSubjects[0]);
+    return normalPlane.initialize({head,verifyVirgin:async c=>{await assertR1Inventory(c);return assertVirginTarget(c);}});
+   });
+  },
+  inspect:normalPlane.inspect,
+  open:normalPlane.open,close:normalPlane.close,reconcileOpen:normalPlane.reconcileOpen,
+  reconcileClose:normalPlane.reconcileClose,finishConfirmedClose:normalPlane.finishConfirmedClose,
+  listPending:pending.list,
+  submitPending:async offerId=>{
+   await normalPlane.assertClosed();
+   const offer=await pending.begin(offerId);
+   try{
+    await effect.withFence({kind:'request',path:'/_iam/r1/enroll/complete',operationId:offerId},async head=>{
+     await authority.readFloor(head);
+     await effect.offerEnrollment({...offer,purpose:'REGISTER'});
+     const e=Error('IAM_ENROLLMENT_PENDING');e.code='IAM_ENROLLMENT_PENDING';e.status=409;throw e;
+    });
+   }catch(e){if(e?.code!=='IAM_ENROLLMENT_PENDING')throw e;}
+   await pending.submitted(offerId);
+   return {state:'OFFER_SUBMITTED',offerId};
+  }
+ };
  const config=createStagingBackupConfig(env,{pool,budget});
  if(env.P22_BACKUP_PRIVATE_FOLDER_ID!=='1WwvrZWNmldIB6zQG67cVxdxH4B-_-_gc')err('IAM_MVP_BACKUP_DESTINATION');
  const mediaKey=secret(env.P22_DRIVE_VAULT_KEY);
- const legacySessionKey=secret(env.P22_GOOGLE_SESSION_KEY);
+ const legacySessionKey=null; // greenfield: no historical token key is required
  const applicationConfig={store:config.sourceStore,mediaKey,
   eventsEnabled:env.P22_ADMIN_EVENTS==='enabled',
   driveQuota:async()=> (await config.sourceStore()).storageQuota(),
@@ -240,5 +304,5 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  return createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,verifyStartup,
   runtime:{...runtime,environment:env.P22_ENVIRONMENT,googleAudience:env.P22_GOOGLE_WEB_AUDIENCE,
    ownerSubjects,legacySessionKey,allowNew:true},
-  applicationConfig,backupConfig:{...config,publishArchive,verifyArchive},releaseBinding:effect});
+  applicationConfig,backupConfig:{...config,publishArchive,verifyArchive},releaseBinding:effect,normalPlane,privateControl});
 }

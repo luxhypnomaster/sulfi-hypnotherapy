@@ -31,7 +31,7 @@ function validRef(r){
 export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
  const p=json(env,'P22_MVP_PROFILE_JSON');
  if(!exact(p,['version','database','scope','epoch','audience','endpoint','targetRef',
-  'readerSubject','machineSubject','machineAudience','buildPolicy','ratePolicies','javaPath','classpath','backupReceipt'])||
+  'readerSubject','machineSubject','machineAudience','buildPolicy','ratePolicies','javaPath','classpath'])||
   p.version!==1||p.database!==expectedDatabase||!id(p.scope)||!id(p.epoch)||!id(p.audience)||
   !id(p.targetRef)||!id(p.readerSubject)||!id(p.machineSubject)||p.readerSubject===p.machineSubject||
   typeof p.machineAudience!=='string'||!p.machineAudience||p.machineAudience.length>512||
@@ -41,8 +41,8 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
  const ownerSubjects=[...parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS)];
  if(ownerSubjects.length!==1||ownerSubjects.includes(p.readerSubject)||ownerSubjects.includes(p.machineSubject))
   fail('IAM_MVP_DISTINCT_IDENTITY_REQUIRED');
- // Retain the old profile field for shape compatibility only. The current
- // receipt is supplied by GAS7 under the authenticated startup claim.
+ // Future update/recovery receipts are supplied only by the explicit
+ // authenticated control-plane startup claim. Initial install has no archive.
  function validateReceipt(receipt){
  const now=Date.now();
  if(!exact(receipt,['version','targetRef','scope','epoch','folderId','backupId','reference','ledgerRef','readbackRef','rollbackRef','observedAt','validUntil'])||
@@ -80,7 +80,7 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
  }
  const config=createStagingBackupConfig(env,{pool});
  const sessionKey=secret(env.P22_IAM_R1_SESSION_KEY),rateKey=secret(env.P22_IAM_R1_RATE_KEY);
- const keys=[sessionKey,rateKey,secret(env.P22_GOOGLE_SESSION_KEY),config.key,config.ledger.key,secret(env.P22_DRIVE_VAULT_KEY)];
+ const keys=[sessionKey,rateKey,config.key,config.ledger.key,secret(env.P22_DRIVE_VAULT_KEY)];
  if(keys.some((k,i)=>keys.slice(0,i).some(other=>other.equals(k))))fail('IAM_MVP_DISTINCT_KEYS_REQUIRED');
  // Same private destination, encrypted object format, ACL and byte-range
  // checks as D1-P. No write permission for the GAS7 reader.

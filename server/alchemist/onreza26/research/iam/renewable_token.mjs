@@ -17,9 +17,10 @@ function validate(c){
  return c;
 }
 export class RenewableTokenCodec {
- constructor({key,legacyKey,environment,clock=()=>Math.floor(Date.now()/1000)}){
-  if(!Buffer.isBuffer(key)||key.length<32||!Buffer.isBuffer(legacyKey)||legacyKey.length<32||
-     key.equals(legacyKey)||!validId(environment))throw Error('IAM_DISTINCT_TOKEN_KEY_REQUIRED');
+ constructor({key,legacyKey=null,environment,clock=()=>Math.floor(Date.now()/1000)}){
+  if(!Buffer.isBuffer(key)||key.length<32||
+     legacyKey!==null&&(!Buffer.isBuffer(legacyKey)||legacyKey.length<32||key.equals(legacyKey))||
+     !validId(environment))throw Error('IAM_DISTINCT_TOKEN_KEY_REQUIRED');
   this.key=Buffer.from(key);this.issuer=issuer+':'+environment;
   this.audience=audience+':'+environment;this.clock=clock;
  }
