@@ -180,17 +180,20 @@ export async function deployMvp(api,{candidate,pinnedTarget,approval}){
   await api.checkpoint(result);return result;
  }
  // Only a real approved plan enables the existing authenticated initializer.
- // Never initialize authority/queue or P22 automatically.
+ // Only an explicitly approved initial-install adapter may bootstrap OWNER.
+ // No queue/P22 initialization or ordinary deployment genesis.
  const setup=await api.initialize(sid,did,n);
  if(setup?.state!=='CONFIGURED'||setup.sourceSha!==c.sourceSha||setup.profilePresent!==true||
     setup.noncePresent!==true||!['UNINITIALIZED','ACTIVE'].includes(setup.registryState))
   fail('MVP_PROVISION_READBACK_REQUIRED');
+ if(a.initializeOwner===true&&(setup.registryState!=='ACTIVE'||!['CREATED','ALREADY_ACTIVE'].includes(setup.genesis)))
+  fail('MVP_GENESIS_READBACK_REQUIRED');
  d=await api.readDeployment(sid,did);checkDep(d);
  if(d.versionNumber!==n)fail('MVP_DEPLOYMENT_CHANGED');
  const result={stage:'MVP_CONFIGURED_UNVERIFIED_RUNTIME',sourceSha:c.sourceSha,version:n,deploymentId:did,
    endpoint:d.endpoint,previousVersion:a.previousVersion,operational:false,
    configuration:{state:'CONFIGURED',...(setup.commissioningMode===undefined?{}:{commissioningMode:setup.commissioningMode}),registryState:setup.registryState,profilePresent:true,noncePresent:true,
-    bootstrapPresent:setup.bootstrapPresent===true,providerReadPresent:setup.providerReadPresent===true,
+    bootstrapPresent:setup.bootstrapPresent===true,...(a.initializeOwner===true?{genesis:setup.genesis}:{}),providerReadPresent:setup.providerReadPresent===true,
     providerWritePresent:setup.providerWritePresent===true}};
  await api.checkpoint(result);return result;
 }

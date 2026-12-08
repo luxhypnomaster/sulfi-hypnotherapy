@@ -7,6 +7,7 @@ import {deployMvp,sourceFingerprint} from '../../server/alchemist/coordinator/de
 import {verifiedDeployIdentity} from './deploy-identity.mjs';
 import {verifyPinnedTarget,freshPrivateAcl} from './deploy-target.mjs';
 import {readScriptAcl} from './script-acl.mjs';
+import {finishGreenfieldGenesis} from './greenfield-genesis.mjs';
 const run=promisify(execFile),sha=x=>createHash('sha256').update(x).digest('hex');
 const readiness=JSON.parse(readFileSync(new URL('../../server/alchemist/deployment-readiness.json',import.meta.url)));
 function abort(code){console.error(code);process.exit(78);}
@@ -23,6 +24,11 @@ if(process.env.GAS7_MVP_DEPLOY_APPROVAL){
 }
 if(gas7SourcePresent&&!gas7Approval)abort('GAS7_MVP_DEPLOY_APPROVAL_REQUIRED');
 if(!gas7SourcePresent&&gas7Approval)abort('GAS7_MVP_SOURCE_REQUIRED');
+// Opt-in only: no authority mutation on an ordinary deployment.
+const initializeOwner=gas7Approval?.initializeOwner===true;
+if(gas7Approval&&Object.hasOwn(gas7Approval,'initializeOwner')&&
+ (!initializeOwner||gas7Approval.provisioning?.plan?.profile?.mode!=='MVP_MANUAL'))
+ abort('GAS7_GENESIS_APPROVAL_REQUIRED');
 const temp=process.env.RUNNER_TEMP;if(!temp)abort('RUNNER_TEMP_REQUIRED');
 const tool=resolve(temp,'clasp-tool/node_modules/@google/clasp'),cli=resolve(temp,'clasp-tool/node_modules/.bin/clasp'),work=resolve(temp,'alchemist-deployment'),credential=resolve(temp,'alchemist.clasprc.json');
 mkdirSync(work,{recursive:true,mode:0o700});
@@ -57,13 +63,13 @@ try{
   // Typed plan contains non-secret fields only. Raw provider credentials stay
   // in memory in this trusted process, never in the generated source or evidence.
   const {deriveGas7Provisioning}=await import('../../server/alchemist/coordinator/mvp-private-bindings.mjs');
-  deriveGas7Provisioning(q.plan,config,sourceSha);
+  const derived=deriveGas7Provisioning(q.plan,config,sourceSha);
   for(const [kind,value,m] of [['read',q.providerReadKey,q.plan.providerRead],['write',q.providerWriteKey,q.plan.providerWrite]]){
    if(value!==null&&(typeof value!=='string'||!/^nrz_[A-Za-z0-9]{32}$/.test(value)||
       !m||sha(value)!==m.credentialSha256||m.validUntil<=Date.now()))throw Error('GAS7_PROVISION_PROVIDER_KEY_INVALID');
   }
   config.gas7ProvisioningDigest=sha(JSON.stringify(q.plan));
-  provisioning=q;
+  provisioning={...q,record:initializeOwner?derived.record:null};
   delete gas7Approval.provisioning; // never pass secret material to the deployment state machine
  }
  writeFileSync(join(work,'source','InitialConfig.js'),'var AlchemistInitialConfig='+JSON.stringify(config)+';\n',{mode:0o600});
@@ -205,13 +211,22 @@ try{
         provisioning.plan.providerRead!==null&&after.providerReadPresent!==true||
         provisioning.plan.providerWrite!==null&&after.providerWritePresent!==true)
        throw Error('GAS7_PROVISION_READBACK_UNKNOWN');
-      const observed=await call({phase:'inspect',plan:provisioning.plan});
+      let observed=await call({phase:'inspect',plan:provisioning.plan});
       if(observed.state!=='INSPECTED'||observed.commissioningMode!==mode||observed.complete!==true||observed.sourceConfigured!==true||observed.nonceMissing!==false||observed.profilePresent!==true||
         observed.registryState!==after.registryState||observed.bootstrapPresent!==after.bootstrapPresent||
         observed.providerReadPresent!==after.providerReadPresent||observed.providerWritePresent!==after.providerWritePresent)
        throw Error('GAS7_PROVISION_READBACK_UNKNOWN');
+      let genesis;
+      if(initializeOwner){
+       const finished=await finishGreenfieldGenesis({record:provisioning.record,
+        targetRef:provisioning.plan.profile.targetRef,observed,
+        bootstrap:parameters=>broker(d.endpoint,{version:1,operation:'gas7.bootstrap',parameters,credential:current.token}),
+        inspect:()=>call({phase:'inspect',plan:provisioning.plan})});
+       observed=finished.observed;genesis=finished.genesis;
+      }
       // Only allowlisted booleans and state reach restricted evidence.
       return {state:'CONFIGURED',sourceSha,commissioningMode:mode,registryState:observed.registryState,
+        ...(genesis===undefined?{}:{genesis}),
         profilePresent:true,noncePresent:true,bootstrapPresent:observed.bootstrapPresent===true,
         providerReadPresent:observed.providerReadPresent===true,providerWritePresent:observed.providerWritePresent===true};
     }
