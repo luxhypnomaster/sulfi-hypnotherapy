@@ -171,6 +171,43 @@ jobs:
             if grep -q '^application-debuggable' "$keydir/$edition-badging.txt"; then exit 1; fi
           done
           (cd "$out" && sha256sum master.apk client.apk > SHA256SUMS)
+      - name: Verify actual signed APK configuration and launcher resources
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess, zipfile
+          out = pathlib.Path(os.environ['RUNNER_TEMP']) / 'alchemic-release'
+          tools = pathlib.Path(os.environ['ANDROID_HOME']) / 'build-tools/36.0.0'
+          oauth = json.loads(pathlib.Path('appsource/server/alchemist/android-oauth-public.json').read_text())
+          p22_host = 'protocol22-staging-protokol22.onreza.app'
+          for edition in ('master', 'client'):
+              d = json.loads(os.environ[edition.upper() + '_DEFINES'])
+              apk = out / (edition + '.apk')
+              markers = (d['SULFI_ALCHEMIST_API'], oauth['webClientId'])
+              if str(d.get('SULFI_PROJECT22')).lower() == 'true':
+                  markers += (p22_host,)
+              with zipfile.ZipFile(apk) as z:
+                  names = z.namelist()
+                  assert len(names) == len(set(names)) and z.testzip() is None, 'APK_ZIP_INVALID'
+                  assert not any(n.startswith('/') or '..' in n.split('/') or re.search(r'\.(?:jks|keystore|p12)$|(?:^|/)\.env(?:$|\.)', n, re.I) for n in names), 'UNSAFE_ZIP_CONTENT'
+                  assert 'AndroidManifest.xml' in names and 'assets/flutter_assets/kernel_blob.bin' not in names, 'RELEASE_AOT_REQUIRED'
+                  libraries = sorted(n for n in names if re.fullmatch(r'lib/[^/]+/libapp\.so', n))
+                  assert 'lib/arm64-v8a/libapp.so' in libraries and 'lib/arm64-v8a/libflutter.so' in names, 'ARM64_AOT_REQUIRED'
+                  for name in libraries:
+                      data = z.read(name)
+                      assert all(v.encode() in data or v.encode('utf-16le') in data for v in markers), 'AOT_PUBLIC_CONFIG_MARKER_MISSING'
+              badging = subprocess.check_output([tools / 'aapt', 'dump', 'badging', apk], text=True)
+              assert re.search(r"^sdkVersion:'24'$", badging, re.M) and re.search(r"^targetSdkVersion:'36'$", badging, re.M), 'APK_SDK_MISMATCH'
+              assert 'application-debuggable' not in badging and 'application-testOnly' not in badging, 'UNSAFE_BUILD'
+              resources = subprocess.check_output([tools / 'aapt2', 'dump', 'resources', apk], text=True)
+              manifest = subprocess.check_output([tools / 'aapt2', 'dump', 'xmltree', '--file', 'AndroidManifest.xml', apk], text=True)
+              icon_name = 'ic_launcher_client' if edition == 'client' else 'ic_launcher'
+              icon = re.search(rf'\bresource\s+(0x[0-9a-fA-F]+)\s+(?:[^\s:]+:)?mipmap/{icon_name}\b', resources)
+              reference = re.search(r'\bA:\s+(?:http://schemas\.android\.com/apk/res/)?android:icon(?:\([^)]*\))?=@(0x[0-9a-fA-F]+)', manifest)
+              assert icon and reference and int(icon.group(1),16) == int(reference.group(1),16), 'APK_ICON_RESOURCE_DRIFT'
+              assert ('mipmap/ic_launcher_client' in resources) == (edition == 'client'), 'APK_ICON_EDITION_DRIFT'
+              assert not any(re.search(r'(?:debuggable|testOnly|usesCleartextTraffic)', line) and re.search(r'(?:0xffffffff|=true)', line) for line in manifest.splitlines()), 'UNSAFE_MANIFEST_FLAG'
+              print(edition + ': CRC/AOT/public config markers/SDK/icon resource PASS; runtime auth NOT_RUN')
+          PY
       - name: Deliver verified signed APK pair
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
