@@ -715,10 +715,11 @@ class DiaryController extends ChangeNotifier {
     error = null;
     notifyListeners();
     try {
-      await pauseReaders();
       if (r1) {
         await beforeAccountLogout?.call();
+        await pauseReaders();
       } else {
+        await pauseReaders();
         await identity?.signOut();
       }
     } catch (e) {

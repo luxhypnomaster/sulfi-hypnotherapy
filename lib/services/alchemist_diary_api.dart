@@ -66,7 +66,8 @@ class AlchemistDiaryApi extends DiaryApi {
   void setAccountLabel(String value) => _accountLabel = value;
   @override
   Future<void> loadLocalIdentityHint() async {
-    if (_hintLoaded || _subject != null) return;
+    // A previous GAS-only local hint cannot establish an R1 account.
+    if (usesR1Identity || _hintLoaded || _subject != null) return;
     final generation = _accountGeneration;
     final disabled = await db.query(
       'app_settings',

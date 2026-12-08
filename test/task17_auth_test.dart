@@ -6,6 +6,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
+import 'package:sulfi_hypnotherapy/services/p22_native_credentials.dart';
 import 'package:sulfi_hypnotherapy/data/diary_repository.dart';
 import 'package:sulfi_hypnotherapy/models/diary_entry.dart';
 import 'package:sulfi_hypnotherapy/services/alchemist_diary_api.dart';
@@ -265,6 +267,60 @@ void main() {
       await f.close();
     }
   });
+
+  test('APK31 direct R1 identity requires no GAS whoami or old Google SDK; cancellation is retryable', () async {
+    const edition = String.fromEnvironment('SULFI_EDITION');
+    final product = edition == 'client' ? 'CLIENT' : 'MASTER';
+    final role = edition == 'client' ? 'CLIENT' : 'OWNER';
+    final f = await Fixture15.open();
+    final sdk = Restore16b();
+    var opens = 0, gasCalls = 0;
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(P22NativeCredentials.channel, (call) async {
+      expect(call.method, 'openIdentity');
+      expect(call.arguments['owner'], '');
+      expect(call.arguments['product'], product);
+      opens++;
+      if (call.arguments['interactive'] != true) {
+        throw PlatformException(code:'IAM_R1_INTERACTIVE_REQUIRED');
+      }
+      if (opens == 2) throw PlatformException(code:'IAM_R1_GOOGLE_CANCELED');
+      return {'subject':'server-verified-subject','role':role,'product':product,
+        'expiresAt':DateTime.now().add(const Duration(minutes:4)).millisecondsSinceEpoch};
+    });
+    final api = AlchemistDiaryApi(
+      endpoint16b,
+      capsules:f.c.capsules!,
+      media:DiaryMediaStore(Directory('${f.root.path}/media'),
+        pick:(_) async => null,probe:(_) async => null),
+      usesR1Identity:true,
+      connection:(_,_,_,_) async {
+        gasCalls++;
+        throw StateError('GAS must not be used by R1 login');
+      },
+    );
+    final d = DiaryController(DiaryRepository(f.db),api:api,identity:sdk,
+      policy:f.c.policy,authorRepository:DiaryAuthorRepository(f.db));
+    try {
+      await d.restoreSignIn();
+      expect(d.authenticated,false);
+      expect(await d.shouldOfferInitialSignIn(),true);
+      await expectLater(d.signInAuthor(interactive:true),throwsA(isA<DiaryApiException>()));
+      expect(d.authorBusy,false);
+      await d.signInAuthor(interactive:true);
+      expect(d.authenticated,true);
+      expect(api.verifiedRole,edition=='client'?'CLIENT':'MASTER');
+      expect(api.readerScope,startsWith('account:'));
+      expect(sdk.interactive,0);
+      expect(sdk.restores,0);
+      expect(gasCalls,0);
+      await expectLater(api.verifiedIdentityToken(),throwsA(isA<DiaryApiException>()));
+    } finally {
+      messenger.setMockMethodCallHandler(P22NativeCredentials.channel,null);
+      d.dispose();
+      await f.close();
+    }
+  }, skip: !const {'master','client'}.contains(String.fromEnvironment('SULFI_EDITION')));
 
   test(
     '17 G0 trace opt-in, bounded TTL, safe codes and explicit redacted export',
