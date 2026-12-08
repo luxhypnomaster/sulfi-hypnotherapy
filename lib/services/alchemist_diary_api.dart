@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 
 import 'diary_identity.dart';
+import 'p22_native_credentials.dart';
 import 'alchemist_errors.dart';
 
 import 'package:sqflite/sqflite.dart';
@@ -31,18 +32,23 @@ class AlchemistDiaryApi extends DiaryApi {
     required this.capsules,
     required this.media,
     this.connection,
+    this.usesR1Identity = false,
     DateTime Function()? clock,
   }) : clock = clock ?? DateTime.now;
   final CapsuleService capsules;
   final DiaryMediaStore media;
   final DiaryRequest? connection;
+  @override
+  final bool usesR1Identity;
+  bool _r1Verified = false;
   Future<File> Function(Map<String, dynamic>, String?)? downloadInBackground;
   Future<void> Function(String)? enqueueReaderSync;
   String? _token;
   bool _identityRejected = false;
   @override
   void rejectIdentity() {
-    _identityRejected = true;
+    // Failure of an unrelated legacy GAS request is not a P22 revocation.
+    if (!usesR1Identity) _identityRejected = true;
   }
 
   Future<void> Function(DiaryEntry)? beforePublication;
@@ -129,6 +135,7 @@ class AlchemistDiaryApi extends DiaryApi {
         )) {
       return true;
     }
+    if (usesR1Identity) return _openR1(interactive: false);
     await loadLocalIdentityHint();
     final identity = _identity;
     if (identity is! RestorableDiaryIdentity) return false;
@@ -155,10 +162,52 @@ class AlchemistDiaryApi extends DiaryApi {
     return true;
   }
 
-  Future<bool> _forceRefresh() => _singleRefresh(force: true);
+  Future<bool> _openR1({required bool interactive}) async {
+    final generation = _accountGeneration;
+    final result = await P22NativeCredentials(base.toString())
+        .openIdentity(interactive: interactive);
+    if (generation != _accountGeneration) {
+      throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+    }
+    if (result == null) return false;
+    final until = DateTime.fromMillisecondsSinceEpoch(result.expiresAt, isUtc: true);
+    if (!until.isAfter(clock().toUtc()) ||
+        (_subject != null && _subject != result.subject)) {
+      throw AlchemistFailure.server(401, 'ACCOUNT_CHANGED');
+    }
+    // Only the P22 actor checked against the current external authority can
+    // grant the local OWNER workspace. Never feed an R1 bearer to GAS.
+    _subject = result.subject;
+    _verifiedRole = result.role == 'OWNER' ? 'MASTER' : 'CLIENT';
+    _identityExpiresAt = until;
+    _identityRejected = false;
+    _r1Verified = true;
+    _localScope = readerScope;
+    _localRole = _verifiedRole;
+    _hintLoaded = true;
+    return true;
+  }
+
+  @override
+  Future<bool> signInR1() async {
+    if (!usesR1Identity) return false;
+    final active = _refreshing;
+    if (active != null) {
+      try { await active; } catch (_) { /* explicit retry */ }
+    }
+    if (readerAuthenticated) return true;
+    return _openR1(interactive: true);
+  }
+
+  Future<bool> _forceRefresh() => usesR1Identity
+      ? Future.value(false) : _singleRefresh(force: true);
   @override
   Future<void> refreshIdentity() async {
-    await verifiedIdentityToken();
+    if (usesR1Identity) {
+      if (!await restoreIdentity()) throw AlchemistFailure.server(401,'AUTH_REQUIRED');
+    } else {
+      await verifiedIdentityToken();
+    }
   }
 
   @override
@@ -173,10 +222,14 @@ class AlchemistDiaryApi extends DiaryApi {
   @override
   bool get readerAuthenticated =>
       !_identityRejected &&
-      _token != null &&
+      (usesR1Identity ? _r1Verified : _token != null) &&
       (_identityExpiresAt?.isAfter(clock().toUtc()) ?? false);
   @override
   Future<String?> verifiedIdentityToken() async {
+    if (usesR1Identity) {
+      // Legacy GAS diary/media operations have no approved R1 binding.
+      throw AlchemistFailure.server(403,'GAS_LEGACY_IDENTITY_UNBOUND');
+    }
     if (_identityExpiresAt == null ||
         !_identityExpiresAt!.isAfter(
           clock().toUtc().add(const Duration(minutes: 1)),
@@ -214,6 +267,7 @@ class AlchemistDiaryApi extends DiaryApi {
           _localScope != null);
   @override
   Future<void> authenticateReader(String token) async {
+    if (usesR1Identity) throw AlchemistFailure.server(403,'GAS_LEGACY_IDENTITY_UNBOUND');
     await _verifyIdentity(token);
   }
 
@@ -323,6 +377,7 @@ class AlchemistDiaryApi extends DiaryApi {
     _accountGeneration++;
     _refreshing = null;
     _token = null;
+    _r1Verified = false;
     _identityRejected = false;
     _subject = null;
     _localScope = null;

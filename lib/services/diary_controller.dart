@@ -507,7 +507,7 @@ class DiaryController extends ChangeNotifier {
       }
       policy?.applyVerifiedServerRole(api!.verifiedRole);
       _localAuthor = api!.verifiedRole == 'MASTER';
-      final token = await api!.verifiedIdentityToken();
+      final token = api!.usesR1Identity ? null : await api!.verifiedIdentityToken();
       if (generation != _authGeneration) return;
       _session = _localAuthor && token != null
           ? DiaryAuthorSession.verified(token, api!.identityExpiresAt!)
@@ -552,7 +552,9 @@ class DiaryController extends ChangeNotifier {
       policy?.applyVerifiedServerRole(null);
       drafts = [];
     }
-    await beforeAccountLogout?.call();
+    // R1 first entry or retry must not revoke the pending native family.
+    // Switching accounts uses the existing explicit logout path.
+    if (!(api?.usesR1Identity ?? false)) await beforeAccountLogout?.call();
     onAccountLogout?.call();
     published = published
         .where(
@@ -566,6 +568,21 @@ class DiaryController extends ChangeNotifier {
     if (!(api?.supportsServerIdentity ?? false)) _session = null;
     notifyListeners();
     try {
+      if (api?.usesR1Identity ?? false) {
+        if (!await api!.signInR1()) {
+          throw const DiaryApiException('Protocol22 R1: требуется вход через Google', DiaryFailure.authorization);
+        }
+        if (generation != _authGeneration) return;
+        policy?.applyVerifiedServerRole(api!.verifiedRole);
+        _localAuthor = api!.verifiedRole == 'MASTER';
+        _session = null;
+        await repository.database.insert('app_settings', {
+          'name': 'alchemist_restore_disabled', 'value': '0',
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        if (generation != _authGeneration) return;
+        await load();
+        return;
+      }
       final result = await identity!.signIn();
       if (generation != _authGeneration) return;
       if (api?.supportsServerIdentity ?? false) {
@@ -630,6 +647,11 @@ class DiaryController extends ChangeNotifier {
   }
 
   Future<void> verifyGoogleRights() async {
+    if (api?.usesR1Identity ?? false) {
+      await api!.refreshIdentity();
+      policy?.applyVerifiedServerRole(api!.verifiedRole);
+      return;
+    }
     final token = await api?.verifiedIdentityToken();
     if (token == null) {
       throw const DiaryApiException(
@@ -646,7 +668,7 @@ class DiaryController extends ChangeNotifier {
 
   Future<void> switchGoogleAccount() async {
     await logout();
-    await signInAuthor();
+    await signInAuthor(interactive: true);
   }
 
   Future<void> pauseReaders() async {

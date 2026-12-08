@@ -36,7 +36,7 @@ class NativeTransferBridge {
       r1ExpiresAt = session.expiresAt;
       // Preserve an already verified GAS session for unrelated legacy jobs,
       // but never restore it as a prerequisite to R1 background work.
-      if (identity.readerAuthenticated &&
+      if (!identity.usesR1Identity && identity.readerAuthenticated &&
           identity.identityExpiresAt!.isAfter(DateTime.now().add(const Duration(minutes:1)))) {
         token = await identity.verifiedIdentityToken();
         legacyExpiresAt = identity.identityExpiresAt!.millisecondsSinceEpoch;

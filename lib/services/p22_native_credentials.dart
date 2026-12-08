@@ -24,13 +24,39 @@ class P22NativeCredentials implements P22R1Credentials {
     } on PlatformException catch(e) {
       final code=RegExp(r'^[A-Z][A-Z0-9_]{2,70}$').hasMatch(e.code)
           ? e.code : 'IAM_R1_UNAVAILABLE';
-      throw AlchemistFailure.server(
+      final failure=AlchemistFailure.server(
         const {'AUTH_REQUIRED','ACCOUNT_CHANGED','IAM_R1_DENIED',
           'IAM_R1_INTERACTIVE_REQUIRED','IAM_R1_LOGOUT_PENDING','IAM_ENROLLMENT_PENDING'}.contains(code)
           ? 401 : 503,code);
+      throw AlchemistFailure('Protocol22 R1: ${failure.message} (код: $code)',
+        failure.status,code,failure.kind,failure.retryable);
     } on MissingPluginException {
       throw AlchemistFailure.server(503,'IAM_R1_NATIVE_NOT_READY');
     }
+  }
+
+  // Foreground only: native selects the Google account using the existing
+  // nonce-bound enrollment and returns identity only after P22 admission.
+  Future<({String subject,String role,int expiresAt})?> openIdentity({required bool interactive}) async {
+    const edition=String.fromEnvironment('SULFI_EDITION');
+    final product=edition=='master'?'MASTER':edition=='client'?'CLIENT':null;
+    if(product==null)throw AlchemistFailure.server(503,'IAM_R1_PRODUCT_REQUIRED');
+    final Map? q;
+    try {
+      q=await _invoke<Map>('openIdentity',{
+        ..._binding('',0,product),'interactive':interactive,'minValidityMs':5000,
+      });
+    } on AlchemistFailure catch(e) {
+      if(!interactive && e.code=='IAM_R1_INTERACTIVE_REQUIRED')return null;
+      rethrow;
+    }
+    if(q==null||q['product']!=product||q['subject'] is! String||
+        !RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(q['subject'] as String)||
+        !const {'OWNER','ADMIN','CLIENT'}.contains(q['role'])||
+        (product=='CLIENT'&&q['role']!='CLIENT')||q['expiresAt'] is! int) {
+      throw AlchemistFailure.server(503,'IAM_R1_IDENTITY_MISMATCH');
+    }
+    return (subject:q['subject'] as String,role:q['role'] as String,expiresAt:q['expiresAt'] as int);
   }
 
   @override

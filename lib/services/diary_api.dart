@@ -79,6 +79,8 @@ class DiaryApi {
   String? get queueError => null;
   bool get supportsAdvancedPublication => false;
   bool get supportsServerIdentity => false;
+  bool get usesR1Identity => false;
+  Future<bool> signInR1() async => false;
   String? get verifiedRole => null;
   bool get readerAuthenticated => false;
   DateTime? get identityExpiresAt => null;

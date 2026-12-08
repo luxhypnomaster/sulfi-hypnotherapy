@@ -59,7 +59,15 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
  };
  const catalog=new RenewableCatalogRepository(repository,{ownerSubjects,assertCurrentBuildPolicy,clock,
   assertExternalGrant:mvpAuthority===null?null:binding=>mvpAuthority.assertGrant(binding)});
- const assertAccess=mvpAuthority===null?null:(c,s)=>catalog.actor(c,{sid:s.sid,sub:s.uid,iid:s.iid,rv:s.roleVersion,product:s.product});
+ const assertAccess=mvpAuthority===null?null:async(c,s)=>{
+  const actor=await catalog.actor(c,{sid:s.sid,sub:s.uid,iid:s.iid,rv:s.roleVersion,product:s.product});
+  const identities=(await c.query("SELECT subject FROM p22_stage26.identities WHERE uid=$1 AND issuer='https://accounts.google.com'",[actor.uid])).rows;
+  if(identities.length!==1||typeof identities[0].subject!=='string'||
+   !/^[A-Za-z0-9_-]{1,128}$/.test(identities[0].subject)||
+   !['OWNER','ADMIN','CLIENT'].includes(actor.role)||
+   actor.product==='CLIENT'&&actor.role!=='CLIENT')throw Error('IAM_R1_IDENTITY_MISMATCH');
+  return {subject:identities[0].subject,role:actor.role};
+ };
  const enrollment=new EnrollmentRepository(repository,{environment,audience,googleAudience,
   verifyGoogle,verifyAttestation,assertCurrentBuildPolicy,admitAttempt:guard('ENROLL'),allowNew,clock,
   resolveAdmission:mvpAuthority===null?null:binding=>mvpAuthority.admitEnrollment(binding),assertAccess,

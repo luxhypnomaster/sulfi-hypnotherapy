@@ -98,7 +98,7 @@ export class ResumeRepository {
    // Both the challenge consume and the new session commit atomically.
    const session=await insertBoundAccess(c,{uid:row.uid,iid:row.iid,product:row.product,familyId:row.family_id,
     roleVersion:row.role_version,installationGeneration:row.installation_generation,requestId:challengeId,now});
-   if(this.assertAccess!==null)await this.assertAccess(c,session);
+   if(this.assertAccess!==null)session.identity=await this.assertAccess(c,session);
    return session;
   });
  }

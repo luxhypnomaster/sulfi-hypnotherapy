@@ -220,7 +220,7 @@ export class EnrollmentRepository {
    await appendSecurityMutation(c,{eventType:ch.purpose==='REGISTER'?'INSTALLATION_REGISTERED':'INSTALLATION_LINKED',actorUid:uid,subjectUid:uid,iid:ch.iid,reasonCode:'GOOGLE_AND_KEY_PROOF'});
    const session=await insertBoundAccess(c,{uid,iid:ch.iid,product:ch.product,familyId,roleVersion:role.role_version,
     installationGeneration:installation.generation,requestId:challengeId,now});
-   if(this.assertAccess!==null)await this.assertAccess(c,session);
+   if(this.assertAccess!==null)session.identity=await this.assertAccess(c,session);
    return {familyId,session};
   });
  }

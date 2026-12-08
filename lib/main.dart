@@ -180,6 +180,7 @@ class _BootstrapState extends State<_Bootstrap> {
               Uri.parse(alchemistUrl),
               capsules: capsules,
               media: diaryMedia,
+              usesR1Identity: const bool.fromEnvironment('SULFI_P22_IAM_R1'),
             );
       if (newDiaryApi != null) {
         diaryMedia.remoteResolver = newDiaryApi.resolveMedia;

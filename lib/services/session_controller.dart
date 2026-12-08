@@ -804,7 +804,11 @@ class SessionController extends ChangeNotifier {
   Future<void> ensurePublicationIdentity() async {
     if (diary?.api?.supportsServerIdentity ?? false) {
       await diary!.restoreSignIn();
-      await diary!.api!.verifiedIdentityToken();
+      if (diary!.api!.usesR1Identity) {
+        await diary!.api!.refreshIdentity();
+      } else {
+        await diary!.api!.verifiedIdentityToken();
+      }
       policy.applyVerifiedServerRole(diary!.api!.verifiedRole);
       if (!diary!.api!.readerAuthenticated ||
           diary!.api!.verifiedRole != 'MASTER' ||

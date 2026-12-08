@@ -83,7 +83,7 @@ object R1Native {
     }
     private data class Binding(val owner: String, val product: String, val endpoint: String,
         val environment: String, val audience: String, val googleAudience: String, val minValidity: Long, val workerEpoch: String? = null)
-    private fun binding(c: Context, m: Map<*, *>, workerEpoch: String?): Binding {
+    private fun binding(c: Context, m: Map<*, *>, workerEpoch: String?, opening: Boolean = false): Binding {
         val b = Binding(m["owner"] as String,m["product"] as String,m["scopeEndpoint"] as String,
             m["environment"] as String,m["audience"] as String,m["googleAudience"] as String,
             (m["minValidityMs"] as? Number)?.toLong() ?: 0,workerEpoch)
@@ -92,7 +92,7 @@ object R1Native {
             "ru.sulfi.sulfi_hypnotherapy.clienttest" -> "CLIENT"
             else -> throw Fault("IAM_R1_PRODUCT_REQUIRED")
         }
-        demand(b.owner.matches(hashPattern) && b.product == actual &&
+        demand((b.owner.matches(hashPattern) || opening && b.owner.isEmpty()) && b.product == actual &&
             b.endpoint.matches(Regex("^https://script\\.google\\.com/macros/s/[\\w-]+/exec$")) &&
             b.environment.matches(id) && b.audience.matches(id) &&
             b.googleAudience.matches(Regex("^[A-Za-z0-9_-]+\\.apps\\.googleusercontent\\.com$")) &&
@@ -212,14 +212,20 @@ object R1Native {
     private fun fields(q: JSONObject,vararg names: String): List<Any?> =
         names.map { demand(q.has(it)); if(q.isNull(it)) null else q.get(it) }
     private fun derived(label: String,t: List<Any?>) = url(sha(bytes(array(listOf(label)+t))))
+    private fun ownerFor(b: Binding,sub: String): String {
+        demand(sub.matches(id))
+        val scope="account:"+hex(sha(bytes("alchemist:"+b.endpoint+":"+sub)))
+        return hex(sha(bytes(b.endpoint+"|"+scope)))
+    }
     private fun checkGoogle(token: String,b: Binding,nonce: String) {
         // Local account fence only. Google signature and claims are independently
         // verified by the server before issuance of R1 authority.
         val q=jwt(token);val sub=q.getString("sub")
         demand(sub.matches(id) && q.getString("aud")==b.googleAudience && q.getString("nonce")==nonce &&
             q.getLong("exp")>now() && q.getBoolean("email_verified"))
-        val scope="account:"+hex(sha(bytes("alchemist:"+b.endpoint+":"+sub)))
-        demand(hex(sha(bytes(b.endpoint+"|"+scope)))==b.owner,"ACCOUNT_CHANGED")
+        // An empty owner is permitted only during foreground first enrollment.
+        // This is a local routing hint, never a verified identity or grant.
+        demand(b.owner.isEmpty() || ownerFor(b,sub)==b.owner,"ACCOUNT_CHANGED")
     }
     private fun google(activity: Activity?,b: Binding,nonce: String,g: Long): String {
         val a=activity ?: throw Fault("IAM_R1_INTERACTIVE_REQUIRED")
@@ -261,7 +267,14 @@ object R1Native {
             t.getString("aud")=="protocol22-iam-r1:"+b.environment && t.getString("sid").matches(id) &&
             t.getLong("exp")*1000==exp && exp>System.currentTimeMillis()+b.minValidity &&
             exp<=System.currentTimeMillis()+301000)
-        return obj("token" to token,"uid" to actualUid,"installationId" to iid,"product" to b.product,"expiresAt" to exp)
+        val result=obj("token" to token,"uid" to actualUid,"installationId" to iid,"product" to b.product,"expiresAt" to exp)
+        q.optJSONObject("identity")?.let { identity ->
+            val sub=identity.getString("subject");val role=identity.getString("role")
+            demand(ownerFor(b,sub)==b.owner && role in setOf("OWNER","ADMIN","CLIENT") &&
+                (b.product!="CLIENT" || role=="CLIENT"),"IAM_R1_IDENTITY_MISMATCH")
+            result.put("subject",sub).put("role",role)
+        }
+        return result
     }
     private fun bindStored(state: JSONObject,b: Binding) {
         demand(state.getString("product")==b.product && state.getString("environment")==b.environment &&
@@ -288,10 +301,20 @@ object R1Native {
         return result(post("resume/complete",obj("familyId" to family,"challengeId" to q.getString("challengeId"),
             "secret" to secret,"signature" to sign(iid,transcript))),b,iid,q.getString("uid"))
     }
-    private fun restore(c: Context,a: Activity?,b: Binding,g: Long,worker: Boolean,store: Store): JSONObject {
+    private fun restore(c: Context,a: Activity?,initial: Binding,g: Long,worker: Boolean,store: Store): JSONObject {
+        var b=initial
         checkFence(c,b,g,worker)
         val old=store.load()
         if(old!=null)bindStored(old,b)
+        if(b.owner.isEmpty()){
+            demand(!worker,"IAM_R1_INTERACTIVE_REQUIRED")
+            val bound=old?.optJSONObject("family")?.optString("owner")
+                ?: old?.optString("pendingOwner").orEmpty()
+            if(bound.isNotEmpty()){
+                demand(bound.matches(hashPattern),"IAM_R1_IDENTITY_MISMATCH")
+                b=b.copy(owner=bound)
+            }
+        }
         demand(old?.optBoolean("logoutPending")!=true,"IAM_R1_LOGOUT_PENDING")
         if(old!=null && old.optJSONObject("family")!=null){
             val f=active(old,b)
@@ -321,6 +344,7 @@ object R1Native {
         val nonce=derived("P22_GOOGLE_NONCE_V1",t);val attNonce=derived("P22_ANDROID_ATTESTATION_V1",t)
         demand(q.getString("googleNonce")==nonce && q.getString("attestationNonce")==attNonce)
         val token=google(a,b,nonce,g)
+        if(b.owner.isEmpty())b=b.copy(owner=ownerFor(b,jwt(token).getString("sub")))
         checkFence(c,b,g,worker)
         if(purpose=="REGISTER")registerKey(iid,opaque(attNonce))
         val chain=keys().getCertificateChain(alias(iid)) ?: throw Fault("IAM_R1_KEY_UNAVAILABLE")
@@ -449,8 +473,19 @@ object R1Native {
                         if(call.method=="revoke"){
                             demand(!worker,"IAM_R1_INTERACTIVE_REQUIRED");logout(c,g,store)
                         }else{
-                            val m=call.arguments as Map<*, *>;val b=binding(c,m,workerEpoch)
+                            val m=call.arguments as Map<*, *>
+                            val opening=call.method=="openIdentity"
+                            if(opening)demand(!worker,"IAM_R1_INTERACTIVE_REQUIRED")
+                            val b=binding(c,m,workerEpoch,opening)
                             when(call.method){
+                                "openIdentity"->{
+                                    val interactive=m["interactive"]==true
+                                    if(interactive && store.load()?.optBoolean("logoutPending")==true)
+                                        demand(logout(c,g,store)=="REMOTE_CONFIRMED","IAM_R1_LOGOUT_PENDING")
+                                    val q=restore(c,if(interactive)a else null,b,g,false,store)
+                                    demand(q.has("subject") && q.has("role"),"IAM_R1_IDENTITY_MISMATCH")
+                                    listOf("subject","role","product","expiresAt").associateWith{q.get(it)}
+                                }
                                 "restore"->restore(c,a,b,g,worker,store).let{q->
                                     listOf("token","uid","installationId","product","expiresAt").associateWith{q.get(it)}
                                 }
