@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: alchemist-production
+  cancel-in-progress: false
 jobs:
   inspect:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'luxhypnomaster/sulfi-hypnotherapy'
@@ -17,10 +20,11 @@ jobs:
           node-version: '22'
       - name: Install pinned clasp before loading credentials
         run: npm install --prefix "$RUNNER_TEMP/clasp-tool" --ignore-scripts --no-audit --no-fund @google/clasp@3.4.1
-      - name: Inspect existing server with repository secret (no deploy)
+      - name: Inspect existing server and G2 rollback readback (no deploy)
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
           ALCHEMIST_API: ${{ vars.SULFI_ALCHEMIST_API }}
+          GOOGLE_WEB_CLIENT_ID: ${{ vars.SULFI_GOOGLE_WEB_CLIENT_ID }}
         run: node scripts/alchemist/authorization-status.mjs
       - name: Save sanitized status only (also retained in fixed-schema log)
         continue-on-error: true
