@@ -19,13 +19,42 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
   readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings,
   nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,clock=()=>Date.now()}){
-  if(profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
+  const ownerOnly=profile?.mode==='MVP_OWNER_ONLY';
+  if(!ownerOnly&&profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
     profile.authority?.parentId!==parentId||typeof verifyMachineIdentity!=='function'||
-    typeof readProviderCredential!=='function'||typeof admitProviderRead!=='function'||
+    typeof admitBootstrap!=='function'||!ownerOnly&&(typeof readProviderCredential!=='function'||typeof admitProviderRead!=='function')||
     typeof clock!=='function')fail('GAS7_BINDING_REQUIRED');
   const codec=createR1AuthorityCodec({ownerSubject:profile.authority.ownerSubject});
   const canonical=x=>JSON.stringify(x);
   const effect=createGas7EffectState({storePort,scope:profile.authority.scope,epoch:profile.authority.epoch,targetRef:profile.targetRef});
+  function admitGenesis(record,proof){
+    if(admitBootstrap(record,proof)!==true)return false;
+    // Same virgin fence and authority lock for both commissioning modes.
+    if(storePort.get('gas7.iam.effect.v1')===null)effect.initialize();
+    else{const s=effect.read();if(s.active!==null||s.last!==null||s.startup!==null||s.startupLast!==null)
+      fail('COMMON_EFFECT_BOOTSTRAP_NOT_VIRGIN');}
+    return true;
+  }
+  if(ownerOnly){
+    // No device proof, enrollment, observer, provider, queue or recovery
+    // runtime is constructed before the separately sealed full profile.
+    const authority=createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,
+      profile:profile.authority,normalizeAuthority:codec.normalizeAuthority,
+      admitBootstrap:admitGenesis,admitMutation:()=>false});
+    const denied=()=>({ok:false,status:403,error:{code:'GAS7_OPERATION_DENIED'}});
+    const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.prototype.hasOwnProperty.call(v,x));
+    function dispatch(request){
+      if(request?.version!==1||request.operation!=='gas7.bootstrap'||
+        typeof request.credential!=='string'||request.credential.length<1||request.credential.length>32768||
+        Object.keys(request).some(k=>!['version','operation','credential','parameters','traceId'].includes(k))||
+        ('traceId' in request&&(typeof request.traceId!=='string'||!/^[a-f0-9]{32}$/.test(request.traceId)))||
+        !exact(request.parameters,['targetRef','record'])||request.parameters.targetRef!==profile.targetRef)return denied();
+      try{return {ok:true,status:200,result:authority.initialize(request.parameters.record,{credential:request.credential})};}
+      catch(e){return e?.message==='AUTHORITY_ALREADY_INITIALIZED'?
+        {ok:false,status:409,error:{code:'GAS7_STATE_CONFLICT'}}:unavailable();}
+    }
+    return Object.freeze({status:denied,dispatch});
+  }
   const proofPort=createGas7MasterProof({storePort,environment:profile.r1Environment,audience:profile.r1Audience,
     googleAudience:profile.googleAudience,primitives:proofPrimitives,verifyGoogle,clock});
   const action=(operation,request)=>({operation,request});
@@ -173,14 +202,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     return plan.changed&&canonical(plan.authority)===canonical(next.authority);
   }
   const authority=createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,
-    profile:profile.authority,normalizeAuthority:codec.normalizeAuthority,admitBootstrap:(record,proof)=>{
-      if(admitBootstrap(record,proof)!==true)return false;
-      // This callback runs under the virgin Docs authority lock. Initialize
-      // the common fence before publishing ACTIVE; no separate partial-open window.
-      if(storePort.get('gas7.iam.effect.v1')===null)effect.initialize();
-      else{const s=effect.read();if(s.active!==null||s.last!==null)fail('COMMON_EFFECT_BOOTSTRAP_NOT_VIRGIN');}
-      return true;
-    },admitMutation,afterMutation:(old,next,proof,receipt)=>{
+    profile:profile.authority,normalizeAuthority:codec.normalizeAuthority,admitBootstrap:admitGenesis,admitMutation,afterMutation:(old,next,proof,receipt)=>{
       if(proof?.kind!=='FIRST_OWNER_DEVICE')return;
       if(receipt.operationId!==proof.claim.operationId||receipt.digest!==next.digest||
         next.record.previous!==old.digest)fail('AUTHORITY_ENROLLMENT_WRITE_UNKNOWN');

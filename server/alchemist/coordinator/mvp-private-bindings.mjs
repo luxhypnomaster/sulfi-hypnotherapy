@@ -15,7 +15,7 @@ const scriptId='1810esAOGDfsUf6EYdT9y7uY5_v0dzBmb5YSfwPZkxtZJsKw_ByEre0Vc';
 // The existing deploy approval pins this typed, non-secret plan by digest.
 // No arbitrary property names, owner identity, or credentials in the plan.
 const profileKey='gas7.mvp.profile.v1',bootstrapKey='gas7.mvp.bootstrap.v1',seedKey='gas7.mvp.nonceSeed.v1';
-const provisionedKey=sourceSha=>'gas7.mvp.provisioned.'+sourceSha;
+const provisionedKey=(sourceSha,mode)=>'gas7.mvp.provisioned.'+sourceSha+(mode==='MVP_OWNER_ONLY'?'.owner-only':'');
 const seed=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(v);
 const token=v=>typeof v==='string'&&/^nrz_[A-Za-z0-9]{32}$/.test(v);
 const shortId=x=>id(x)&&x.length<=128&&!['constructor','prototype','__proto__'].includes(x);
@@ -39,7 +39,16 @@ export function deriveGas7Provisioning(plan,config,sourceSha){
    !exact(plan,['ownerUid','genesisOperationId','verificationRef','profile','providerRead','providerWrite'])||
    ![plan.ownerUid,plan.genesisOperationId,plan.verificationRef].every(shortId))fail('GAS7_PROVISION_PLAN_INVALID');
  const p=plan.profile,a=p?.authority,v=p?.provider;
- if(!exact(p,['mode','authority','r1Environment','r1Audience','googleAudience','serverId','environment','targetRef','environmentId','effectMachineSubject','effectMachineAudience','provider'])||
+ const ownerOnly=p?.mode==='MVP_OWNER_ONLY';
+ if(ownerOnly){
+  // Exact account-only profile: no invented P22 identity, provider or grant.
+  if(!exact(p,['mode','authority','googleAudience','targetRef'])||
+    p.googleAudience!==config.androidWebAudience||!shortId(p.targetRef)||
+    !exact(a,['documentId','parentId','ownerPermissionId','readerPermissionId','scope','epoch','ownerSubject'])||
+    a.documentId!==documentId||a.parentId!==parentId||a.ownerSubject!==config.ownerSubject||
+    ![a.ownerPermissionId,a.scope,a.epoch].every(shortId)||a.readerPermissionId!==null||
+    plan.providerRead!==null||plan.providerWrite!==null)fail('GAS7_PROVISION_PROFILE_INVALID');
+ }else if(!exact(p,['mode','authority','r1Environment','r1Audience','googleAudience','serverId','environment','targetRef','environmentId','effectMachineSubject','effectMachineAudience','provider'])||
    p.mode!=='MVP_MANUAL'||p.googleAudience!==config.androidWebAudience||
    ![p.r1Environment,p.r1Audience,p.serverId,p.environment,p.targetRef,p.effectMachineSubject].every(shortId)||
    !safeText(p.effectMachineAudience)||p.effectMachineSubject===config.ownerSubject||
@@ -80,7 +89,11 @@ export function provisionGas7({storePort,sourceSha,initialConfig,parameters,insp
  return storePort.withLock(()=>{
   const get=storePort.get,set=storePort.set;
   const parse=k=>{const raw=get(k);if(raw===null)return null;try{return JSON.parse(raw);}catch{fail('GAS7_PROVISION_STATE_INVALID');}};
-  const old=parse(profileKey),next=derived.profile,sealKey=provisionedKey(sourceSha);
+  const old=parse(profileKey),next=derived.profile,mode=next.profile.mode;
+  const ownerOnly=mode==='MVP_OWNER_ONLY',sealKey=provisionedKey(sourceSha,mode);
+  const upgrading=old?.profile?.mode==='MVP_OWNER_ONLY'&&!ownerOnly;
+  const ownerOrigin=old!==null&&git(old.sourceSha)&&sha(get(provisionedKey(old.sourceSha,'MVP_OWNER_ONLY')));
+  if(ownerOnly&&get(provisionedKey(sourceSha,'MVP_MANUAL'))!==null)fail('GAS7_PROVISION_EXISTING_CONFLICT');
   const oldSeal=get(sealKey);
   if(oldSeal!==null&&oldSeal!==c.gas7ProvisioningDigest)fail('GAS7_PROVISION_EXISTING_CONFLICT');
   const legacy={ALCHEMIST_OWNER_SUB:c.ownerSubject,ALCHEMIST_OWNER_EMAIL:c.ownerEmail,
@@ -99,14 +112,22 @@ export function provisionGas7({storePort,sourceSha,initialConfig,parameters,insp
    // the actual Docs permissions. All other established target/identity
    // fields and existing credential metadata remain immutable.
    const before=old.profile,after=next.profile;
-   if(!before?.authority)fail('GAS7_PROVISION_EXISTING_CONFLICT');
-   // An older approved version may omit an already admitted reader;
-   // preserve it rather than revoking its real ACL on rollback/replay.
-   if(after.authority.readerPermissionId===null&&before.authority.readerPermissionId!==null)
-    after.authority.readerPermissionId=before.authority.readerPermissionId;
-   const expected={...before,authority:{...before.authority,readerPermissionId:
-      before.authority.readerPermissionId??after.authority.readerPermissionId}};
-   if(!same(expected,after))fail('GAS7_PROVISION_EXISTING_CONFLICT');
+   if(!before?.authority||ownerOnly&&before.mode!=='MVP_OWNER_ONLY'||
+      before.mode==='MVP_OWNER_ONLY'&&!ownerOrigin&&old.sourceSha!==sourceSha)
+    fail('GAS7_PROVISION_EXISTING_CONFLICT');
+   if(upgrading){
+    if(!ownerOrigin||before.googleAudience!==after.googleAudience||before.targetRef!==after.targetRef||
+       after.authority.readerPermissionId===null||
+       !same(before.authority,{...after.authority,readerPermissionId:null})||
+       old.providerRead!==null||old.providerWrite!==null)fail('GAS7_PROVISION_EXISTING_CONFLICT');
+   }else{
+    // Preserve the full-profile path and its monotonic reader addition.
+    if(after.authority.readerPermissionId===null&&before.authority.readerPermissionId!==null)
+     after.authority.readerPermissionId=before.authority.readerPermissionId;
+    const expected={...before,authority:{...before.authority,readerPermissionId:
+       before.authority.readerPermissionId??after.authority.readerPermissionId}};
+    if(!same(expected,after))fail('GAS7_PROVISION_EXISTING_CONFLICT');
+   }
    next.sourceSha=old.sourceSha; // provenance, not a per-version mutable lock
    for(const kind of ['providerRead','providerWrite']){
     if(old[kind]!==null){
@@ -122,13 +143,24 @@ export function provisionGas7({storePort,sourceSha,initialConfig,parameters,insp
    if(owners.length!==1||owners[0].uid!==plan.ownerUid||owners[0].subject!==c.ownerSubject||
      old===null)fail('GAS7_PROVISION_EXISTING_CONFLICT');
   }
-  const pin=parse(bootstrapKey);
-  if(registry.state==='UNINITIALIZED'){
-   const a=next.profile.authority;
-   const want={version:1,sourceSha:next.sourceSha,documentId,scope:a.scope,epoch:a.epoch,ownerSubject:c.ownerSubject,
+  const pin=parse(bootstrapKey),authority=next.profile.authority;
+  const want={version:1,sourceSha:next.sourceSha,documentId,scope:authority.scope,epoch:authority.epoch,ownerSubject:c.ownerSubject,
     recordDigest:storePort.sha256(JSON.stringify(derived.record)),verificationRef:plan.verificationRef};
+  if((upgrading||!ownerOnly&&ownerOrigin)&&registry.state!=='ACTIVE')fail('GAS7_PROVISION_GENESIS_REQUIRED');
+  if(registry.state==='UNINITIALIZED'){
    if(pin!==null&&!same(pin,want))fail('GAS7_PROVISION_EXISTING_CONFLICT');
    if(pin===null)writes.set(bootstrapKey,JSON.stringify(want));
+  }else if(ownerOnly||ownerOrigin){
+   if(!same(pin,want))fail('GAS7_PROVISION_EXISTING_CONFLICT');
+  }
+  if(ownerOnly||upgrading){
+   if(registry.state==='ACTIVE'&&!same(registry.record,derived.record))fail('GAS7_PROVISION_EXISTING_CONFLICT');
+   const virgin={version:1,scope:authority.scope,epoch:authority.epoch,targetRef:next.profile.targetRef,
+    active:null,last:null,startup:null,startupLast:null};
+   const actual=parse('gas7.iam.effect.v1');
+   const {startup,startupLast,...legacyVirgin}=virgin;
+   if(actual===null?registry.state==='ACTIVE':!same(actual,virgin)&&!same(actual,legacyVirgin))
+    fail('GAS7_PROVISION_EFFECT_NOT_VIRGIN');
   }
   const priorSeed=get(seedKey),nonceMissing=priorSeed===null;
   if(!nonceMissing&&!seed(priorSeed)||nonceMissing&&(registry.state!=='UNINITIALIZED'||
@@ -156,7 +188,7 @@ export function provisionGas7({storePort,sourceSha,initialConfig,parameters,insp
   // markers, source provenance and secrets for rollback.
   if(oldSeal===null)writes.set(sealKey,c.gas7ProvisioningDigest);
   if(apply)for(const [k,v] of writes){set(k,v);if(get(k)!==v)fail('GAS7_PROVISION_READBACK_UNKNOWN');}
-  return {state:apply?'CONFIGURED':'INSPECTED',sourceSha,registryState:registry.state,
+  return {state:apply?'CONFIGURED':'INSPECTED',sourceSha,commissioningMode:mode,registryState:registry.state,
     sourceConfigured:apply||oldSeal!==null,complete:apply||writes.size===0,
     nonceMissing:apply?false:nonceMissing,providerReadPresent:present.read,providerWritePresent:present.write,
     profilePresent:apply||old!==null,bootstrapPresent:apply&&registry.state==='UNINITIALIZED'||pin!==null};
@@ -166,19 +198,28 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  if(ScriptApp.getScriptId()!==scriptId||typeof sourceSha!=='string'||!/^[a-f0-9]{40}$/.test(sourceSha)||typeof verifyMachineIdentity!=='function'||
    [storePort?.get,storePort?.sha256,primitives?.verifyKey].some(f=>typeof f!=='function'))fail('GAS7_BINDING_REQUIRED');
  function property(name){const raw=storePort.get(name);if(raw===null)return null;try{return JSON.parse(raw);}catch{fail('GAS7_PRIVATE_CONFIG_INVALID');}}
- const c=property('gas7.mvp.profile.v1'),p=c?.profile,a=p?.authority;
+ const c=property('gas7.mvp.profile.v1'),p=c?.profile,a=p?.authority,ownerOnly=p?.mode==='MVP_OWNER_ONLY';
  const owner=storePort.get('ALCHEMIST_OWNER_SUB'),aud=storePort.get('ALCHEMIST_GOOGLE_WEB_CLIENT_ID');
  // Legacy packages retain exact original source binding. New packages
  // require their own completed authenticated initialization marker, rather
  // than overwriting the profile sourceSha needed by the previous version.
- const approvedSource=initialConfig?.gas7ProvisioningDigest===undefined?c?.sourceSha===sourceSha:
+ const approvedSource=initialConfig?.gas7ProvisioningDigest===undefined?!ownerOnly&&c?.sourceSha===sourceSha:
    initialConfig.sourceSha===sourceSha&&sha(initialConfig.gas7ProvisioningDigest)&&
-   storePort.get(provisionedKey(sourceSha))===initialConfig.gas7ProvisioningDigest;
+   storePort.get(provisionedKey(sourceSha,p?.mode))===initialConfig.gas7ProvisioningDigest;
  if(!exact(c,['version','sourceSha','profile','providerRead','providerWrite'])||c.version!==1||!git(c.sourceSha)||!approvedSource||
-    p?.mode!=='MVP_MANUAL'||!id(owner)||a?.ownerSubject!==owner||!aud||p.googleAudience!==aud||
+    !id(owner)||a?.ownerSubject!==owner||!aud||p.googleAudience!==aud||
     a.documentId!==documentId||a.parentId!==parentId||!id(a.ownerPermissionId)||
     !(a.readerPermissionId===null||id(a.readerPermissionId))||a.readerPermissionId===a.ownerPermissionId||
-    ![a.scope,a.epoch,p.r1Environment,p.r1Audience,p.serverId,p.environment,p.targetRef,p.effectMachineSubject].every(id)||
+    ![a.scope,a.epoch,p.targetRef].every(id))fail('GAS7_BINDING_REQUIRED');
+ if(ownerOnly){
+  if(!exact(p,['mode','authority','googleAudience','targetRef'])||
+    !exact(a,['documentId','parentId','ownerPermissionId','readerPermissionId','scope','epoch','ownerSubject'])||
+    a.readerPermissionId!==null||c.providerRead!==null||c.providerWrite!==null||
+    storePort.get('gas7.mvp.provider.read.v1')!==null||storePort.get('gas7.mvp.provider.write.v1')!==null||
+    !seed(storePort.get(seedKey)))fail('GAS7_BINDING_REQUIRED');
+  return Object.freeze({sourceSha,profile:p,admitBootstrap});
+ }
+ if(p.mode!=='MVP_MANUAL'||![p.r1Environment,p.r1Audience,p.serverId,p.environment,p.effectMachineSubject].every(id)||
     typeof p.effectMachineAudience!=='string'||!p.effectMachineAudience||p.effectMachineSubject===owner||
     !uuid(p.environmentId)||p.provider?.environmentId!==p.environmentId||!uuid(p.provider?.projectId)||
     !uuid(p.provider?.serviceId)||!uuid(p.provider?.sourceId))fail('GAS7_BINDING_REQUIRED');
@@ -206,6 +247,9 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
     credential?.token===k.token&&JSON.stringify(credential.permissions)===JSON.stringify(k.permissions);
  }
  function admitBootstrap(record,proof){
+  // A full profile reached through OWNER-only commissioning cannot ever
+  // authorize another genesis, even if the registry is unexpectedly empty.
+  if(!ownerOnly&&sha(storePort.get(provisionedKey(c.sourceSha,'MVP_OWNER_ONLY'))))return false;
   const pin=property('gas7.mvp.bootstrap.v1');
   if(!exact(pin,['version','sourceSha','documentId','scope','epoch','ownerSubject','recordDigest','verificationRef'])||
     pin.version!==1||pin.sourceSha!==c.sourceSha||pin.documentId!==documentId||pin.scope!==a.scope||pin.epoch!==a.epoch||

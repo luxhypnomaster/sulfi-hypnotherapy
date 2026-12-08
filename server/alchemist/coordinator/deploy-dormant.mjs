@@ -189,7 +189,7 @@ export async function deployMvp(api,{candidate,pinnedTarget,approval}){
  if(d.versionNumber!==n)fail('MVP_DEPLOYMENT_CHANGED');
  const result={stage:'MVP_CONFIGURED_UNVERIFIED_RUNTIME',sourceSha:c.sourceSha,version:n,deploymentId:did,
    endpoint:d.endpoint,previousVersion:a.previousVersion,operational:false,
-   configuration:{state:'CONFIGURED',registryState:setup.registryState,profilePresent:true,noncePresent:true,
+   configuration:{state:'CONFIGURED',...(setup.commissioningMode===undefined?{}:{commissioningMode:setup.commissioningMode}),registryState:setup.registryState,profilePresent:true,noncePresent:true,
     bootstrapPresent:setup.bootstrapPresent===true,providerReadPresent:setup.providerReadPresent===true,
     providerWritePresent:setup.providerWritePresent===true}};
  await api.checkpoint(result);return result;

@@ -190,27 +190,28 @@ try{
         throw Error('GAS7_PROVISION_'+(/^(GAS7_PROVISION_|AUTHORITY_)[A-Z_]{1,96}$/.test(r?.error?.code||'')?r.error.code:'BLOCKED'));
        return r.result;
       };
+      const mode=provisioning.plan.profile.mode;
       const before=await call({phase:'inspect',plan:provisioning.plan});
-      if(before.state!=='INSPECTED'||typeof before.nonceMissing!=='boolean'||
+      if(before.state!=='INSPECTED'||before.commissioningMode!==mode||typeof before.nonceMissing!=='boolean'||
          !['UNINITIALIZED','ACTIVE'].includes(before.registryState))throw Error('GAS7_PROVISION_INSPECTION_INVALID');
       // Only after authenticated absence readback; existing seed is never
       // retrieved, printed, replaced or persisted outside Script Properties.
       const nonceSeed=before.nonceMissing?randomBytes(32).toString('base64url'):null;
       const after=await call({phase:'apply',plan:provisioning.plan,nonceSeed,
          providerReadKey:provisioning.providerReadKey,providerWriteKey:provisioning.providerWriteKey});
-      if(after.state!=='CONFIGURED'||after.sourceConfigured!==true||after.nonceMissing!==false||after.profilePresent!==true||
+      if(after.state!=='CONFIGURED'||after.commissioningMode!==mode||after.sourceConfigured!==true||after.nonceMissing!==false||after.profilePresent!==true||
         after.registryState!==before.registryState||
         after.registryState==='UNINITIALIZED'&&after.bootstrapPresent!==true||
         provisioning.plan.providerRead!==null&&after.providerReadPresent!==true||
         provisioning.plan.providerWrite!==null&&after.providerWritePresent!==true)
        throw Error('GAS7_PROVISION_READBACK_UNKNOWN');
       const observed=await call({phase:'inspect',plan:provisioning.plan});
-      if(observed.state!=='INSPECTED'||observed.complete!==true||observed.sourceConfigured!==true||observed.nonceMissing!==false||observed.profilePresent!==true||
+      if(observed.state!=='INSPECTED'||observed.commissioningMode!==mode||observed.complete!==true||observed.sourceConfigured!==true||observed.nonceMissing!==false||observed.profilePresent!==true||
         observed.registryState!==after.registryState||observed.bootstrapPresent!==after.bootstrapPresent||
         observed.providerReadPresent!==after.providerReadPresent||observed.providerWritePresent!==after.providerWritePresent)
        throw Error('GAS7_PROVISION_READBACK_UNKNOWN');
       // Only allowlisted booleans and state reach restricted evidence.
-      return {state:'CONFIGURED',sourceSha,registryState:observed.registryState,
+      return {state:'CONFIGURED',sourceSha,commissioningMode:mode,registryState:observed.registryState,
         profilePresent:true,noncePresent:true,bootstrapPresent:observed.bootstrapPresent===true,
         providerReadPresent:observed.providerReadPresent===true,providerWritePresent:observed.providerWritePresent===true};
     }
