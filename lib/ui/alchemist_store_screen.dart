@@ -257,7 +257,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
       if (!mounted || choice == null || !sameIdentity()) return;
       if (choice['course']?['schemaVersion'] == 2) {
         await Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => Course22Screen(
-          controller:widget.controller,contentId:choice['contentId'],p22:true,
+          controller:widget.controller,contentId:choice!['contentId'],p22:true,
         )));
         return;
       }

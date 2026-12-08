@@ -56,7 +56,7 @@ class _Gas7PassiveObserverPanelState extends State<Gas7PassiveObserverPanel> {
     final observed = v?['observedAt']; final expiry = v?['validUntil'];
     final source = v?['source'];
     final fresh = observed is int && expiry is int && observed <= now && expiry > now && expiry - observed <= 3600000 && const ['PROVIDER','KV','MAINTENANCE'].contains(source);
-    final state = fresh ? v?['state'] : 'UNKNOWN';
+    final state = fresh ? (v?['state']) : 'UNKNOWN';
     final label = switch (state) {'HEALTHY' => 'Готовность подтверждена', 'RUNNING_UNVERIFIED' => 'Запущен, готовность не подтверждена', 'SLEEPING' => 'Штатный сон', 'RECOVERING' => 'Восстановление провайдером', 'FAILED' => 'Подтверждённый сбой', _ => 'Состояние неизвестно'};
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const Text('GAS7 · пассивный наблюдатель', style: TextStyle(fontWeight: FontWeight.bold)),
