@@ -96,9 +96,9 @@ jobs:
           temp.mkdir()
           oauth = json.loads((root / 'server/alchemist/android-oauth-public.json').read_text())
           assert oauth['signingSha256'].lower() == '0b7435682d27200e630d5837d40457fa64e905d8c43c4ea692c7e1a2d810afc6'
-          assert oauth['authorPackage'] in ('ru.sulfi.sulfi_hypnotherapy', 'ru.sulfi.sulfi_hypnotherapy.master')
-          assert oauth['clientPackage'] == 'ru.sulfi.sulfi_hypnotherapy.clienttest'
-          separate_master = oauth['authorPackage'] == 'ru.sulfi.sulfi_hypnotherapy.master'
+          pair = (oauth['authorPackage'], oauth['clientPackage'])
+          assert pair in (('ru.sulfi.sulfi_hypnotherapy', 'ru.sulfi.sulfi_hypnotherapy.clienttest'), ('ru.sulfi.sulfi_hypnotherapy.master', 'ru.sulfi.sulfi_hypnotherapy.clienttest'), ('com.alchemic.master', 'com.alchemic.client')), 'APK_PACKAGE_PAIR_MISMATCH'
+          separate_master = oauth['authorPackage'] in ('ru.sulfi.sulfi_hypnotherapy.master', 'com.alchemic.master')
           if separate_master:
               assert oauth['androidRegistrations'] == 'OWNER_CONFIRMED_SDK_LIVE_PENDING', 'NEW_MASTER_ANDROID_OAUTH_NOT_VERIFIED'
           configs = {}
@@ -211,7 +211,7 @@ jobs:
               badging = subprocess.check_output([tools / 'aapt', 'dump', 'badging', apk], text=True)
               assert re.search(r"^sdkVersion:'24'$", badging, re.M) and re.search(r"^targetSdkVersion:'36'$", badging, re.M), 'APK_SDK_MISMATCH'
               assert 'application-debuggable' not in badging and 'application-testOnly' not in badging, 'UNSAFE_BUILD'
-              if oauth['authorPackage'] == 'ru.sulfi.sulfi_hypnotherapy.master':
+              if oauth['authorPackage'] in ('ru.sulfi.sulfi_hypnotherapy.master', 'com.alchemic.master'):
                   expected_label = 'Алхимик — ' + edition.upper()
                   assert "application-label:'" + expected_label + "'" in badging, 'APK_EDITION_LABEL_DRIFT'
               resources = subprocess.check_output([tools / 'aapt2', 'dump', 'resources', apk], text=True)
