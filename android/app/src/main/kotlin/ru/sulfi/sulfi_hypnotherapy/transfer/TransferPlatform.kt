@@ -67,7 +67,7 @@ object TransferPlatform {
         val legacyExpires=(m["legacyExpiresAt"] as? Number)?.toLong()
         val legacyRole=m["legacyRole"] as? String
         if(r1){
-            require(c.packageName=="ru.sulfi.sulfi_hypnotherapy.clienttest" && !public && role=="CLIENT")
+            require(c.packageName=="com.alchemic.client" && !public && role=="CLIENT")
             require(if(token==null)legacyExpires==null && legacyRole==null else
                 token.length in 100..16384 && legacyExpires!=null &&
                 legacyExpires>System.currentTimeMillis() && legacyRole in listOf("MASTER","CLIENT"))
