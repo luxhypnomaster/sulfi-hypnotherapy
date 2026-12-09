@@ -6,7 +6,7 @@ import {deployCore,SERVER_NAME,OLD_SCRIPT} from './deploy-core.mjs';
 import {deployMvp,sourceFingerprint} from '../../server/alchemist/coordinator/deploy-dormant.mjs';
 import {verifiedDeployIdentity} from './deploy-identity.mjs';
 import {verifyPinnedTarget,freshPrivateAcl} from './deploy-target.mjs';
-import {readScriptAcl} from './script-acl.mjs';
+import {readScriptAcl,resolveRegistryPlan} from './script-acl.mjs';
 import {finishGreenfieldGenesis} from './greenfield-genesis.mjs';
 const run=promisify(execFile),sha=x=>createHash('sha256').update(x).digest('hex');
 const readiness=JSON.parse(readFileSync(new URL('../../server/alchemist/deployment-readiness.json',import.meta.url)));
@@ -29,6 +29,12 @@ const initializeOwner=gas7Approval?.initializeOwner===true;
 if(gas7Approval&&Object.hasOwn(gas7Approval,'initializeOwner')&&
  (!initializeOwner||gas7Approval.provisioning?.plan?.profile?.mode!=='MVP_MANUAL'))
  abort('GAS7_GENESIS_APPROVAL_REQUIRED');
+// Explicit opt-in in the existing protected approval, never inferred from missing inputs.
+const registryReadback=gas7Approval?.registryReadback===true;
+if(gas7Approval&&Object.hasOwn(gas7Approval,'registryReadback')&&
+ (!registryReadback||!initializeOwner||gas7Approval.provisioning?.plan?.profile?.mode!=='MVP_MANUAL'))
+ abort('GAS7_REGISTRY_APPROVAL_REQUIRED');
+if(registryReadback)delete gas7Approval.registryReadback;
 const temp=process.env.RUNNER_TEMP;if(!temp)abort('RUNNER_TEMP_REQUIRED');
 const tool=resolve(temp,'clasp-tool/node_modules/@google/clasp'),cli=resolve(temp,'clasp-tool/node_modules/.bin/clasp'),work=resolve(temp,'alchemist-deployment'),credential=resolve(temp,'alchemist.clasprc.json');
 mkdirSync(work,{recursive:true,mode:0o700});
@@ -60,6 +66,10 @@ try{
  if(gas7Approval&&gas7Approval.provisioning!=null){
   const q=gas7Approval.provisioning;
   if(Object.keys(q).sort().join(',')!=='plan,providerReadKey,providerWriteKey')throw Error('GAS7_PROVISION_PLAN_INVALID');
+  // Resolve only the fixed registry bindings using the already verified CI OWNER.
+  // The concrete plan still passes the original validator and exact digest seal.
+  if(registryReadback)q.plan=await resolveRegistryPlan(client,identity,q.plan);
+  if(registryReadback)checkpoint({stage:'REGISTRY_BINDINGS_VERIFIED'});
   // Typed plan contains non-secret fields only. Raw provider credentials stay
   // in memory in this trusted process, never in the generated source or evidence.
   const {deriveGas7Provisioning}=await import('../../server/alchemist/coordinator/mvp-private-bindings.mjs');
