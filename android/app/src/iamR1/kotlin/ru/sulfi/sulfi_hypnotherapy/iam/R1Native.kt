@@ -89,8 +89,8 @@ object R1Native {
             m["environment"] as String,m["audience"] as String,m["googleAudience"] as String,
             (m["minValidityMs"] as? Number)?.toLong() ?: 0,workerEpoch)
         val actual = when(c.packageName) {
-            "ru.sulfi.sulfi_hypnotherapy.master" -> "MASTER"
-            "ru.sulfi.sulfi_hypnotherapy.clienttest" -> "CLIENT"
+            "com.alchemic.master" -> "MASTER"
+            "com.alchemic.client" -> "CLIENT"
             else -> throw Fault("IAM_R1_PRODUCT_REQUIRED")
         }
         demand((b.owner.matches(hashPattern) || opening && b.owner.isEmpty()) && b.product == actual &&

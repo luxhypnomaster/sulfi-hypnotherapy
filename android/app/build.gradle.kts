@@ -40,8 +40,10 @@ android {
         // New MASTER is a separate installation; the legacy Sulfi package
         // and its data remain untouched. Existing isolated probes keep their IDs.
         val masterPackage = if (sulfiTransferProbe || sulfiAuth19)
-            "ru.sulfi.sulfi_hypnotherapy" else "ru.sulfi.sulfi_hypnotherapy.master"
-        applicationId = (if (sulfiClientTest) "ru.sulfi.sulfi_hypnotherapy.clienttest" else masterPackage) + (if (sulfiTransferProbe) ".transferprobe" else if (sulfiAuth19) ".auth19" else "")
+            "ru.sulfi.sulfi_hypnotherapy" else "com.alchemic.master"
+        val clientPackage = if (sulfiTransferProbe || sulfiAuth19)
+            "ru.sulfi.sulfi_hypnotherapy.clienttest" else "com.alchemic.client"
+        applicationId = (if (sulfiClientTest) clientPackage else masterPackage) + (if (sulfiTransferProbe) ".transferprobe" else if (sulfiAuth19) ".auth19" else "")
         manifestPlaceholders["sulfiAppLabel"] = if (sulfiClientTest) "Алхимик — CLIENT" else "Алхимик — MASTER"
         manifestPlaceholders["sulfiLauncherIcon"] = if (sulfiClientTest) "@mipmap/ic_launcher_client" else "@mipmap/ic_launcher"
         minSdk = 24
