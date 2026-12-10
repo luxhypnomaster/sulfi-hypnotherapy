@@ -330,7 +330,7 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
    if(receipt?.staffDenied){knownDenial=receipt.staffDenied;return;}
    if(!receipt||typeof receipt.changed!=='boolean'||receipt.uid!==q.request.uid||receipt.iid!==q.request.iid||
       receipt.roleVersion!==q.request.expectedRoleVersion||receipt.admissionScope!=='STAFF'||
-      receipt.operationId!==q.requestId||!hash(receipt.digest)||receipt.sequence!==before.sequence+(receipt.changed?1:0)||
+      (receipt.changed?receipt.operationId!==q.requestId:receipt.operationId!==undefined&&receipt.operationId!==q.requestId)||!hash(receipt.digest)||receipt.sequence!==before.sequence+(receipt.changed?1:0)||
       !receipt.changed&&receipt.digest!==before.digest||
       typeof receipt.trustRevision!=='string'||!/^[1-9][0-9]{0,18}$/.test(receipt.trustRevision)||
       BigInt(receipt.trustRevision)!==BigInt(q.request.expectedTrustRevision)+(receipt.changed?1n:0n))
