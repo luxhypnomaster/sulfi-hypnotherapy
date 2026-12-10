@@ -123,7 +123,7 @@ export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,do
 // SQL-evidence gateway or PENDING/READY register. Preserve actual SQL
 // recovery quarantine, exact R1 proof and existing private backup machinery.
 export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,
- verifyStartup,runtime,applicationConfig,backupConfig,releaseBinding=null,normalPlane,privateControl,firstStartOperationId=null}){
+ verifyStartup,runtime,applicationConfig,backupConfig,releaseBinding=null,normalPlane,privateControl,firstStartOperationId=null,staffAdmission=null}){
  if(!pool||typeof pool.connect!=='function'||!id(expectedDatabase)||!id(scope)||!id(epoch)||
   !runtime||!Array.isArray(runtime.ownerSubjects)||!runtime.ownerSubjects.length||
   !applicationConfig||!backupConfig||!privateControl||typeof normalPlane?.readiness!=='function'||
@@ -140,7 +140,7 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
  })};
  if(releaseBinding!==null&&[releaseBinding.releaseDraft,releaseBinding.publishReleaseArchive,releaseBinding.readStartupBackup].some(f=>typeof f!=='function'))err('IAM_RELEASE_BINDING_REQUIRED');
  const strict=createStrictIamHandler({...runtime,clock,repository,
-  rolePublication:null,mvpAuthority:authority,
+  rolePublication:null,mvpAuthority:authority,staffAdmission,
   applicationConfig:{...applicationConfig,...(releaseBinding?{releasePrepare}: {})},enabled:true,adminEnabled:true});
  const policy=new AndroidBuildPolicy(runtime.buildPolicy);
  const catalog=new RenewableCatalogRepository(repository,{ownerSubjects:runtime.ownerSubjects,
@@ -275,7 +275,7 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
   if(clientCycle!==null)await clientCycle;
   if(clientCycle!==null)return clientCycle;
   const run=(async()=>{
-   if(!(await pending.list()).some(x=>x.product==='CLIENT'&&x.state==='PENDING'))return;
+   if(!(await pending.list()).some(x=>['CLIENT','MASTER'].includes(x.product)&&x.state==='PENDING'))return;
    const local=await normalPlane.inspect();
    if(local.state!=='OPEN')err('IAM_NORMAL_PLANE_CLOSED');
    const {record}=await authority.readFloor(local.head);
@@ -283,13 +283,13 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
    // Preserve the accepted virgin account-only OWNER bootstrap. Do not
    // consume a client offer that cannot yet be automatically published.
    const ownerAccount=payload.accounts.find(a=>a.role==='OWNER'&&!a.blocked);
-   if(!ownerAccount||!payload.links.some(l=>l.uid===ownerAccount.uid&&l.product==='MASTER'&&l.deviceMode==='PERSONAL'&&l.status==='ACTIVE'&&
+   if(!ownerAccount||!payload.links.some(l=>l.uid===ownerAccount.uid&&l.product==='MASTER'&&l.deviceMode==='PERSONAL'&&l.status==='ACTIVE'&&l.admissionScope==='STAFF'&&l.staffRoleVersion===ownerAccount.roleVersion&&
       payload.installations.some(d=>d.iid===l.iid&&d.product==='MASTER'&&d.deviceMode==='PERSONAL'&&!d.blocked)))return;
    await normalPlane.autoEnrollmentCycle(async owner=>{
     // Re-read after drain: the durable queue now includes every enrollment
     // that actually committed before exclusive ownership was acquired.
     for(const entry of await pending.list()){
-     if(entry.product==='CLIENT'&&entry.state==='PENDING')await submitPending(entry.offerId,owner);
+     if(['CLIENT','MASTER'].includes(entry.product)&&entry.state==='PENDING')await submitPending(entry.offerId,owner,entry.product);
     }
    });
   })();
@@ -316,6 +316,38 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  normalPlane=createNormalPlane({repository:controlRepo,expectedDatabase,scope,epoch,
   targetRef:authorityConfig.effect.targetRef,principal:authorityConfig.effect.principal,
   control:effect,readFloor:authority.readFloor,track:trackNormalEffect,ordinaryRequest:isOrdinaryP22Request});
+ // Narrow server-side delivery of a human-approved STAFF transition.
+ // Do not share the queue's closure with an unrelated human proof.
+ async function staffAdmission(q,actor){
+  if(q.targetRef!==authorityConfig.effect.targetRef||actor.uid!==q.request.actorUid||actor.iid!==q.request.actorIid)err('IAM_STAFF_REQUEST_INVALID');
+  let receipt=null,knownDenial=null,before=null;
+  const opened=await normalPlane.autoEnrollmentCycle(async owner=>{
+   await normalPlane.assertClosed(owner);
+   const local=await normalPlane.inspect();before=local.head;
+   if(before.digest!==q.expectedDigest){knownDenial='GAS7_STATE_CONFLICT';return;}
+   await authority.readFloor(before);
+   receipt=await effect.publishStaff(q);
+   if(receipt?.staffDenied){knownDenial=receipt.staffDenied;return;}
+   if(!receipt||typeof receipt.changed!=='boolean'||receipt.uid!==q.request.uid||receipt.iid!==q.request.iid||
+      receipt.roleVersion!==q.request.expectedRoleVersion||receipt.admissionScope!=='STAFF'||
+      receipt.operationId!==q.requestId||!hash(receipt.digest)||receipt.sequence!==before.sequence+(receipt.changed?1:0)||
+      !receipt.changed&&receipt.digest!==before.digest||
+      typeof receipt.trustRevision!=='string'||!/^[1-9][0-9]{0,18}$/.test(receipt.trustRevision)||
+      BigInt(receipt.trustRevision)!==BigInt(q.request.expectedTrustRevision)+(receipt.changed?1n:0n))
+    err('IAM_STAFF_SETTLEMENT_UNKNOWN');
+  });
+  // Even a positively denied action reopens only via the same protected floor
+  // check. An uncertain mutation throws before opening and must be inspected.
+  if(knownDenial){const e=Error(knownDenial);e.code=knownDenial;e.status=knownDenial==='GAS7_OPERATION_DENIED'?403:409;throw e;}
+  if(opened.head.digest!==receipt.digest||opened.head.sequence!==receipt.sequence||
+     receipt.changed&&opened.head.operationId!==q.requestId)err('IAM_STAFF_READBACK_UNKNOWN');
+  const {record}=await authority.readFloor(opened.head),p=record.authority;
+  const a=p.accounts.find(x=>x.uid===receipt.uid),l=p.links.find(x=>x.uid===receipt.uid&&x.iid===receipt.iid),d=p.installations.find(x=>x.iid===receipt.iid);
+  if(!a||!l||!d||a.blocked||d.blocked||a.role!==receipt.role||a.roleVersion!==receipt.roleVersion||
+     l.status!=='ACTIVE'||l.admissionScope!=='STAFF'||l.staffRoleVersion!==a.roleVersion||l.trustRevision!==receipt.trustRevision)
+    err('IAM_STAFF_READBACK_UNKNOWN');
+  return receipt;
+ }
  const privateControl={
   initialize:async operationId=>{
    if(!id(operationId))err('IAM_GREENFIELD_OPERATION_REQUIRED');
@@ -340,9 +372,9 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
   listPending:pending.list,
   submitPending:offerId=>submitPending(offerId,null)
  };
- async function submitPending(offerId,owner){
+ async function submitPending(offerId,owner,product=null){
    await normalPlane.assertClosed(owner);
-   const offer=await pending.begin(offerId,owner===null?null:'CLIENT');
+   const offer=await pending.begin(offerId,owner===null?null:product);
    try{
     await effect.withFence({kind:'request',path:'/_iam/r1/enroll/complete',operationId:offerId},async head=>{
      await authority.readFloor(head);
@@ -365,5 +397,5 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
   runtime:{...runtime,environment:env.P22_ENVIRONMENT,googleAudience:env.P22_GOOGLE_WEB_AUDIENCE,
    ownerSubjects,legacySessionKey,allowNew:true},
   applicationConfig,backupConfig:{...config,publishArchive,verifyArchive},releaseBinding:effect,normalPlane,privateControl,
-  firstStartOperationId:env.P22_GREENFIELD_FIRST_START??null});
+  firstStartOperationId:env.P22_GREENFIELD_FIRST_START??null,staffAdmission});
 }

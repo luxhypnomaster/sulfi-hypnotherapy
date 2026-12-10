@@ -91,7 +91,7 @@ export function createP22Application({repository,catalog,rolePublication,stepUp,
    if(privileged&&!ctx.privileged){
     ctx.actor=await authority(c,claims);ctx.privileged=true;
    }else if(!ctx.actor)ctx.actor=await catalog.actor(c,claims);
-   if(route.clientOnly&&ctx.actor.product!=='CLIENT')fail('ADMIN_SCOPE_DENIED',403);
+   if(route.clientOnly&&ctx.actor.role!=='CLIENT')fail('ADMIN_SCOPE_DENIED',403);
    return {...ctx.actor,durableR1:true};
   }
   // SQL authority locks survive the full operation transaction. Exact-action

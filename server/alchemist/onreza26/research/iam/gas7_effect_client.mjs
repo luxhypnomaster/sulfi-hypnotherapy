@@ -46,24 +46,25 @@ export async function trackNormalEffect(perform,{allowKnownRollback=false}={}){
  }
  return {value,error};
 }
-async function readReply(response){
+async function readReply(response,{staff=false}={}){
  if(response.status!==200||!response.body)fail('IAM_EFFECT_TRANSPORT_UNKNOWN');
  const reader=response.body.getReader(),chunks=[];let n=0;
  try{for(;;){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;
   if(n>65536){await reader.cancel();fail('IAM_EFFECT_RESPONSE_LIMIT');}chunks.push(Buffer.from(value));}}
  finally{reader.releaseLock();}
  let v;try{v=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{fail('IAM_EFFECT_TRANSPORT_UNKNOWN');}
+ if(staff&&v?.ok===false&&((v.status===403&&v.error?.code==='GAS7_OPERATION_DENIED')||(v.status===409&&['GAS7_STATE_CONFLICT','COMMON_EFFECT_BUSY'].includes(v.error?.code))))return {staffDenied:v.error.code};
  if(v?.ok!==true||v.status!==200||!v.result)fail(v?.error?.code==='COMMON_EFFECT_BUSY'?'IAM_EFFECT_BUSY':'IAM_EFFECT_NOT_ADMITTED');
  return v.result;
 }
 // Fixed existing GAS7 /exec transport. No mutating retries; CI and workload
 // use distinct actual protected identities, never a MASTER bearer.
-function createGas7Rpc({endpoint,targetRef,scope,epoch,principal,readCredential}){
+function createGas7Rpc({endpoint,targetRef,scope,epoch,principal,readCredential},staff=false){
  if(typeof endpoint!=='string'||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(endpoint)||
   ![targetRef,scope,epoch,principal].every(id)||typeof readCredential!=='function')fail('IAM_EFFECT_CONFIG');
  async function invoke(operation,parameters){
   const credential=await readCredential();
-  if(typeof credential!=='string'||credential.length>16384||!credential)fail('IAM_EFFECT_CREDENTIAL_REQUIRED');
+  if(typeof credential!=='string'||credential.length>(staff?32768:16384)||!credential)fail('IAM_EFFECT_CREDENTIAL_REQUIRED');
   const body=JSON.stringify({version:1,operation,credential,parameters:{targetRef,...parameters}});
   let r;
   try{
@@ -77,7 +78,7 @@ function createGas7Rpc({endpoint,targetRef,scope,epoch,principal,readCredential}
     r=await fetch(u,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
    }
   }catch{fail('IAM_EFFECT_TRANSPORT_UNKNOWN');}
-  return readReply(r);
+  return readReply(r,{staff});
  }
  return invoke;
 }
@@ -208,7 +209,16 @@ export function createGas7EffectClient(config){
   if(!equal(r,expected))fail('IAM_NORMAL_CLOSE_UNKNOWN');
   return r;
  }
- return Object.freeze({withFence,offerEnrollment,releaseDraft,publishReleaseArchive,readStartupBackup,openNormal,normalStatus,closeNormal});
+ // Only this exact action can use the human's independent, one-use proof.
+ // Never forward the P22 bearer, machine token or arbitrary RPC operation.
+ async function publishStaff(q){
+  if(!exact(q,['targetRef','operation','requestId','expectedDigest','request','proof'])||q.targetRef!==targetRef||
+     q.operation!=='STAFF_ADMIT'||!id(q.requestId)||!sha(q.expectedDigest)||
+     !exact(q.proof,['challengeId','idToken','signature']))fail('IAM_STAFF_REQUEST_INVALID');
+  const rpc=createGas7Rpc({...config,readCredential:async()=>JSON.stringify(q.proof)},true);
+  return rpc('gas7.authorityMutate',q);
+ }
+ return Object.freeze({withFence,offerEnrollment,releaseDraft,publishReleaseArchive,readStartupBackup,openNormal,normalStatus,closeNormal,publishStaff});
 }
 
 // Operator-side companion for the existing GitHub delivery route only. The

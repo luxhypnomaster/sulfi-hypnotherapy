@@ -1,6 +1,6 @@
-import {createR1AuthorityCodec} from './r1-authority-codec.mjs';
+import {createR1AuthorityCodec,effectiveLinkRole} from './r1-authority-codec.mjs';
 import {parseInstallationKey} from './resume_crypto.mjs';
-// Exact GAS7 r3 codec snapshot, blob 5b38feea3a24aed95f59ba11c00e0e6fb7294f8d.
+// Exact canonical GAS7 BASE/STAFF codec mirror.
 // This adapter only narrows current GAS7 grants against verified local evidence.
 const fail=()=>{const e=new Error('IAM_EXTERNAL_GRANT_DENIED');e.code='IAM_EXTERNAL_GRANT_DENIED';e.status=403;throw e;};
 const scope='client:public';
@@ -21,13 +21,13 @@ export function createGas7R1Bindings(ownerSubject){
   if(!a||!d||!l||a.blocked||d.blocked||d.deviceMode!=='PERSONAL'||l.deviceMode!=='PERSONAL'||
      d.product!==b.product||l.product!==b.product||l.status!=='ACTIVE'||
      d.keyFingerprint!==b.keyFingerprint||d.keyVersion!==b.keyVersion)return null;
-  if(b.product==='MASTER'&&!['OWNER','ADMIN','EDITOR'].includes(a.role))return null;
   return {a,d,l};
  }
  function verifyGrant(payload,b){
   const x=select(payload,b);if(!x)return false;
-  const {a,d,l}=x,role=b.product==='CLIENT'?'CLIENT':a.role;
+  const {a,d,l}=x,role=effectiveLinkRole(a,l);
   return a.uid===b.uid&&role===b.role&&a.roleVersion===b.roleVersion&&
+    (b.accountRole===undefined||b.accountRole===a.role&&b.accountCanManageSubordinateRoles===a.canManageSubordinateRoles)&&
     b.canManageSubordinateRoles===(role==='ADMIN'&&a.canManageSubordinateRoles)&&
     a.userGeneration===b.userGeneration&&d.installationGeneration===b.installationGeneration&&
     l.trustRevision===b.trustRevision;

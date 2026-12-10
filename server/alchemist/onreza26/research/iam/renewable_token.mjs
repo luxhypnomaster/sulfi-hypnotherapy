@@ -58,17 +58,23 @@ export class RenewableCatalogRepository {
   const binding=await assertBoundSession(c,{sid:r.sid,sub:r.uid,iid:r.iid,rv:Number(r.role_version)},this.clock(),{assertCurrentBuildPolicy:this.assertCurrentBuildPolicy,includeAuthorityBinding:this.assertExternalGrant!==null});
   const {product}=binding;
   if(r.issuer!=='https://accounts.google.com')deny();
-  const role=product==='CLIENT'?'CLIENT':this.ownerSubjects.has(r.subject)?'OWNER':r.role==='OWNER'?'CLIENT':r.role;
+  let role=product==='CLIENT'?'CLIENT':this.ownerSubjects.has(r.subject)?'OWNER':r.role==='OWNER'?'CLIENT':r.role;
   if(this.assertExternalGrant!==null){
    // A local role or OWNER bootstrap is necessary, never sufficient. Exact
    // positive admission must match the current externally fenced grant.
    const grant={issuer:r.issuer,subject:r.subject,uid:r.uid,iid:r.iid,product,role,
-    scope:'client:public',roleVersion:Number(r.current_role_version),
+    scope:'client:public',roleVersion:Number(r.current_role_version),accountRole:r.role,accountCanManageSubordinateRoles:r.can_manage_subordinate_roles===true,
     canManageSubordinateRoles:role==='ADMIN'&&r.can_manage_subordinate_roles===true,
     keyFingerprint:binding.keyFingerprint,keyVersion:binding.keyVersion,
     trustRevision:binding.trustRevision,userGeneration:binding.userGeneration,
     installationGeneration:binding.installationGeneration};
-   if(await this.assertExternalGrant(grant)!==true)fail('IAM_EXTERNAL_GRANT_DENIED',403);
+   if(await this.assertExternalGrant(grant)!==true){
+    // A verified BASE link may belong to a staff account. Exact current
+    // external proof, not the package or SQL role, selects effective CLIENT.
+    if(role==='CLIENT'||await this.assertExternalGrant({...grant,role:'CLIENT',canManageSubordinateRoles:false})!==true)
+      fail('IAM_EXTERNAL_GRANT_DENIED',403);
+    role='CLIENT';
+   }
   }
   return {sid:r.sid,uid:r.uid,iid:r.iid,role,product,roleVersion:Number(r.current_role_version),
    expiresAt:Number(r.expires_at),revoked:r.revoked,scopes:r.scopes,version:Number(r.version),

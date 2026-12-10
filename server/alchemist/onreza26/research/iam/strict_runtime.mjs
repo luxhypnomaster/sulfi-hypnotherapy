@@ -13,6 +13,7 @@ import {RenewableGateway} from './renewable_gateway.mjs';
 import {createRenewableHttpHandler} from './renewable_http.mjs';
 import {createP22Application} from './p22_application.mjs';
 import {recordAccount} from '../../adapters/admin_facts.mjs';
+import {fail} from '../../core/security.mjs';
 
 // Isolated composition candidate. Returns only a private HTTP handler,
 // not mutable repository/gateway components. No listen(), migration, startup,
@@ -20,7 +21,7 @@ import {recordAccount} from '../../adapters/admin_facts.mjs';
 // until deployment, independent security authority and backup gates are met.
 export function createStrictIamHandler({repository,environment,audience,googleAudience,
  ownerSubjects,buildPolicy,sessionKey,legacySessionKey,rateKey,ratePolicies,
- javaPath,classpath,peerFromRequest,enabled=false,allowNew=false,adminEnabled=false,rolePublication=null,applicationConfig=null,mvpAuthority=null,
+ javaPath,classpath,peerFromRequest,enabled=false,allowNew=false,adminEnabled=false,rolePublication=null,applicationConfig=null,mvpAuthority=null,staffAdmission=null,
  clock=()=>Math.floor(Date.now()/1000)}){
  if(typeof repository?.transaction!=='function'||typeof peerFromRequest!=='function'||
     !Array.isArray(ownerSubjects)||!ownerSubjects.length||
@@ -32,6 +33,7 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
     [mvpAuthority.withCurrent,mvpAuthority.assertGrant,mvpAuthority.admitEnrollment,mvpAuthority.enrollmentDevice,mvpAuthority.offerEnrollment].some(f=>typeof f!=='function')))
   throw Error('IAM_MVP_AUTHORITY_CONFIG');
  if(mvpAuthority===null&&adminEnabled&&enabled&&(!rolePublication||typeof rolePublication.assertCurrent!=='function'||typeof rolePublication.mutate!=='function'))throw Error('REGISTER_PUBLICATION_REQUIRED');
+ if(staffAdmission!==null&&(typeof staffAdmission!=='function'||mvpAuthority===null||typeof mvpAuthority.currentHead!=='function'))throw Error('IAM_STAFF_CONFIG');
  const necessary=['ENROLL_ISSUE','ENROLL_COMPLETE','RESUME_ISSUE','RESUME_COMPLETE',
   ...(adminEnabled?['STEPUP_ISSUE','STEPUP_COMPLETE']:[])];
  if(!ratePolicies||necessary.some(a=>!Object.hasOwn(ratePolicies,a)))throw Error('IAM_RATE_POLICY_REQUIRED');
@@ -65,7 +67,7 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
   const identities=(await c.query("SELECT subject FROM p22_stage26.identities WHERE uid=$1 AND issuer='https://accounts.google.com'",[actor.uid])).rows;
   if(identities.length!==1||typeof identities[0].subject!=='string'||
    !/^[A-Za-z0-9_-]{1,128}$/.test(identities[0].subject)||
-   !['OWNER','ADMIN','CLIENT'].includes(actor.role)||
+   !['OWNER','ADMIN','EDITOR','CLIENT'].includes(actor.role)||
    actor.product==='CLIENT'&&actor.role!=='CLIENT')throw Error('IAM_R1_IDENTITY_MISMATCH');
   return {subject:identities[0].subject,role:actor.role};
  };
@@ -92,7 +94,31 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
  // The real GAS7 interlock covers SQL commit and protected storage I/O.
  // The gateway admits local token/rate/shape checks before acquiring it.
  // Logout only restricts local state and remains possible during outage.
+ const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
+ const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+ async function admitStaff(claims,q,run){
+  if(!exact(q,['targetRef','operation','requestId','expectedDigest','request','proof'])||q.operation!=='STAFF_ADMIT'||
+     !id(q.targetRef)||!id(q.requestId)||!/^[a-f0-9]{64}$/.test(q.expectedDigest??'')||
+     !exact(q.request,['uid','iid','expectedRoleVersion','expectedTrustRevision','actorUid','actorIid'])||
+     ![q.request.uid,q.request.iid,q.request.actorUid,q.request.actorIid].every(id)||
+     !Number.isSafeInteger(q.request.expectedRoleVersion)||q.request.expectedRoleVersion<1||
+     typeof q.request.expectedTrustRevision!=='string'||!/^[1-9][0-9]{0,18}$/.test(q.request.expectedTrustRevision)||
+     !exact(q.proof,['challengeId','idToken','signature'])||typeof q.proof.challengeId!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(q.proof.challengeId)||
+     typeof q.proof.idToken!=='string'||!q.proof.idToken||q.proof.idToken.length>16384||
+     typeof q.proof.signature!=='string'||!q.proof.signature||q.proof.signature.length>108)
+   fail('IAM_REQUEST_INVALID',422);
+  const a=await run(()=>repository.transaction(async c=>{
+   const actor=await catalog.actor(c,claims);
+   if(actor.product!=='MASTER'||!(actor.role==='OWNER'||actor.role==='ADMIN'&&actor.canManageSubordinateRoles)||
+      actor.uid!==q.request.actorUid||actor.iid!==q.request.actorIid||actor.uid===q.request.uid||
+      mvpAuthority.currentHead().digest!==q.expectedDigest)fail('IAM_EXTERNAL_GRANT_DENIED',403);
+   return actor;
+  }));
+  // The actual ordinary effect has settled before obtaining exclusive ownership.
+  return staffAdmission(q,a);
+ }
  const gateway=new RenewableGateway({enrollment,resume,codec,catalog,admin,rateGate,application,
+  staffAdmission:staffAdmission===null?null:admitStaff,
   adminReadOnly:mvpAuthority!==null,
   withCurrent:mvpAuthority===null?null:(purpose,fn)=>mvpAuthority.withCurrent(purpose,fn),
   trustLogout:claims=>logoutControl.logout(claims)});

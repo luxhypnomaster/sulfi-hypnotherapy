@@ -18,15 +18,17 @@ const routes=new Map([
 const exact=(q,required,optional=[])=>q&&typeof q==='object'&&!Array.isArray(q)&&
  required.every(k=>Object.hasOwn(q,k))&&Object.keys(q).every(k=>required.includes(k)||optional.includes(k));
 export class RenewableGateway {
- constructor({enrollment,resume,codec,catalog,rateGate,admin=null,trustLogout=null,application=null,adminReadOnly=false,withCurrent=null}){
+ constructor({enrollment,resume,codec,catalog,rateGate,admin=null,trustLogout=null,application=null,adminReadOnly=false,withCurrent=null,staffAdmission=null}){
   if(!enrollment||!resume||!codec||!catalog||typeof rateGate?.admit!=='function')throw Error('IAM_GATEWAY_ADAPTERS_REQUIRED');
   if(trustLogout!==null&&typeof trustLogout!=='function')throw Error('IAM_LOGOUT_ADAPTER_INVALID');
   if(application!==null&&(typeof application.handles!=='function'||typeof application.handle!=='function'||typeof application.maxBytes!=='function'))throw Error('IAM_APPLICATION_INVALID');
   if(typeof adminReadOnly!=='boolean'||withCurrent!==null&&typeof withCurrent!=='function')throw Error('IAM_ADMIN_MODE');
-  Object.assign(this,{enrollment,resume,codec,catalog,rateGate,admin,trustLogout,application,adminReadOnly,withCurrent});
+  if(staffAdmission!==null&&(typeof staffAdmission!=='function'||!adminReadOnly||withCurrent===null))throw Error('IAM_STAFF_CONFIG');
+  Object.assign(this,{enrollment,resume,codec,catalog,rateGate,admin,trustLogout,application,adminReadOnly,withCurrent,staffAdmission});
  }
- maxBytes(path){return this.application?.handles(path)?this.application.maxBytes(path):path==='/_iam/r1/enroll/complete'?128*1024:32*1024;}
+ maxBytes(path){if(path==='/_iam/r1/admin/staff-admit')return 65536;return this.application?.handles(path)?this.application.maxBytes(path):path==='/_iam/r1/enroll/complete'?128*1024:32*1024;}
  handles(path){
+  if(path==='/_iam/r1/admin/staff-admit')return this.staffAdmission!==null;
   if(this.adminReadOnly&&(path==='/_iam/r1/admin/stepup'||path==='/_iam/r1/admin/mutate'))return false;
   return !!this.application?.handles(path)||routes.has(path)&&(!path.startsWith('/_iam/r1/admin/')||!!this.admin)&&
   (path!=='/_iam/r1/session/logout'||!!this.trustLogout);}
@@ -35,7 +37,7 @@ export class RenewableGateway {
   // Validate the local token before obtaining the cross-server interlock.
   // Anonymous enrollment/resume attempts are rate-limited and shape-checked
   // before requesting current authority.
-  const rate=routes.get(path);
+  const rate=path==='/_iam/r1/admin/staff-admit'?'STEPUP_COMPLETE':routes.get(path);
   const admitted=async fn=>{
    if(rate&&await this.rateGate.admit(rate,trustedPeer)!==true)fail('IAM_RATE_LIMITED',429);
    return fn();
@@ -43,6 +45,10 @@ export class RenewableGateway {
   // SQL rate windows are writes as well. Do not let an ordinary request
   // change them while a DEPLOY/MANUAL parent allows only read-only startup.
   const run=fn=>this.withCurrent===null?admitted(fn):this.withCurrent({kind:'request',path},()=>admitted(fn));
+  if(path==='/_iam/r1/admin/staff-admit'){
+   const claims=this.codec.verify(bearer);
+   return this.staffAdmission(claims,body,run);
+  }
   if(this.application?.handles(path)){
    const claims=this.codec.verify(bearer);
    return run(()=>this.application.handle({path,body,claims,rateGate:this.rateGate,trustedPeer}));
@@ -96,7 +102,7 @@ export class RenewableGateway {
   // No resume secret, Google token or key material is returned or logged.
   const identity=s.identity;
   const projection=identity&&typeof identity.subject==='string'&&
-   /^[A-Za-z0-9_-]{1,128}$/.test(identity.subject)&&['OWNER','ADMIN','CLIENT'].includes(identity.role)&&
+   /^[A-Za-z0-9_-]{1,128}$/.test(identity.subject)&&['OWNER','ADMIN','EDITOR','CLIENT'].includes(identity.role)&&
    (s.product!=='CLIENT'||identity.role==='CLIENT')?{subject:identity.subject,role:identity.role}:null;
   return {token:this.codec.issue(s),uid:s.uid,installationId:s.iid,product:s.product,expiresAt:s.expiresAt*1000,
    ...(projection?{identity:projection}:{})};

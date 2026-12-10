@@ -20,6 +20,17 @@ const ak=['uid','issuer','subject','role','roleVersion','canManageSubordinateRol
 const dk=['iid','product','deviceMode','publicKeySpki','keyFingerprint','keyVersion','verificationMethod','verificationPolicyRevision','packageName','signerSha256','blocked','installationGeneration'];
 const lk=['uid','iid','product','deviceMode','status','trustRevision'];
 const copy=(v,k)=>Object.fromEntries(k.map(x=>[x,v[x]]));
+// Missing scope is legacy BASE, never evidence of staff admission. Keep the
+// original canonical bytes for legacy records; explicit fields are new writes.
+export function effectiveLinkRole(a,l){
+ return l?.product==='MASTER'&&l.admissionScope==='STAFF'&&l.staffRoleVersion===a?.roleVersion&&
+  ['OWNER','ADMIN','EDITOR'].includes(a?.role)?a.role:'CLIENT';
+}
+function demote(l){
+ if(l.product==='MASTER'&&l.admissionScope==='STAFF'){
+  l.admissionScope='BASE';delete l.staffRoleVersion;l.trustRevision=inc(l.trustRevision);
+ }
+}
 export function createR1AuthorityCodec({ownerSubject}){
  if(!subject(ownerSubject))fail('AUTHORITY_OWNER_CONFIG');
  function normalizeAuthority(v){
@@ -48,11 +59,13 @@ export function createR1AuthorityCodec({ownerSubject}){
   const normalizedLinks=[];
   for(const l of v.links){
    const d=devices.get(l?.iid),k=l?.uid+':'+l?.iid;
-   if(!exact(l,lk)||!accounts.has(l.uid)||!d||d.product!==l.product||d.deviceMode!==l.deviceMode||
+   const scoped=Object.prototype.hasOwnProperty.call(l??{},'admissionScope'),staff=l?.admissionScope==='STAFF';
+   const keys=scoped?[...lk,'admissionScope',...(staff?['staffRoleVersion']:[])]:lk;
+   if(!exact(l,keys)||scoped&&(!['BASE','STAFF'].includes(l.admissionScope)||staff&&(l.product!=='MASTER'||l.deviceMode!=='PERSONAL'||l.status!=='ACTIVE'||!Number.isSafeInteger(l.staffRoleVersion)||l.staffRoleVersion<1||l.staffRoleVersion!==accounts.get(l.uid)?.roleVersion||accounts.get(l.uid)?.blocked||d?.blocked||!['OWNER','ADMIN','EDITOR'].includes(accounts.get(l.uid)?.role)))||!accounts.has(l.uid)||!d||d.product!==l.product||d.deviceMode!==l.deviceMode||
       !['PENDING','ACTIVE','REVOKED','BLOCKED'].includes(l.status)||!positive(l.trustRevision)||links.has(k)||
       (l.status==='ACTIVE'&&l.deviceMode==='PERSONAL'&&personal.has(l.iid)))fail('AUTHORITY_LINK');
    links.add(k);if(l.status==='ACTIVE'&&l.deviceMode==='PERSONAL')personal.add(l.iid);
-   normalizedLinks.push(copy(l,lk));
+   normalizedLinks.push(copy(l,keys));
   }
   const out={schemaVersion:1,securityRevision:v.securityRevision,
    accounts:[...accounts.values()].sort((a,b)=>cmp(a.uid,b.uid)),
@@ -68,7 +81,7 @@ export function createR1AuthorityCodec({ownerSubject}){
   const a=payload.accounts.find(x=>x.uid===verified.uid),d=payload.installations.find(x=>x.iid===verified.iid);
   const l=payload.links.find(x=>x.uid===verified.uid&&x.iid===verified.iid);
   if(!a||!d||!l||a.issuer!==verified.issuer||a.subject!==verified.subject||a.blocked||d.blocked||d.product!=='MASTER'||
-    l.status!=='ACTIVE'||l.product!=='MASTER'||l.deviceMode!==d.deviceMode||!['OWNER','ADMIN'].includes(a.role)||
+    l.status!=='ACTIVE'||l.product!=='MASTER'||l.deviceMode!==d.deviceMode||!['OWNER','ADMIN'].includes(effectiveLinkRole(a,l))||
     a.roleVersion!==verified.roleVersion||a.userGeneration!==verified.userGeneration||
     d.keyFingerprint!==verified.keyFingerprint||d.keyVersion!==verified.keyVersion||
     d.installationGeneration!==verified.installationGeneration||l.trustRevision!==verified.trustRevision)fail('AUTHORITY_ACTOR_DENIED');
@@ -95,8 +108,22 @@ export function createR1AuthorityCodec({ownerSubject}){
    if(t.roleVersion!==q.expectedRoleVersion)fail('AUTHORITY_VERSION_CONFLICT');
    changed=t.role!==q.role||t.canManageSubordinateRoles!==q.canManageSubordinateRoles;
    const previous={accountId:t.uid,role:t.role,roleVersion:t.roleVersion,canManageSubordinateRoles:t.canManageSubordinateRoles};
-   if(changed){if(!Number.isSafeInteger(t.roleVersion+1))fail('AUTHORITY_REVISION_LIMIT');t.role=q.role;t.canManageSubordinateRoles=q.canManageSubordinateRoles;t.roleVersion++;}
+   if(changed){if(!Number.isSafeInteger(t.roleVersion+1))fail('AUTHORITY_REVISION_LIMIT');t.role=q.role;t.canManageSubordinateRoles=q.canManageSubordinateRoles;t.roleVersion++;for(const l of next.links)if(l.uid===t.uid)demote(l);}
    result={requestId:q.requestId,changed,previous,account:{accountId:t.uid,role:t.role,roleVersion:t.roleVersion,canManageSubordinateRoles:t.canManageSubordinateRoles}};
+  }else if(operation==='STAFF_ADMIT'){
+   if(!exact(q,['uid','iid','expectedRoleVersion','expectedTrustRevision','actorUid','actorIid'])||!id(q.uid)||!id(q.iid)||q.actorUid!==actor.uid||q.actorIid!==actor.iid||
+    !Number.isSafeInteger(q.expectedRoleVersion)||q.expectedRoleVersion<1||!positive(q.expectedTrustRevision))fail('AUTHORITY_ACTION_INVALID');
+   const t=next.accounts.find(x=>x.uid===q.uid),d=next.installations.find(x=>x.iid===q.iid),l=next.links.find(x=>x.uid===q.uid&&x.iid===q.iid);
+   if(!t||!d||!l||t.blocked||d.blocked||t.uid===a.uid||!['ADMIN','EDITOR'].includes(t.role)||
+      a.role!=='OWNER'&&(!a.canManageSubordinateRoles||t.canManageSubordinateRoles)||
+      d.product!=='MASTER'||d.deviceMode!=='PERSONAL'||l.product!=='MASTER'||l.deviceMode!=='PERSONAL'||l.status!=='ACTIVE')
+    fail('AUTHORITY_TARGET_DENIED');
+   if(t.roleVersion!==q.expectedRoleVersion||l.trustRevision!==q.expectedTrustRevision)fail('AUTHORITY_VERSION_CONFLICT');
+   if(!next.links.some(x=>x.uid===a.uid&&x.iid===actor.iid&&x.status==='ACTIVE'&&effectiveLinkRole(a,x)===a.role)||
+      !next.installations.some(x=>x.iid===actor.iid&&!x.blocked&&x.product==='MASTER'))fail('AUTHORITY_ACTOR_DENIED');
+   changed=effectiveLinkRole(t,l)==='CLIENT';
+   if(changed){l.admissionScope='STAFF';l.staffRoleVersion=t.roleVersion;l.trustRevision=inc(l.trustRevision);}
+   result={changed,uid:t.uid,iid:d.iid,admissionScope:'STAFF',role:t.role,roleVersion:t.roleVersion,trustRevision:l.trustRevision};
   }else if(operation==='TRUST_SET'){
    if(!q||!['USER','LINK','INSTALLATION'].includes(q.scope)||!['BLOCK','UNBLOCK'].includes(q.action)||!rev(q.expectedVersion))fail('AUTHORITY_ACTION_INVALID');
    const keys=['scope','action','expectedVersion',...(q.scope==='USER'?['uid']:q.scope==='INSTALLATION'?['iid']:['uid','iid'])];
@@ -108,16 +135,16 @@ export function createR1AuthorityCodec({ownerSubject}){
     if(l.trustRevision!==version)fail('AUTHORITY_VERSION_CONFLICT');
     if(!block&&l.status!=='BLOCKED')fail('AUTHORITY_STATE_CONFLICT');
     changed=l.status!==state;
-    if(changed){l.status=state;l.trustRevision=version=inc(version);}
+    if(changed){if(l.admissionScope==='STAFF'){l.admissionScope='BASE';delete l.staffRoleVersion;}l.status=state;l.trustRevision=version=inc(version);}
    }else if(q.scope==='USER'){
     const t=next.accounts.find(x=>x.uid===q.uid);if(!canManage(a,t))fail('AUTHORITY_TARGET_DENIED');
     if(t.userGeneration!==version)fail('AUTHORITY_VERSION_CONFLICT');
-    changed=t.blocked!==block;if(changed){t.blocked=block;t.userGeneration=version=inc(version);}
+    changed=t.blocked!==block;if(changed){t.blocked=block;t.userGeneration=version=inc(version);for(const l of next.links)if(l.uid===t.uid)demote(l);}
    }else{
     const d=next.installations.find(x=>x.iid===q.iid),ls=next.links.filter(x=>x.iid===q.iid);
     if(!d||q.iid===actor.iid||!ls.length||ls.some(l=>!canManage(a,next.accounts.find(x=>x.uid===l.uid))))fail('AUTHORITY_TARGET_DENIED');
     if(d.installationGeneration!==version)fail('AUTHORITY_VERSION_CONFLICT');
-    changed=d.blocked!==block;if(changed){d.blocked=block;d.installationGeneration=version=inc(version);}
+    changed=d.blocked!==block;if(changed){d.blocked=block;d.installationGeneration=version=inc(version);for(const l of ls)demote(l);}
    }
    result={changed,state,version};
   }else fail('AUTHORITY_ACTION_INVALID');
