@@ -178,15 +178,15 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       return plan.changed&&canonical(plan.authority)===canonical(next.authority)&&
         admitAuthorityMutationFence({current,next,action:proof.action,actor:a,operationId:proof.requestId})===true;
     }
-    // Other positive account/device admission requires actual verified R1
-    // enrollment and exact owner/scoped-admin approval. No generic fallback.
-    if(proof?.kind==='FIRST_OWNER_DEVICE'){
+    // Other positive device admission is bound to the exact verified workload
+    // claim or the existing owner/scoped-admin proof. No generic fallback.
+    if(['FIRST_OWNER_DEVICE','AUTO_CLIENT_DEVICE'].includes(proof?.kind)){
       const current={record:old,digest:storePort.sha256(canonical(old))},c=proof.claim;
       if(verifyMachineIdentity(proof.credential,profile.effectMachineSubject,profile.effectMachineAudience)!==profile.effectMachineSubject||
         c?.kind!=='P22'||c.principal!==profile.effectMachineSubject||c.binding!=='request:/_iam/r1/enroll/complete'||
         c.floor?.digest!==current.digest||next.operationId!==c.operationId||proof.outcome!=='DENIED'||proof.receiptId!==c.operationId)return false;
       assertReleaseWritesAllowed?.();effect.assertClaim(current,c);
-      const plan=offers.firstOwnerPlan(current,c);
+      const plan=proof.kind==='FIRST_OWNER_DEVICE'?offers.firstOwnerPlan(current,c):offers.autoClientPlan(current,c);
       if(!plan?.changed||canonical(plan.authority)!==canonical(next.authority))return false;
       // SQL rollback is acknowledged by the verified workload. The
       // common claim stays active until the new Docs head and floor are
@@ -204,7 +204,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   }
   const authority=createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,
     profile:profile.authority,normalizeAuthority:codec.normalizeAuthority,admitBootstrap:admitGenesis,admitMutation,afterMutation:(old,next,proof,receipt)=>{
-      if(proof?.kind!=='FIRST_OWNER_DEVICE')return;
+      if(!['FIRST_OWNER_DEVICE','AUTO_CLIENT_DEVICE'].includes(proof?.kind))return;
       if(receipt.operationId!==proof.claim.operationId||receipt.digest!==next.digest||
         next.record.previous!==old.digest)fail('AUTHORITY_ENROLLMENT_WRITE_UNKNOWN');
       // Deliberately settle against the exact predecessor floor of this
@@ -267,14 +267,16 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       const s=effect.read();
       if(canonical(s.last)===canonical({claim:c,outcome:q.outcome,receiptId:q.receiptId}))return null;
       effect.assertClaim(current,c);
-      const plan=offers.firstOwnerPlan(current,c);
-      if(!plan)return null;
+      const first=offers.firstOwnerPlan(current,c);
+      const plan=first??offers.autoClientPlan(current,c);
+      if(!plan?.changed)return null;
+      const kind=first?'FIRST_OWNER_DEVICE':'AUTO_CLIENT_DEVICE';
       if(!Number.isSafeInteger(current.record.sequence+1))fail('AUTHORITY_REVISION_LIMIT');
-      return {plan,digest:current.digest,record:{version:1,state:'ACTIVE',scope:current.record.scope,epoch:current.record.epoch,
+      return {plan,kind,digest:current.digest,record:{version:1,state:'ACTIVE',scope:current.record.scope,epoch:current.record.epoch,
        sequence:current.record.sequence+1,previous:current.digest,operationId:c.operationId,authority:plan.authority}};
     });
     if(!p)return authority.withCurrent(current=>effect.finish(current,c,{outcome:q.outcome,receiptId:q.receiptId}));
-    authority.replace(p.digest,p.record,{kind:'FIRST_OWNER_DEVICE',claim:c,outcome:q.outcome,receiptId:q.receiptId,credential});
+    authority.replace(p.digest,p.record,{kind:p.kind,claim:c,outcome:q.outcome,receiptId:q.receiptId,credential});
     try{authority.withCurrent(()=>offers.remove(p.plan));}catch(_){}
     return {claim:c,outcome:q.outcome,receiptId:q.receiptId};
   }
