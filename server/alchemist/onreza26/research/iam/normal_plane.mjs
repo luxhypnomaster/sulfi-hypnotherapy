@@ -24,9 +24,9 @@ const ordinaryCore=new Set(['request:/_iam/r1/enroll/challenge','request:/_iam/r
 const entries=a=>a===null?[]:Array.isArray(a)?a:[a];
 const packed=a=>a.length===0?null:a.length===1?a[0]:a;
 
-export function createNormalPlane({repository,expectedDatabase,scope,epoch,targetRef,principal,control,readFloor,track,uuid=randomUUID,ordinaryRequest=()=>false}){
+export function createNormalPlane({repository,expectedDatabase,scope,epoch,targetRef,principal,control,readFloor,track,uuid=randomUUID,ordinaryRequest=()=>false,waitDrain=()=>new Promise(resolve=>setTimeout(resolve,50))}){
  if(![expectedDatabase,scope,epoch,targetRef,principal].every(id)||
-  [repository?.transaction,control?.openNormal,control?.normalStatus,control?.closeNormal,readFloor,track,uuid,ordinaryRequest].some(f=>typeof f!=='function'))err('IAM_NORMAL_PLANE_CONFIG');
+  [repository?.transaction,control?.openNormal,control?.normalStatus,control?.closeNormal,readFloor,track,uuid,ordinaryRequest,waitDrain].some(f=>typeof f!=='function'))err('IAM_NORMAL_PLANE_CONFIG');
  const validHead=h=>exact(h,['scope','epoch','sequence','digest','operationId'])&&h.scope===scope&&h.epoch===epoch&&
   Number.isSafeInteger(h.sequence)&&h.sequence>=1&&sha(h.digest)&&id(h.operationId);
  function canonicalClaim(c){
@@ -47,7 +47,9 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
  }
  function closedReceipt(s){return 'normal-close-'+digest({claim:canonicalClaim(s.claim),state:'DRAINED',scope,epoch,targetRef});}
  function checked(s){
-  if(!exact(s,['version','scope','epoch','targetRef','phase','head','operationId','claim','active','closeReceipt'])||
+  const keys=['version','scope','epoch','targetRef','phase','head','operationId','claim','active','closeReceipt'];
+  if(Object.hasOwn(s??{},'autoOwner'))keys.push('autoOwner');
+  if(!exact(s,keys)||Object.hasOwn(s,'autoOwner')&&(!id(s.autoOwner)||s.phase==='OPEN')||
    s.version!==1||s.scope!==scope||s.epoch!==epoch||s.targetRef!==targetRef||!states.includes(s.phase)||!validHead(s.head))err('IAM_NORMAL_STATE_INVALID');
   if(s.phase==='CLOSED'){
    if(s.operationId!==null||s.claim!==null||s.active!==null||s.closeReceipt!==null)err('IAM_NORMAL_STATE_INVALID');
@@ -62,7 +64,9 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
   }
   return s;
  }
- const nextClosed=head=>({version:1,scope,epoch,targetRef,phase:'CLOSED',head,operationId:null,claim:null,active:null,closeReceipt:null});
+ const nextClosed=(head,owner=null)=>({version:1,scope,epoch,targetRef,phase:'CLOSED',head,operationId:null,claim:null,active:null,closeReceipt:null,...(owner===null?{}:{autoOwner:owner})});
+ function owned(s,owner){if(!s||(s.autoOwner??null)!==owner)err('IAM_NORMAL_AUTO_OWNED');return s;}
+ function clearOwner(s){const {autoOwner,...plain}=s;return plain;}
  async function locked(fn,{readOnly=false,virgin=false}={}){
   const attempt=onSettlement=>repository.transaction(async c=>{
    await verifySchemaTarget(c,expectedDatabase);
@@ -109,31 +113,32 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
    return {state:'CLOSED',head};
   },{virgin:true});
  }
- async function publishOpen(operationId,raw){
+ async function publishOpen(operationId,raw,owner=null){
   const c=canonicalClaim(raw);if(c.operationId!==operationId)err('IAM_NORMAL_CLAIM_INVALID');
   await readFloor(c.floor); // real Docs read, exact floor, before any opening
   return locked(async({s,save})=>{
-   need(s,'OPENING');
+   owned(need(s,'OPENING'),owner);
    if(s.operationId!==operationId||!monotonic(s.head,c.floor))err('IAM_NORMAL_HEAD_ROLLBACK');
-   await save({...s,phase:'OPEN',head:c.floor,claim:c});
+   await save({...clearOwner(s),phase:'OPEN',head:c.floor,claim:c});
    return {state:'OPEN',head:c.floor,operationId};
   });
  }
- async function open(){
+ async function open(owner=null){
   const operationId=uuid();if(!id(operationId))err('IAM_NORMAL_CLAIM_INVALID');
-  await locked(async({s,save})=>{need(s,'CLOSED');await save({...s,phase:'OPENING',operationId});});
+  await locked(async({s,save})=>{owned(need(s,'CLOSED'),owner);await save({...s,phase:'OPENING',operationId});});
   // No resend on uncertain acquisition. Durable OPENING names the sole claim.
-  return publishOpen(operationId,await control.openNormal(operationId));
+  return publishOpen(operationId,await control.openNormal(operationId),owner);
  }
- async function reconcileOpen(){
-  const operationId=await locked(({s})=>need(s,'OPENING').operationId,{readOnly:true});
+ async function reconcileOpen(owner=null){
+  const operationId=await locked(({s})=>owned(need(s,'OPENING'),owner).operationId,{readOnly:true});
   const r=await control.normalStatus(operationId);
   if(r?.state!=='ACTIVE'||r.receipt!==null)err('IAM_NORMAL_OPEN_UNKNOWN');
-  return publishOpen(operationId,r.claim);
+  return publishOpen(operationId,r.claim,owner);
  }
- async function prepareClose(){
+ async function prepareClose(owner){
   return locked(async({s,save})=>{
    if(!s||!['OPEN','DRAINING','CLOSE_PENDING'].includes(s.phase))err('IAM_NORMAL_PLANE_CLOSED');
+   owned(s,owner);
    if(s.phase==='CLOSE_PENDING')return {s,fresh:false};
    if(s.active!==null){
     if(s.phase==='OPEN')await save({...s,phase:'DRAINING'});
@@ -154,18 +159,18 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
    const prior=(await c.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[s.closeReceipt])).rows[0];
    if(prior){if(prior.fingerprint!==digest(proof)||!equal(prior.payload,proof))err('IAM_NORMAL_CLOSE_UNKNOWN');}
    else await c.query('INSERT INTO p22_stage26.receipts(key,fingerprint,payload) VALUES($1,$2,$3)',[s.closeReceipt,digest(proof),proof]);
-   await save(nextClosed(s.head));return {state:'CLOSED',head:s.head,receiptId:s.closeReceipt};
+   await save(nextClosed(s.head,s.autoOwner??null));return {state:'CLOSED',head:s.head,receiptId:s.closeReceipt};
   });
  }
- async function close(){
-  const {s,fresh}=await prepareClose();
+ async function close(owner=null){
+  const {s,fresh}=await prepareClose(owner);
   if(!s)return {state:'DRAINING'};
-  if(!fresh)return reconcileClose();
+  if(!fresh)return reconcileClose(owner);
   // Local durable CLOSED_PENDING + no active request precede this one RPC.
   return confirmClose(s,await control.closeNormal(canonicalClaim(s.claim),s.closeReceipt));
  }
- async function reconcileClose(){
-  const s=await locked(({s})=>need(s,'CLOSE_PENDING'),{readOnly:true});
+ async function reconcileClose(owner=null){
+  const s=await locked(({s})=>owned(need(s,'CLOSE_PENDING'),owner),{readOnly:true});
   const r=await control.normalStatus(s.operationId);
   if(r?.state!=='SETTLED'||!equal(canonicalClaim(r.claim),canonicalClaim(s.claim)))err('IAM_NORMAL_CLOSE_UNKNOWN');
   return confirmClose(s,r.receipt);
@@ -173,7 +178,7 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
  // Explicit operator continuation after independent ACTIVE readback of the
  // exact claim, not an automatic retry, timeout or blind unlock.
  async function finishConfirmedClose(){
-  const s=await locked(({s})=>need(s,'CLOSE_PENDING'),{readOnly:true});
+  const s=await locked(({s})=>owned(need(s,'CLOSE_PENDING'),null),{readOnly:true});
   const r=await control.normalStatus(s.operationId);
   if(!equal(canonicalClaim(r?.claim),canonicalClaim(s.claim)))err('IAM_NORMAL_CLOSE_UNKNOWN');
   if(r.state==='SETTLED')return confirmClose(s,r.receipt);
@@ -215,13 +220,50 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
  async function inspect(){
   return locked(({s,security})=>({
    state:security.recovery_status!=='READY'?'QUARANTINED':s?.phase??'MISSING',
-   initialized:s!==null,head:s?.head??null,operationId:s?.operationId??null,active:s?.active!==null&&s?.active!==undefined
+   initialized:s!==null,head:s?.head??null,operationId:s?.operationId??null,active:s?.active!==null&&s?.active!==undefined,...(s?.autoOwner?{autoOwner:s.autoOwner}:{})
   }),{readOnly:true,virgin:true});
  }
- async function assertClosed(){return locked(({s})=>{need(s,'CLOSED');return true;},{readOnly:true});}
+ async function assertClosed(owner=null){return locked(({s})=>{owned(need(s,'CLOSED'),owner);return true;},{readOnly:true});}
+ // The automatic cycle may acquire only a currently OPEN plane. Its durable
+ // owner survives intermediate states; private controls cannot steal it.
+ // An unknown settlement is deliberately not replayed or reopened.
+ async function autoEnrollmentCycle(perform){
+  if(typeof perform!=='function')err('IAM_NORMAL_AUTO_INVALID');
+  const owner=uuid();if(!id(owner))err('IAM_NORMAL_AUTO_INVALID');
+  await locked(async({s,save})=>{
+   owned(need(s,'OPEN'),null);
+   if(!allLocal(s.active))err('IAM_EFFECT_BUSY',409);
+   await save({...s,phase:'DRAINING',autoOwner:owner});
+  });
+  for(let i=0;;i++){
+   let result;
+   try{result=await close(owner);}catch(e){
+    // Reconcile only an exact already-settled remote close, never resend.
+    if((await inspect()).state!=='CLOSE_PENDING')throw e;
+    result=await reconcileClose(owner);
+   }
+   if(result.state==='CLOSED')break;
+   if(i>=100){
+    // No remote close was attempted while DRAINING. Cancel only if every
+    // remaining marker still belongs to a known in-flight local operation.
+    await locked(async({s,save})=>{
+     owned(need(s,'DRAINING'),owner);
+     if(allLocal(s.active))await save({...clearOwner(s),phase:'OPEN'});
+    });
+    err('IAM_EFFECT_BUSY',409);
+   }
+   await waitDrain();
+  }
+  await perform(owner);
+  try{return await open(owner);}catch(e){
+   // A lost ACK permits exact readback, not a second acquisition.
+   if((await inspect()).state!=='OPENING')throw e;
+   return reconcileOpen(owner);
+  }
+ }
  async function readiness(){try{
   const head=await locked(({s})=>{need(s,'OPEN');if(!allLocal(s.active)||entries(s.active).some(x=>!ordinary(x.purpose)))err('IAM_EFFECT_BUSY');return s.head;},{readOnly:true});
   await readFloor(head);return true;
  }catch{return false;}}
- return Object.freeze({initialize,open,reconcileOpen,close,reconcileClose,finishConfirmedClose,withFence,assertClosed,readiness,inspect});
+ return Object.freeze({initialize,open,reconcileOpen,close,reconcileClose,finishConfirmedClose,withFence,assertClosed,readiness,inspect,autoEnrollmentCycle});
 }

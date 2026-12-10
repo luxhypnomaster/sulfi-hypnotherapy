@@ -267,6 +267,22 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  },options)};
  const pending=createPendingEnrollment({repository:controlRepo});
  let normalPlane;
+ let clientCycle=null;
+ async function processClientPending(){
+  if(clientCycle!==null)return clientCycle;
+  const run=(async()=>{
+   if(!(await pending.list()).some(x=>x.product==='CLIENT'&&x.state==='PENDING'))return;
+   await normalPlane.autoEnrollmentCycle(async owner=>{
+    // Re-read after drain: the durable queue now includes every enrollment
+    // that actually committed before exclusive ownership was acquired.
+    for(const entry of await pending.list()){
+     if(entry.product==='CLIENT'&&entry.state==='PENDING')await submitPending(entry.offerId,owner);
+    }
+   });
+  })();
+  clientCycle=run;
+  try{return await run;}finally{if(clientCycle===run)clientCycle=null;}
+ }
  const authority=createGas7AuthorityReader({...authorityConfig,...createGas7R1Bindings(ownerSubjects[0]),
   withFence:async(purpose,perform)=>{
    // Explicit qualification or release only. Normal compute startup never
@@ -275,7 +291,14 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
    if(purpose?.kind==='request'&&purpose.path==='/_iam/r1/p22/admin/release-prepare'){
     await normalPlane.assertClosed();return effect.withFence(purpose,perform);
    }
-   return normalPlane.withFence(purpose,perform);
+   try{return await normalPlane.withFence(purpose,perform);}
+   catch(e){
+    // Only the known committed pending result after normal settlement can
+    // trigger delivery. No arbitrary request fields or unverified offers.
+    if(purpose?.kind==='request'&&purpose.path==='/_iam/r1/enroll/complete'&&e?.code==='IAM_ENROLLMENT_PENDING')
+     await processClientPending();
+    throw e;
+   }
   },offerEnrollment:pending.store});
  normalPlane=createNormalPlane({repository:controlRepo,expectedDatabase,scope,epoch,
   targetRef:authorityConfig.effect.targetRef,principal:authorityConfig.effect.principal,
@@ -302,9 +325,11 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
   open:normalPlane.open,close:normalPlane.close,reconcileOpen:normalPlane.reconcileOpen,
   reconcileClose:normalPlane.reconcileClose,finishConfirmedClose:normalPlane.finishConfirmedClose,
   listPending:pending.list,
-  submitPending:async offerId=>{
-   await normalPlane.assertClosed();
-   const offer=await pending.begin(offerId);
+  submitPending:offerId=>submitPending(offerId,null)
+ };
+ async function submitPending(offerId,owner){
+   await normalPlane.assertClosed(owner);
+   const offer=await pending.begin(offerId,owner===null?null:'CLIENT');
    try{
     await effect.withFence({kind:'request',path:'/_iam/r1/enroll/complete',operationId:offerId},async head=>{
      await authority.readFloor(head);
@@ -314,8 +339,7 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
    }catch(e){if(e?.code!=='IAM_ENROLLMENT_PENDING')throw e;}
    await pending.submitted(offerId);
    return {state:'OFFER_SUBMITTED',offerId};
-  }
- };
+ }
  const config=createStagingBackupConfig(env,{pool,budget});
  if(env.P22_BACKUP_PRIVATE_FOLDER_ID!=='1WwvrZWNmldIB6zQG67cVxdxH4B-_-_gc')err('IAM_MVP_BACKUP_DESTINATION');
  const mediaKey=secret(env.P22_DRIVE_VAULT_KEY);

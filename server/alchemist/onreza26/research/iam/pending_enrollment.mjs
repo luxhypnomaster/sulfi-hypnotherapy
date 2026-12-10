@@ -42,20 +42,20 @@ export function createPendingEnrollment({repository,clock=()=>Date.now()}){
     .map(p=>({offerId:p.offer.challengeId,product:p.offer.product,state:p.state,expiresAt:p.expiresAt}));
   });
  }
- async function transition(offerId,from,to){
+ async function transition(offerId,from,to,product=null){
   if(!opaque(offerId))err('IAM_PENDING_INVALID');
   return repository.transaction(async c=>{
    const key=prefix+offerId;
    const rows=(await c.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1 FOR UPDATE',[key])).rows;
    if(rows.length!==1)err('IAM_PENDING_INVALID');
    const p=check(rows[0]);
-   if(p.state!==from||p.expiresAt<=clock()||p.offer.challengeId!==offerId)err('IAM_PENDING_CONFLICT');
+   if(p.state!==from||p.expiresAt<=clock()||p.offer.challengeId!==offerId||product!==null&&p.offer.product!==product)err('IAM_PENDING_CONFLICT');
    const next={...p,state:to};
    const r=await c.query('UPDATE p22_stage26.receipts SET fingerprint=$2,payload=$3 WHERE key=$1 RETURNING fingerprint',[key,digest(next),next]);
    if(r.rows.length!==1||r.rows[0].fingerprint!==digest(next))err('IAM_PENDING_WRITE_UNKNOWN');
    return p.offer;
   });
  }
- return Object.freeze({store,list,begin:offerId=>transition(offerId,'PENDING','SUBMITTING'),
+ return Object.freeze({store,list,begin:(offerId,product=null)=>transition(offerId,'PENDING','SUBMITTING',product),
   submitted:offerId=>transition(offerId,'SUBMITTING','SUBMITTED')});
 }

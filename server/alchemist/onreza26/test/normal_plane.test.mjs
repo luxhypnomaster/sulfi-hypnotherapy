@@ -198,3 +198,61 @@ test('core SQL conflict settlement requires the exact rollback ACK and explicit 
  await assert.rejects(trackNormalEffect(async()=>{throw err('40001');},{allowKnownRollback:true}),/conflict/);
  await assert.rejects(trackNormalEffect(async()=>{try{await trackGas7Transaction(async ack=>{ack('ROLLED_BACK');throw err('40001');});}catch{}throw err('40001');},{allowKnownRollback:true}),/conflict/);
 });
+
+test('automatic enrollment drains ordinary work, excludes operator and other cycles, verifies next floor',async()=>{
+ const f=fixture();await f.ready();
+ let entered,release;const e=new Promise(r=>{entered=r;}),hold=new Promise(r=>{release=r;});
+ const request=f.plane.withFence(f.req,async()=>{entered();await hold;return 5;});await e;
+ let workStarted=false;
+ const cycle=f.plane.autoEnrollmentCycle(async owner=>{
+  workStarted=true;await f.plane.assertClosed(owner);
+  await assert.rejects(f.makePlane().open(),/IAM_NORMAL_AUTO_OWNED/);
+  await assert.rejects(f.makePlane().assertClosed(),/IAM_NORMAL_AUTO_OWNED/);
+  f.setFloor(head(2));
+ });
+ while((await f.plane.inspect()).state==='OPEN')await new Promise(r=>setTimeout(r,1));
+ assert.equal(workStarted,false);assert.equal(f.calls.close,0);
+ await assert.rejects(f.makePlane().close(),/IAM_NORMAL_AUTO_OWNED/);
+ await assert.rejects(f.makePlane().autoEnrollmentCycle(async()=>{}),/IAM_NORMAL_PLANE_CLOSED/);
+ await assert.rejects(f.plane.withFence(f.req,async()=>true),/IAM_NORMAL_PLANE_CLOSED/);
+ release();assert.equal(await request,5);
+ assert.equal((await cycle).head.sequence,2);
+ assert.equal(workStarted,true);assert.equal(f.calls.close,1);assert.equal(f.calls.open,2);
+ assert.equal((await f.plane.inspect()).autoOwner,undefined);assert.equal(await f.plane.readiness(),true);
+});
+test('automatic enrollment never opens a manually closed plane',async()=>{
+ const f=fixture();await f.ready();await f.plane.close();
+ let called=false;
+ await assert.rejects(f.plane.autoEnrollmentCycle(async()=>{called=true;}),/IAM_NORMAL_PLANE_CLOSED/);
+ assert.equal(called,false);assert.equal(f.calls.open,1);
+});
+test('unknown automatic publication leaves durable owner and never opens',async()=>{
+ const f=fixture();await f.ready();let called=0;
+ await assert.rejects(f.plane.autoEnrollmentCycle(async()=>{called++;throw Error('UNKNOWN_PUBLICATION');}),/UNKNOWN_PUBLICATION/);
+ assert.equal(called,1);assert.equal(f.calls.open,1);
+ const other=f.makePlane();assert.equal((await other.inspect()).state,'CLOSED');
+ assert.ok((await other.inspect()).autoOwner);
+ await assert.rejects(other.open(),/IAM_NORMAL_AUTO_OWNED/);
+ await assert.rejects(other.autoEnrollmentCycle(async()=>{called++;}),/IAM_NORMAL_PLANE_CLOSED/);
+ assert.equal(called,1);
+});
+test('lost automatic close/open acknowledgements reconcile by status, no repeated mutation',async()=>{
+ const f=fixture();await f.ready();f.loseClose();f.loseOpen();let called=0;
+ assert.equal((await f.plane.autoEnrollmentCycle(async()=>{called++;f.setFloor(head(2));})).head.sequence,2);
+ assert.equal(called,1);assert.equal(f.calls.close,1);assert.equal(f.calls.open,2);assert.equal(f.calls.status,2);
+});
+test('unverified automatic close leaves durable owner; no submission or open',async()=>{
+ const f=fixture();await f.ready();f.setOffline(true);let called=false;
+ await assert.rejects(f.plane.autoEnrollmentCycle(async()=>{called=true;}),/GAS_UNAVAILABLE/);
+ assert.equal(called,false);assert.equal(f.calls.close,1);assert.equal(f.calls.open,1);
+ assert.equal((await f.plane.inspect()).state,'CLOSE_PENDING');
+ assert.ok((await f.plane.inspect()).autoOwner);
+});
+test('automatic pending transition cannot select MASTER',async()=>{
+ const f=fixture(),p=createPendingEnrollment({repository:f.repository,clock:()=>1000});
+ const offer={purpose:'REGISTER',challengeId:'x'.repeat(43),issuer:'https://accounts.google.com',subject:'fixture',
+  existingUid:null,product:'MASTER',iid:'device',publicKeySpki:'fixture-key',keyFingerprint:'a'.repeat(64),evidence:{product:'MASTER'}};
+ await f.repository.transaction(c=>p.store(offer,c));
+ await assert.rejects(p.begin(offer.challengeId,'CLIENT'),/IAM_PENDING_CONFLICT/);
+ assert.equal((await p.list())[0].state,'PENDING');
+});
