@@ -192,6 +192,8 @@ object R1Native {
                     JSONObject(String(out.toByteArray(),Charsets.UTF_8)).optString("error")
                 }}catch(_:Exception){null}
                 // Preserve only bounded machine codes; never show raw bodies.
+                if(path.startsWith("resume/")&&((status==401&&error=="IAM_RESUME_DENIED")||
+                    (status==403&&error in setOf("IAM_EXTERNAL_GRANT_DENIED","SESSION_REVOKED"))))throw Fault(error!!)
                 if(status==409 && error=="IAM_ENROLLMENT_PENDING")throw Fault(error)
                 if(path=="enroll/challenge" && status==409 && error=="IAM_EFFECT_BUSY")throw Fault(error)
                 if(status==404)throw Fault("IAM_R1_ROUTE_NOT_AVAILABLE")
@@ -279,7 +281,7 @@ object R1Native {
         val result=obj("token" to token,"uid" to actualUid,"installationId" to iid,"product" to b.product,"expiresAt" to exp)
         q.optJSONObject("identity")?.let { identity ->
             val sub=identity.getString("subject");val role=identity.getString("role")
-            demand(ownerFor(b,sub)==b.owner && role in setOf("OWNER","ADMIN","CLIENT") &&
+            demand(ownerFor(b,sub)==b.owner && role in setOf("OWNER","ADMIN","EDITOR","CLIENT") &&
                 (b.product!="CLIENT" || role=="CLIENT"),"IAM_R1_IDENTITY_MISMATCH")
             result.put("subject",sub).put("role",role)
         }
@@ -352,13 +354,20 @@ object R1Native {
             if(cached!=null && cached.getString("installationId")==old.getString("iid") &&
                 f.optString("uid")==cached.getString("uid") && cached.getLong("expiresAt")>System.currentTimeMillis()+b.minValidity)
                 return cached
-            val reply=resume(c,b,g,worker,old,f)
-            synchronized(gate){
-                checkFence(c,b,g,worker)
-                f.put("uid",reply.getString("uid"));old.put("registered",true)
-                store.save(old);current=reply
+            val reply=try{resume(c,b,g,worker,old,f)}catch(e:Fault){
+                // Positive revocation only: interactive same-key LINK, never new installation.
+                if(worker||a==null||!old.optBoolean("registered")||e.message !in setOf("IAM_RESUME_DENIED","IAM_EXTERNAL_GRANT_DENIED","SESSION_REVOKED"))throw e
+                synchronized(gate){checkFence(c,b,g,worker);old.remove("family");old.put("pendingOwner",b.owner);store.save(old);current=null}
+                null
             }
-            return reply
+            if(reply!=null){
+                synchronized(gate){
+                    checkFence(c,b,g,worker)
+                    f.put("uid",reply.getString("uid"));old.put("registered",true)
+                    store.save(old);current=reply
+                }
+                return reply
+            }
         }
         if(worker||a==null)throw Fault("IAM_R1_INTERACTIVE_REQUIRED")
         val state=old ?: obj("version" to 1,"iid" to UUID.randomUUID().toString(),"product" to b.product,
@@ -378,7 +387,7 @@ object R1Native {
         demand(q.getString("googleNonce")==nonce && q.getString("attestationNonce")==attNonce)
         // A fresh nonce still needs real Google proof; prefer the already
         // authorized account only, with no fallback to another account.
-        val token=google(a,b,nonce,g,knownAccount=pendingLink)
+        val token=google(a,b,nonce,g,knownAccount=pendingLink||(state.optBoolean("registered")&&b.owner.matches(hashPattern)))
         if(b.owner.isEmpty())b=b.copy(owner=ownerFor(b,jwt(token).getString("sub")))
         checkFence(c,b,g,worker)
         if(purpose=="REGISTER")registerKey(iid,opaque(attNonce))

@@ -179,7 +179,7 @@ class AlchemistDiaryApi extends DiaryApi {
     // Only the P22 actor checked against the current external authority can
     // grant the local OWNER workspace. Never feed an R1 bearer to GAS.
     _subject = result.subject;
-    _verifiedRole = result.role == 'OWNER' ? 'MASTER' : 'CLIENT';
+    _verifiedRole = const {'OWNER','ADMIN'}.contains(result.role) ? 'MASTER' : 'CLIENT';
     _identityExpiresAt = until;
     _identityRejected = false;
     _r1Verified = true;

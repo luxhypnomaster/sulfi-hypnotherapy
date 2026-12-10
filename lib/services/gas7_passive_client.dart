@@ -96,7 +96,7 @@ class Gas7PassiveClient {
 
   /// One explicit action, one independent R1 proof, one network attempt.
   Future<Map<String,dynamic>> _independent(String operation,Map<String,dynamic> input,
-      {bool includeProof=false,Future<void> Function()? beforeSend}) async {
+      {bool includeProof=false,Future<void> Function()? beforeSend,Future<Map<String,dynamic>> Function(Map<String,dynamic>)? deliverStaff}) async {
     final native=_native,owner=_ownerBinding?.call(),epoch=identityEpoch();
     final fence=identityFence;
     void check() {
@@ -109,10 +109,14 @@ class Gas7PassiveClient {
     }
     check();
     final request=Map<String,dynamic>.from(jsonDecode(jsonEncode(input)) as Map);
-    final action=<String,dynamic>{'operation':operation,'request':request};
-    final hash=contentDigest(action);
     final identity=await native.gas7Identity(owner:owner,epoch:epoch);
     check();
+    if(deliverStaff!=null){
+      if(operation!='gas7.authorityMutate'||request['operation']!='STAFF_ADMIT'||!includeProof)throw const FormatException('STAFF_ACTION');
+      request['request']={...(request['request'] as Map<String,dynamic>),'actorUid':identity.uid,'actorIid':identity.iid};
+    }
+    final action=<String,dynamic>{'operation':operation,'request':request};
+    final hash=contentDigest(action);
     final challenge=await _api.call('gas7.masterChallenge',{
       'targetRef':targetRef,'uid':identity.uid,'iid':identity.iid,'actionHash':hash,
     });
@@ -129,7 +133,8 @@ class Gas7PassiveClient {
       maxAttempts:1,callTimeout:const Duration(seconds:15),credential:() async {check();return credential;});
     if(beforeSend!=null)await beforeSend();
     check();
-    final result=await api.call(operation,{...request,if(includeProof)'proof':proof});
+    final payload={...request,if(includeProof)'proof':proof};
+    final result=deliverStaff==null?await api.call(operation,payload):await deliverStaff(payload);
     check();
     return result;
   }
@@ -276,6 +281,14 @@ class Gas7PassiveClient {
     'targetRef':targetRef,'offerId':offerId,'offerDigest':offerDigest,
     'expectedDigest':expectedDigest,'requestId':requestId,
   },includeProof:true);
+  Future<Map<String,dynamic>> admitStaff({
+    required String uid,required String iid,required String requestId,required String expectedDigest,
+    required int expectedRoleVersion,required String expectedTrustRevision,
+    required Future<Map<String,dynamic>> Function(Map<String,dynamic>) deliver,
+  }) => _independent('gas7.authorityMutate',{
+    'targetRef':targetRef,'operation':'STAFF_ADMIT','requestId':requestId,'expectedDigest':expectedDigest,
+    'request':{'uid':uid,'iid':iid,'expectedRoleVersion':expectedRoleVersion,'expectedTrustRevision':expectedTrustRevision},
+  },includeProof:true,deliverStaff:deliver);
   Future<Map<String,dynamic>> readAuthorityRole(String? accountId) =>
       _independent('gas7.authorityRole',{'targetRef':targetRef,'accountId':accountId});
   Future<Map<String,dynamic>> mutateAuthority({

@@ -405,7 +405,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
         : parameters;
     final wire = r1Enabled ? P22R1Wire.resolve(route, request,
         transferDirection: transferDirection) : null;
-    final minValidityMs = const {'capsules/v2/run','admin/release-prepare'}.contains(route) ? 140000 : 5000;
+    final minValidityMs = const {'capsules/v2/run','admin/release-prepare','admin/staff-admit'}.contains(route) ? 140000 : 5000;
     var current = _session;
     if (current == null ||
         current.expires <= _clock().millisecondsSinceEpoch +
@@ -719,7 +719,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
       final current=await _readGas7Role(gas,binding,local.accountId);
       _check(binding);
       return {...result,'source':'gas7-authority','installationSource':'authoritative-sql',
-        'account':current['account'],'authorityHead':current['head']};
+        'account':current['account'],'authorityHead':current['head'],'staffLinks':current['staffLinks']};
     }
     return result;
   }
@@ -784,6 +784,26 @@ class P22StagingClient implements CatalogSnapshotTransport {
       h['sequence'] is! int||h['sequence']<1||!p22AdminHash(h['digest'])||
       !p22AdminHash(h['previous'])||!p22AdminId(h['operationId']))throw const FormatException('GAS7_ROLE_READBACK');
     return r;
+  }
+
+  Future<Map<String,dynamic>> confirmStaff(P22IamAccount selected,String iid,String trust,String requestId) async {
+    if(!r1Enabled||!iamWritesEnabled||_r1Product!='MASTER'||!p22AdminId(iid)||!p22AdminId(requestId))throw const FormatException('STAFF_ACTION');
+    final binding=_backupBinding(),gas=_roleClient();
+    final current=await _readGas7Role(gas,binding,selected.accountId);
+    final actor=P22IamAccount(current['actor'] as Map),target=P22IamAccount(current['account'] as Map);
+    final links=current['staffLinks'],head=current['head'] as Map;
+    if(!actor.canEdit(target)||!const ['ADMIN','EDITOR'].contains(target.role)||
+      target.role!=selected.role||target.roleVersion!=selected.roleVersion||links is! List||
+      !links.any((x)=>x is Map&&x['iid']==iid&&x['status']=='ACTIVE'&&x['admissionScope']=='BASE'&&x['blocked']==false&&x['trustRevision']==trust))
+      throw const FormatException('STAFF_SELECTION_CHANGED');
+    final receipt=await gas.admitStaff(uid:target.accountId,iid:iid,requestId:requestId,
+      expectedDigest:head['digest'] as String,expectedRoleVersion:target.roleVersion,expectedTrustRevision:trust,
+      deliver:(q)=>_authorized('admin/staff-admit',q,retry401:false,requiredUid:actor.accountId));
+    _check(binding);
+    final after=await _readGas7Role(gas,binding,target.accountId),next=after['staffLinks'];
+    if(next is! List||!next.any((x)=>x is Map&&x['iid']==iid&&x['admissionScope']=='STAFF'&&x['status']=='ACTIVE'&&x['blocked']==false&&x['trustRevision']!=trust))
+      throw const FormatException('STAFF_READBACK');
+    return receipt;
   }
 
   bool _adminCommandBusy = false;

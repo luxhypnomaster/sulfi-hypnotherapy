@@ -349,6 +349,23 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
     await _execute(intent);
   }
 
+  Future<void> _confirmStaff(Map link) async {
+    final target=_targetIam,actor=_iamActor;
+    if(!_active||_busy||_pending!=null||target==null||actor==null||!actor.canEdit(target))return;
+    final iid=link['iid'] as String,trust=link['trustRevision'] as String;
+    final yes=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Подтвердить STAFF'),
+      content:Text('Допустить устройство $iid к служебной роли ${target.role}?'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Отмена')),
+        TextButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Подтвердить'))]));
+    if(yes!=true||!_active)return;
+    await _run(() async {
+      _lookup=null; // Unknown result requires a fresh authoritative lookup, never automatic resend.
+      await _signals.client.confirmStaff(target,iid,trust,newId());
+      if(_active)_notice='Служебный допуск подтверждён. Обновите поиск.';
+    });
+  }
+
   static const _dimensionLabels = {
     'immersion': 'Погружение',
     'comfort': 'Комфорт',
@@ -618,7 +635,7 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
     final roles = data['roles'],
         owners = data['ownerComposition'],
         account = _lookup?['account'];
-    final installs = _lookup?['installations'];
+    final installs = _lookup?['installations'],staffLinks=_lookup?['staffLinks'];
     return [
       ..._counts(data, const {
         'registeredAccounts': 'Учётные записи',
@@ -696,6 +713,13 @@ class _P22AdminDetailsState extends State<P22AdminDetails> {
           onPressed: _busy || _pending != null ? null : _changeIam,
           child: const Text('Изменить полномочия'),
         ),
+      if (staffLinks is List && staffLinks.length<=20)
+        for(final link in staffLinks)
+          if(link is Map&&p22AdminId(link['iid'])&&link['trustRevision'] is String)
+            ListTile(title:Text('MASTER ${link['iid']}'),subtitle:Text('${link['admissionScope']} · ${link['status']}'),
+              trailing:link['admissionScope']=='BASE'&&link['status']=='ACTIVE'&&link['blocked']==false&&
+                _targetIam!=null&&_iamActor!=null&&_iamActor!.canEdit(_targetIam!)&&const ['ADMIN','EDITOR'].contains(_targetIam!.role)
+                ?TextButton(onPressed:_busy||_pending!=null?null:()=>_confirmStaff(link),child:const Text('STAFF')):null),
       if (installs is List && installs.length <= 20)
         for (final installation in installs)
           if (installation is Map &&

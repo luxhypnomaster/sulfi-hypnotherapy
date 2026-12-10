@@ -53,7 +53,7 @@ class P22NativeCredentials implements P22R1Credentials {
     }
     if(q==null||q['product']!=product||q['subject'] is! String||
         !RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(q['subject'] as String)||
-        !const {'OWNER','ADMIN','CLIENT'}.contains(q['role'])||
+        !const {'OWNER','ADMIN','EDITOR','CLIENT'}.contains(q['role'])||
         (product=='CLIENT'&&q['role']!='CLIENT')||q['expiresAt'] is! int) {
       throw AlchemistFailure.server(503,'IAM_R1_IDENTITY_MISMATCH');
     }
