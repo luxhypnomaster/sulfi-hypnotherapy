@@ -46,6 +46,9 @@ for(const [path,a] of adminV1Routes){
 }
 add('admin/overview','overview',null,'admin');
 add('admin/release-prepare','releasePrepare',null,'admin',true);
+// Only existing ordinary routes may overlap; mixed, step-up and admin
+// routes keep the previous exclusive admission rule.
+export const isOrdinaryP22Request=path=>routes.get(path)?.access==='ordinary';
 const plain=v=>v&&Object.getPrototypeOf(v)===Object.prototype;
 const exact=(v,ks)=>plain(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);

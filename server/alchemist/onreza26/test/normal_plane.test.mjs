@@ -47,11 +47,12 @@ function fixture(){
   }
  };
  const readFloor=async h=>{if(digest(h)!==digest(floor))throw Error('FLOOR_MISMATCH');return {head:h};};
- const plane=createNormalPlane({repository,expectedDatabase:'db',scope:'scope',epoch:'epoch',targetRef:'target',principal:'machine',
+ const makePlane=()=>createNormalPlane({repository,expectedDatabase:'db',scope:'scope',epoch:'epoch',targetRef:'target',principal:'machine',
   control,readFloor,track:async fn=>({value:await fn(),error:null}),uuid:()=> 'operation-'+(++n)});
+ const plane=makePlane();
  const ready=async()=>{await plane.initialize({head:floor,verifyVirgin:async()=>true});await plane.open();};
  const req={kind:'request',path:'/_iam/r1/resume/complete'};
- return {plane,repository,calls,ready,req,readFloor,setFloor:h=>{floor=h;},setOffline:v=>{offline=v;},
+ return {plane,makePlane,repository,calls,ready,req,readFloor,setFloor:h=>{floor=h;},setOffline:v=>{offline=v;},
   loseOpen:()=>{lostOpen=true;},loseClose:()=>{lostClose=true;},quarantine:()=>{security.recovery_status='QUARANTINED';},rows:()=>rows};
 }
 test('normal login/protected operation and readiness do not call GAS7 when it is unavailable',async()=>{
@@ -120,4 +121,55 @@ test('verified local registration is pending, only one explicit submission, no r
  await assert.rejects(p.begin(offer.challengeId),/IAM_PENDING_CONFLICT/);
  await p.submitted(offer.challengeId);assert.deepEqual(await p.list(),[]);
  assert.equal(f.calls.open+f.calls.close+f.calls.status,0);
+});
+
+test('two ordinary requests overlap and readiness remains current; drain waits for both',async()=>{
+ const f=fixture();await f.ready();
+ let e1,e2,r1,r2;
+ const a=new Promise(r=>{e1=r;}),b=new Promise(r=>{e2=r;});
+ const h1=new Promise(r=>{r1=r;}),h2=new Promise(r=>{r2=r;});
+ const x=f.plane.withFence(f.req,async()=>{e1();await h1;return 1;});await a;
+ const y=f.plane.withFence({kind:'request',path:'/_iam/r1/catalog/head'},async()=>{e2();await h2;return 2;});await b;
+ assert.equal(await f.plane.readiness(),true);
+ assert.equal((await f.plane.inspect()).active,true);
+ await assert.rejects(f.plane.withFence({kind:'backup',action:'create'},async()=>true),/IAM_EFFECT_BUSY/);
+ assert.equal((await f.plane.close()).state,'DRAINING');
+ r1();assert.equal(await x,1);assert.equal((await f.plane.close()).state,'DRAINING');assert.equal(f.calls.close,0);
+ r2();assert.equal(await y,2);assert.equal((await f.plane.close()).state,'CLOSED');assert.equal(f.calls.close,1);
+});
+test('unknown marker survives other settlement; no new admission or external close',async()=>{
+ const f=fixture();await f.ready();
+ let e,r;const entered=new Promise(x=>{e=x;}),hold=new Promise(x=>{r=x;});
+ const running=f.plane.withFence(f.req,async()=>{e();await hold;return 1;});await entered;
+ await assert.rejects(f.plane.withFence(f.req,async()=>{throw Error('UNCERTAIN');}),/UNCERTAIN/);
+ assert.equal(await f.plane.readiness(),false);
+ await assert.rejects(f.plane.withFence(f.req,async()=>true),/IAM_EFFECT_BUSY/);
+ r();await running;assert.equal((await f.plane.close()).state,'DRAINING');assert.equal(f.calls.close,0);
+});
+test('foreign process cannot adopt or remove an in-flight marker',async()=>{
+ const f=fixture();await f.ready();
+ let e,r;const entered=new Promise(x=>{e=x;}),hold=new Promise(x=>{r=x;});
+ const running=f.plane.withFence(f.req,async()=>{e();await hold;return 1;});await entered;
+ const other=f.makePlane();
+ assert.equal(await other.readiness(),false);
+ await assert.rejects(other.withFence(f.req,async()=>true),/IAM_EFFECT_BUSY/);
+ r();await running;assert.equal(await other.readiness(),true);
+});
+test('bounded ordinary admission; ninth does not execute and readiness remains true',async()=>{
+ const f=fixture();await f.ready();const runs=[],releases=[];
+ for(let i=0;i<8;i++){
+  let e,r;const entered=new Promise(x=>{e=x;}),hold=new Promise(x=>{r=x;});releases.push(r);
+  runs.push(f.plane.withFence(f.req,async()=>{e();await hold;return i;}));await entered;
+ }
+ let called=false;await assert.rejects(f.plane.withFence(f.req,async()=>{called=true;}),/IAM_EFFECT_BUSY/);
+ assert.equal(called,false);assert.equal(await f.plane.readiness(),true);
+ releases.forEach(r=>r());assert.deepEqual(await Promise.all(runs),[0,1,2,3,4,5,6,7]);
+ assert.equal((await f.plane.inspect()).active,false);
+});
+test('exclusive request never overlaps ordinary admission',async()=>{
+ const f=fixture();await f.ready();
+ let e,r;const entered=new Promise(x=>{e=x;}),hold=new Promise(x=>{r=x;});
+ const running=f.plane.withFence({kind:'request',path:'/_iam/r1/p22/content/v2/publish'},async()=>{e();await hold;return 1;});await entered;
+ await assert.rejects(f.plane.withFence(f.req,async()=>true),/IAM_EFFECT_BUSY/);
+ r();await running;assert.equal(await f.plane.withFence(f.req,async()=>2),2);
 });

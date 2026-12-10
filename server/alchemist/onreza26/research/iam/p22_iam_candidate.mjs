@@ -14,6 +14,7 @@ import {createGas7AuthorityReader} from './gas7_authority_reader.mjs';
 import {createGas7R1Bindings} from './gas7_r1_bindings.mjs';
 import {createGas7EffectClient,trackGas7Transaction,trackNormalEffect} from './gas7_effect_client.mjs';
 import {createNormalPlane} from './normal_plane.mjs';
+import {isOrdinaryP22Request} from './p22_application.mjs';
 import {createPendingEnrollment} from './pending_enrollment.mjs';
 import {assertVirginTarget,assertVirginAuthority,prepareNativeFirstStart,assertGreenfieldTriggers,greenfieldReceipt,readGreenfieldReceipt} from './greenfield_target.mjs';
 import {createStagingBackupConfig} from '../../adapters/backup_runtime.mjs';
@@ -278,7 +279,7 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
   },offerEnrollment:pending.store});
  normalPlane=createNormalPlane({repository:controlRepo,expectedDatabase,scope,epoch,
   targetRef:authorityConfig.effect.targetRef,principal:authorityConfig.effect.principal,
-  control:effect,readFloor:authority.readFloor,track:trackNormalEffect});
+  control:effect,readFloor:authority.readFloor,track:trackNormalEffect,ordinaryRequest:isOrdinaryP22Request});
  const privateControl={
   initialize:async operationId=>{
    if(!id(operationId))err('IAM_GREENFIELD_OPERATION_REQUIRED');

@@ -3,6 +3,8 @@ import {digest} from '../../core/contracts.mjs';
 import {verifySchemaTarget} from '../../core/schema_profile.mjs';
 
 // One durable local execution gate, using the existing SQL receipts store.
+// Bounded overlapping ordinary requests; exclusive backup/admin operations.
+// No process may treat a foreign or orphaned durable marker as settled.
 // A persistent GAS7 P22 claim protects the exact externally admitted floor.
 // No GAS7 RPC belongs to withFence/readiness. Only explicit private control
 // operations may acquire or release that claim; no timeout-based unlock.
@@ -13,10 +15,18 @@ const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).len
 const equal=(a,b)=>digest(a)===digest(b);
 const err=(code,status=503)=>{const e=Error(code);e.code=code;e.status=status;throw e;};
 const states=['CLOSED','OPENING','OPEN','DRAINING','CLOSE_PENDING'];
+const capacity=8;
+const ordinaryCore=new Set(['request:/_iam/r1/enroll/challenge','request:/_iam/r1/enroll/complete',
+ 'request:/_iam/r1/resume/challenge','request:/_iam/r1/resume/complete','request:/_iam/r1/session/logout',
+ 'request:/_iam/r1/catalog/head','request:/_iam/r1/catalog/snapshot']);
+// Keep the existing empty and single-marker representation; old readers
+// reject a multi-marker state rather than accidentally opening it.
+const entries=a=>a===null?[]:Array.isArray(a)?a:[a];
+const packed=a=>a.length===0?null:a.length===1?a[0]:a;
 
-export function createNormalPlane({repository,expectedDatabase,scope,epoch,targetRef,principal,control,readFloor,track,uuid=randomUUID}){
+export function createNormalPlane({repository,expectedDatabase,scope,epoch,targetRef,principal,control,readFloor,track,uuid=randomUUID,ordinaryRequest=()=>false}){
  if(![expectedDatabase,scope,epoch,targetRef,principal].every(id)||
-  [repository?.transaction,control?.openNormal,control?.normalStatus,control?.closeNormal,readFloor,track,uuid].some(f=>typeof f!=='function'))err('IAM_NORMAL_PLANE_CONFIG');
+  [repository?.transaction,control?.openNormal,control?.normalStatus,control?.closeNormal,readFloor,track,uuid,ordinaryRequest].some(f=>typeof f!=='function'))err('IAM_NORMAL_PLANE_CONFIG');
  const validHead=h=>exact(h,['scope','epoch','sequence','digest','operationId'])&&h.scope===scope&&h.epoch===epoch&&
   Number.isSafeInteger(h.sequence)&&h.sequence>=1&&sha(h.digest)&&id(h.operationId);
  function canonicalClaim(c){
@@ -25,7 +35,16 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
   const h=c.floor;
   return {operationId:c.operationId,targetRef,kind:'P22',principal,floor:{scope,epoch,sequence:h.sequence,digest:h.digest,operationId:h.operationId},binding:'normal-plane'};
  }
+ const local=new Map();let gateTail=Promise.resolve();
+ const ordinary=p=>ordinaryCore.has(p)||p.startsWith('request:')&&ordinaryRequest(p.slice(8))===true;
+ const allLocal=a=>entries(a).every(x=>local.has(x.operationId)&&equal(local.get(x.operationId),x));
  const validActive=a=>exact(a,['operationId','purpose'])&&id(a.operationId)&&typeof a.purpose==='string'&&a.purpose.length<=256;
+ function validActives(a){
+  const list=entries(a);
+  return list.length<=capacity&&(!Array.isArray(a)||list.length>=2)&&list.every(validActive)&&
+   new Set(list.map(x=>x.operationId)).size===list.length&&
+   (list.length<=1||list.every(x=>ordinary(x.purpose)));
+ }
  function closedReceipt(s){return 'normal-close-'+digest({claim:canonicalClaim(s.claim),state:'DRAINED',scope,epoch,targetRef});}
  function checked(s){
   if(!exact(s,['version','scope','epoch','targetRef','phase','head','operationId','claim','active','closeReceipt'])||
@@ -36,7 +55,7 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
    if(!id(s.operationId)||s.claim!==null||s.active!==null||s.closeReceipt!==null)err('IAM_NORMAL_STATE_INVALID');
   }else{
    const c=canonicalClaim(s.claim);
-   if(s.operationId!==c.operationId||!equal(s.head,c.floor)||s.active!==null&&!validActive(s.active))err('IAM_NORMAL_STATE_INVALID');
+   if(s.operationId!==c.operationId||!equal(s.head,c.floor)||!validActives(s.active))err('IAM_NORMAL_STATE_INVALID');
    if(s.phase==='CLOSE_PENDING'){
     if(s.active!==null||s.closeReceipt!==closedReceipt(s))err('IAM_NORMAL_STATE_INVALID');
    }else if(s.closeReceipt!==null)err('IAM_NORMAL_STATE_INVALID');
@@ -45,7 +64,7 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
  }
  const nextClosed=head=>({version:1,scope,epoch,targetRef,phase:'CLOSED',head,operationId:null,claim:null,active:null,closeReceipt:null});
  async function locked(fn,{readOnly=false,virgin=false}={}){
-  return repository.transaction(async c=>{
+  const run=()=>repository.transaction(async c=>{
    await verifySchemaTarget(c,expectedDatabase);
    const rows=(await c.query("SELECT revision,recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'"+(readOnly?'':' FOR UPDATE'))).rows;
    if(rows.length!==1||(!virgin&&rows[0].recovery_status!=='READY'))err('IAM_RECOVERY_CLOSED');
@@ -60,6 +79,10 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
    };
    return fn({c,s,save,security:rows[0]});
   },{readOnly,applyFailureInjection:false});
+  if(readOnly)return run();
+  // Serialize only the short local control transactions, not request work.
+  // No remote calls occur under this queue or the SQL gate lock.
+  const task=gateTail.then(run);gateTail=task.catch(()=>{});return task;
  }
  function need(s,phase){if(!s||s.phase!==phase)err('IAM_NORMAL_PLANE_CLOSED');return s;}
  function monotonic(old,h){return h.sequence>old.sequence||h.sequence===old.sequence&&equal(h,old);}
@@ -156,20 +179,29 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
  async function withFence(purpose,perform){
   const p=purposeName(purpose),operationId=uuid();
   if(typeof perform!=='function'||!id(operationId))err('IAM_NORMAL_CLAIM_INVALID');
-  const active={operationId,purpose:p};
-  const head=await locked(async({s,save})=>{
-   need(s,'OPEN');if(s.active!==null)err('IAM_EFFECT_BUSY',409);
-   await save({...s,active});return s.head;
-  });
-  // Only local SQL and the existing direct Docs reader are involved. A thrown
-  // unknown effect leaves active durable; close cannot falsely claim drain.
-  const result=await track(()=>perform(head));
-  await locked(async({s,save})=>{
-   if(!s||!['OPEN','DRAINING'].includes(s.phase)||!equal(s.head,head)||!equal(s.active,active))err('IAM_NORMAL_SETTLEMENT_UNKNOWN');
-   await save({...s,active:null});
-  });
-  if(result.error)throw result.error;
-  return result.value;
+  if(local.size>=capacity||local.has(operationId))err('IAM_EFFECT_BUSY',409);
+  const active={operationId,purpose:p};local.set(operationId,active);
+  try{
+   const head=await locked(async({s,save})=>{
+    need(s,'OPEN');const list=entries(s.active);
+    // Another process (or an interrupted predecessor) may own a marker.
+    // Never admit over an unowned/unknown effect; no timeout clears it.
+    if(!allLocal(s.active))err('IAM_EFFECT_BUSY',409);
+    if(list.length>=capacity||list.some(x=>x.operationId===operationId)||
+       list.length&&(!ordinary(p)||list.some(x=>!ordinary(x.purpose))))err('IAM_EFFECT_BUSY',409);
+    await save({...s,active:packed([...list,active])});return s.head;
+   });
+   // The existing tracker must acknowledge every effect before removing
+   // just this operation. Other markers and the external floor stay intact.
+   const result=await track(()=>perform(head));
+   await locked(async({s,save})=>{
+    const list=entries(s?.active??null),found=list.find(x=>x.operationId===operationId);
+    if(!s||!['OPEN','DRAINING'].includes(s.phase)||!equal(s.head,head)||!found||!equal(found,active))err('IAM_NORMAL_SETTLEMENT_UNKNOWN');
+    await save({...s,active:packed(list.filter(x=>x.operationId!==operationId))});
+   });
+   if(result.error)throw result.error;
+   return result.value;
+  }finally{local.delete(operationId);}
  }
  async function inspect(){
   return locked(({s,security})=>({
@@ -179,7 +211,7 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
  }
  async function assertClosed(){return locked(({s})=>{need(s,'CLOSED');return true;},{readOnly:true});}
  async function readiness(){try{
-  const head=await locked(({s})=>{need(s,'OPEN');if(s.active!==null)err('IAM_EFFECT_BUSY');return s.head;},{readOnly:true});
+  const head=await locked(({s})=>{need(s,'OPEN');if(!allLocal(s.active))err('IAM_EFFECT_BUSY');return s.head;},{readOnly:true});
   await readFloor(head);return true;
  }catch{return false;}}
  return Object.freeze({initialize,open,reconcileOpen,close,reconcileClose,finishConfirmedClose,withFence,assertClosed,readiness,inspect});
