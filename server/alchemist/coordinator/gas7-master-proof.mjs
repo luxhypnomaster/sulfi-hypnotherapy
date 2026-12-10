@@ -74,7 +74,7 @@ export function createGas7MasterProof({storePort,environment,audience,googleAudi
  function select(current,uid,iid){
   const p=current.record.authority,a=p.accounts.find(x=>x.uid===uid),d=p.installations.find(x=>x.iid===iid),l=p.links.find(x=>x.uid===uid&&x.iid===iid);
   if(!a||!d||!l||a.blocked||d.blocked||!['OWNER','ADMIN'].includes(a.role)||
-     d.product!=='MASTER'||l.product!=='MASTER'||d.deviceMode!=='PERSONAL'||l.deviceMode!=='PERSONAL'||l.status!=='ACTIVE')fail('AUTHORITY_ACTOR_DENIED');
+     d.product!=='MASTER'||l.product!=='MASTER'||d.deviceMode!=='PERSONAL'||l.deviceMode!=='PERSONAL'||l.status!=='ACTIVE'||l.admissionScope!=='STAFF'||l.staffRoleVersion!==a.roleVersion)fail('AUTHORITY_ACTOR_DENIED');
   return {a,d,l};
  }
  function load(){

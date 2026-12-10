@@ -19,7 +19,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
   readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings,
   nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,admitStartupClaim,
-  assertGreenfieldInstalled,markGreenfieldDelivery,clock=()=>Date.now()}){
+  assertGreenfieldInstalled,markGreenfieldDelivery,readGreenfieldActivation,clock=()=>Date.now()}){
   const ownerOnly=profile?.mode==='MVP_OWNER_ONLY';
   if(!ownerOnly&&profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
     profile.authority?.parentId!==parentId||typeof verifyMachineIdentity!=='function'||
@@ -180,13 +180,13 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     }
     // Other positive device admission is bound to the exact verified workload
     // claim or the existing owner/scoped-admin proof. No generic fallback.
-    if(['FIRST_OWNER_DEVICE','AUTO_CLIENT_DEVICE'].includes(proof?.kind)){
+    if(['FIRST_OWNER_DEVICE','AUTO_BASE_DEVICE'].includes(proof?.kind)){
       const current={record:old,digest:storePort.sha256(canonical(old))},c=proof.claim;
       if(verifyMachineIdentity(proof.credential,profile.effectMachineSubject,profile.effectMachineAudience)!==profile.effectMachineSubject||
         c?.kind!=='P22'||c.principal!==profile.effectMachineSubject||c.binding!=='request:/_iam/r1/enroll/complete'||
         c.floor?.digest!==current.digest||next.operationId!==c.operationId||proof.outcome!=='DENIED'||proof.receiptId!==c.operationId)return false;
       assertReleaseWritesAllowed?.();effect.assertClaim(current,c);
-      const plan=proof.kind==='FIRST_OWNER_DEVICE'?offers.firstOwnerPlan(current,c):offers.autoClientPlan(current,c);
+      const plan=proof.kind==='FIRST_OWNER_DEVICE'?offers.firstOwnerPlan(current,c):offers.autoBasePlan(current,c);
       if(!plan?.changed||canonical(plan.authority)!==canonical(next.authority))return false;
       // SQL rollback is acknowledged by the verified workload. The
       // common claim stays active until the new Docs head and floor are
@@ -204,7 +204,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   }
   const authority=createGas7AuthorityStore({Drive,UrlFetchApp,ScriptApp,storePort,
     profile:profile.authority,normalizeAuthority:codec.normalizeAuthority,admitBootstrap:admitGenesis,admitMutation,afterMutation:(old,next,proof,receipt)=>{
-      if(!['FIRST_OWNER_DEVICE','AUTO_CLIENT_DEVICE'].includes(proof?.kind))return;
+      if(!['FIRST_OWNER_DEVICE','AUTO_BASE_DEVICE'].includes(proof?.kind))return;
       if(receipt.operationId!==proof.claim.operationId||receipt.digest!==next.digest||
         next.record.previous!==old.digest)fail('AUTHORITY_ENROLLMENT_WRITE_UNKNOWN');
       // Deliberately settle against the exact predecessor floor of this
@@ -230,7 +230,11 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       if(!t||!a||t.uid!==a.uid&&a.role!=='OWNER'&&
         (!a.canManageSubordinateRoles||t.role==='OWNER'||t.canManageSubordinateRoles))fail('AUTHORITY_TARGET_DENIED');
       const project=x=>({accountId:x.uid,role:x.role,roleVersion:x.roleVersion,canManageSubordinateRoles:x.canManageSubordinateRoles});
-      return {targetRef:profile.targetRef,actor:project(a),account:project(t),
+      const staffLinks=payload.links.filter(l=>l.uid===t.uid&&l.product==='MASTER').slice(0,20).map(l=>{
+        const d=payload.installations.find(x=>x.iid===l.iid);
+        return {iid:l.iid,status:l.status,trustRevision:l.trustRevision,admissionScope:l.admissionScope==='STAFF'?'STAFF':'BASE',blocked:!d||d.blocked||t.blocked};
+       });
+       return {targetRef:profile.targetRef,actor:project(a),account:project(t),staffLinks,
         head:{sequence:current.record.sequence,digest:current.digest,operationId:current.record.operationId,previous:current.record.previous}};
     });
   }
@@ -238,7 +242,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     if(typeof verifyAuthorityActor!=='function'||typeof admitAuthorityMutationFence!=='function')fail('AUTHORITY_MUTATION_BINDING_REQUIRED');
     if(typeof q.requestId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(q.requestId)||
       typeof q.expectedDigest!=='string'||!/^[a-f0-9]{64}$/.test(q.expectedDigest)||
-      !['ROLE_SET','TRUST_SET'].includes(q.operation)||(q.operation==='ROLE_SET'&&q.request?.requestId!==q.requestId))fail('AUTHORITY_ACTION_INVALID');
+      !['ROLE_SET','TRUST_SET','STAFF_ADMIT'].includes(q.operation)||(q.operation==='ROLE_SET'&&q.request?.requestId!==q.requestId))fail('AUTHORITY_ACTION_INVALID');
     const action={operation:q.operation,request:q.request};
     const proof={kind:'R1_ADMIN_ACTION',action,requestId:q.requestId,expectedDigest:q.expectedDigest,credential,stepUp:q.proof};
     const p=authority.withCurrent(current=>{
@@ -268,9 +272,9 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       if(canonical(s.last)===canonical({claim:c,outcome:q.outcome,receiptId:q.receiptId}))return null;
       effect.assertClaim(current,c);
       const first=offers.firstOwnerPlan(current,c);
-      const plan=first??offers.autoClientPlan(current,c);
+      const plan=first??offers.autoBasePlan(current,c);
       if(!plan?.changed)return null;
-      const kind=first?'FIRST_OWNER_DEVICE':'AUTO_CLIENT_DEVICE';
+      const kind=first?'FIRST_OWNER_DEVICE':'AUTO_BASE_DEVICE';
       if(!Number.isSafeInteger(current.record.sequence+1))fail('AUTHORITY_REVISION_LIMIT');
       return {plan,kind,digest:current.digest,record:{version:1,state:'ACTIVE',scope:current.record.scope,epoch:current.record.epoch,
        sequence:current.record.sequence+1,previous:current.digest,operationId:c.operationId,authority:plan.authority}};
@@ -451,6 +455,27 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       return terminal;
     });
   }
+  function activationProof(current,principal){
+    if(typeof readGreenfieldActivation!=='function'||typeof assertReleaseWritesAllowed!=='function')fail('GREENFIELD_DELIVERY_REQUIRED');
+    const m=readGreenfieldActivation(current),state=effect.read(),last=state.last;
+    if(!m||state.active!==null||state.startup!==null||state.startupLast!==null||
+      last?.outcome!=='PASS'||last.claim.kind!=='DEPLOY'||last.claim.operationId!==m.operationId||
+      last.claim.binding!=='deploy:'+m.commitSha||last.claim.targetRef!==profile.targetRef||
+      last.claim.floor.scope!==m.scope||last.claim.floor.epoch!==m.epoch||
+      last.claim.floor.sequence!==1||last.claim.floor.digest!==m.authorityDigest)fail('GREENFIELD_DELIVERY_REQUIRED');
+    assertReleaseWritesAllowed();
+    return {state:'AUTHORIZED',...m,deployReceiptId:last.receiptId,principal};
+  }
+  function activationStatus(q,credential){
+    const principal=verifyMachineIdentity(credential,profile.effectMachineSubject,profile.effectMachineAudience);
+    if(principal!==profile.effectMachineSubject)fail('AUTHORITY_ACTOR_DENIED');
+    return authority.withCurrent(current=>{
+      const proof=activationProof(current,principal);
+      for(const k of ['targetRef','commitSha','operationId','startupOperationId','database','installationAuthorizationRef','authorityDigest'])
+        if(q[k]!==proof[k])fail('AUTHORITY_ACTION_INVALID');
+      return proof;
+    });
+  }
   function effectStatus(q,credential){
     return authority.withCurrent(current=>{
       const s=effect.read(),records=[s.active,s.startup?.claim,s.last?.claim,s.startupLast?.claim];
@@ -500,6 +525,8 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
           if(['control:greenfield','normal-plane'].includes(q.binding)&&
              (typeof assertGreenfieldInstalled!=='function'||assertGreenfieldInstalled()!==true))fail('GREENFIELD_DELIVERY_REQUIRED');
           if(q.binding==='control:greenfield'){
+            const approval=activationProof(current,principal);
+            if(q.operationId!==approval.initializeOperationId)fail('AUTHORITY_ACTOR_DENIED');
             const a=current.record.authority;
             if(current.record.sequence!==1||a.accounts.length!==1||a.accounts[0].role!=='OWNER'||
                a.accounts[0].blocked||a.installations.length||a.links.length||a.securityRevision!=='0')
@@ -512,7 +539,9 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
         if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||q.claim?.kind!=='P22')return denied();
         result=finishEnrollment(q,request.credential);
-      }else if(request.operation==='gas7.effectStatus'&&exact(q,['targetRef','operationId']))
+      }else if(request.operation==='gas7.greenfieldActivation'&&exact(q,['targetRef','commitSha','operationId','startupOperationId','database','installationAuthorizationRef','authorityDigest']))
+        result=activationStatus(q,request.credential);
+      else if(request.operation==='gas7.effectStatus'&&exact(q,['targetRef','operationId']))
         result=effectStatus(q,request.credential);
       else if(request.operation==='gas7.releasePreparationStatus'&&exact(q,['targetRef']))
         result=preparationStatus(q,request.credential);

@@ -308,6 +308,16 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   return v;
  }
  function assertGreenfieldInstalled(){if(!installedMarker())fail('GREENFIELD_DELIVERY_REQUIRED');return true;}
+ // Read-only, from the existing protected installation marker. The operation
+ // ID is deterministic from the single authorized installation, never a new
+ // caller-selected permission. The runtime additionally checks settlement.
+ function readGreenfieldActivation(current){
+  const m=installedMarker();
+  if(!m||!virginAuthority(current)||m.authorityDigest!==current.digest)return null;
+  const initializeOperationId='initialize-'+storePort.sha256(canonical(m));
+  if([m.operationId,m.startupOperationId].includes(initializeOperationId))fail('GREENFIELD_DELIVERY_STATE');
+  return {...m,initializeOperationId};
+ }
  function markGreenfieldDelivery(pin,startup){
   if(pin.deliveryMode!=='GREENFIELD_AUTO'||startup?.parentOperationId!==pin.operationId||
    startup.claim?.operationId!==pin.startupOperationId||startup.claim?.binding!=='startup'||
@@ -518,5 +528,5 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
  return Object.freeze({sourceSha,profile:p,admitBootstrap,readProviderCredential,admitProviderRead,readVerifiedBackupStatus,
    authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,
    nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,admitStartupClaim,
-   assertGreenfieldInstalled,markGreenfieldDelivery,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
+   assertGreenfieldInstalled,markGreenfieldDelivery,readGreenfieldActivation,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
 }
