@@ -193,6 +193,7 @@ object R1Native {
                 }}catch(_:Exception){null}
                 // Preserve only bounded machine codes; never show raw bodies.
                 if(status==409 && error=="IAM_ENROLLMENT_PENDING")throw Fault(error)
+                if(path=="enroll/challenge" && status==409 && error=="IAM_EFFECT_BUSY")throw Fault(error)
                 if(status==404)throw Fault("IAM_R1_ROUTE_NOT_AVAILABLE")
                 if(status==503 && error=="IAM_R1_NOT_ADMITTED")throw Fault(error)
                 throw Fault(if(status in 401..403) "IAM_R1_DENIED" else "IAM_R1_UNAVAILABLE")
@@ -229,7 +230,8 @@ object R1Native {
         // This is a local routing hint, never a verified identity or grant.
         demand(b.owner.isEmpty() || ownerFor(b,sub)==b.owner,"ACCOUNT_CHANGED")
     }
-    private fun google(activity: Activity?,b: Binding,nonce: String,g: Long): String {
+    private fun google(activity: Activity?,b: Binding,nonce: String,g: Long,knownAccount: Boolean = false): String {
+        if(knownAccount)demand(b.owner.matches(hashPattern),"ACCOUNT_CHANGED")
         val a=activity ?: throw Fault("IAM_R1_INTERACTIVE_REQUIRED")
         val latch=CountDownLatch(1);var token: String?=null
         var failure="IAM_R1_GOOGLE_UNAVAILABLE"
@@ -239,7 +241,7 @@ object R1Native {
             try {
                 demand(!a.isFinishing && !a.isDestroyed && generation.get()==g,"ACCOUNT_CHANGED")
                 val option=GetGoogleIdOption.Builder().setServerClientId(b.googleAudience)
-                    .setFilterByAuthorizedAccounts(false).setAutoSelectEnabled(false).setNonce(nonce).build()
+                    .setFilterByAuthorizedAccounts(knownAccount).setAutoSelectEnabled(knownAccount).setNonce(nonce).build()
                 val request=GetCredentialRequest.Builder().addCredentialOption(option).build()
                 CredentialManager.create(a).getCredentialAsync(a,request,cancel,Executor{main.post(it)},
                     object: CredentialManagerCallback<GetCredentialResponse,GetCredentialException>{
@@ -308,7 +310,25 @@ object R1Native {
         return result(post("resume/complete",obj("familyId" to family,"challengeId" to q.getString("challengeId"),
             "secret" to secret,"signature" to sign(iid,transcript))),b,iid,q.getString("uid"))
     }
-    private fun restore(c: Context,a: Activity?,initial: Binding,g: Long,worker: Boolean,store: Store,forceOnline: Boolean = false): JSONObject {
+    // Only a positively acknowledged pending enrollment can take this bounded
+    // LINK path. Never retry a REGISTER, completed proof, unknown transport
+    // result or denied resume, and never generate a replacement key.
+    private fun pendingLinkChallenge(c: Context,b: Binding,g: Long,worker: Boolean,iid: String): JSONObject {
+        demand(b.owner.matches(hashPattern) && keys().containsAlias(alias(iid)),"IAM_R1_KEY_UNAVAILABLE")
+        for(attempt in 0..2){
+            checkFence(c,b,g,worker)
+            try {
+                return post("enroll/challenge",obj("purpose" to "LINK","iid" to iid,"product" to b.product))
+            }catch(e:Fault){
+                if(e.code!="IAM_ENROLLMENT_PENDING" && e.code!="IAM_EFFECT_BUSY")throw e
+                if(attempt==2)throw Fault("IAM_ENROLLMENT_PENDING")
+                Thread.sleep(if(attempt==0) 1000L else 2000L)
+            }
+        }
+        throw Fault("IAM_ENROLLMENT_PENDING")
+    }
+
+    private fun restore(c: Context,a: Activity?,initial: Binding,g: Long,worker: Boolean,store: Store,forceOnline: Boolean = false,pendingContinuation: Boolean = false): JSONObject {
         var b=initial
         checkFence(c,b,g,worker)
         val old=store.load()
@@ -344,16 +364,21 @@ object R1Native {
         val state=old ?: obj("version" to 1,"iid" to UUID.randomUUID().toString(),"product" to b.product,
             "environment" to b.environment,"audience" to b.audience,"endpoint" to b.endpoint,"registered" to false)
         val iid=state.getString("iid")
-        if(state.optBoolean("pendingAdmission"))demand(state.optString("pendingOwner")==b.owner,"ACCOUNT_CHANGED")
-        val purpose=if(state.getBoolean("registered")||state.optBoolean("pendingAdmission"))"LINK" else "REGISTER"
-        val q=post("enroll/challenge",obj("purpose" to purpose,"iid" to iid,"product" to b.product))
+        val pendingLink=state.optBoolean("pendingAdmission")
+        if(pendingLink)demand(state.optString("pendingOwner")==b.owner,"ACCOUNT_CHANGED")
+        if(pendingContinuation)demand(pendingLink && state.optJSONObject("family")==null,"ACCOUNT_CHANGED")
+        val purpose=if(state.getBoolean("registered")||pendingLink)"LINK" else "REGISTER"
+        val q=if(pendingLink)pendingLinkChallenge(c,b,g,worker,iid)
+            else post("enroll/challenge",obj("purpose" to purpose,"iid" to iid,"product" to b.product))
         challenge(q,b,600)
         demand(q.getString("purpose")==purpose && q.getString("iid")==iid && q.getString("product")==b.product &&
             (if(purpose=="REGISTER")q.isNull("existingKeyVersion") else q.getLong("existingKeyVersion")>=1))
         val t=listOf("P22_ENROLL_V1")+fields(q,"environment","audience","purpose","challengeId","nonce","iid","product","existingKeyVersion","createdAt","expiresAt")
         val nonce=derived("P22_GOOGLE_NONCE_V1",t);val attNonce=derived("P22_ANDROID_ATTESTATION_V1",t)
         demand(q.getString("googleNonce")==nonce && q.getString("attestationNonce")==attNonce)
-        val token=google(a,b,nonce,g)
+        // A fresh nonce still needs real Google proof; prefer the already
+        // authorized account only, with no fallback to another account.
+        val token=google(a,b,nonce,g,knownAccount=pendingLink)
         if(b.owner.isEmpty())b=b.copy(owner=ownerFor(b,jwt(token).getString("sub")))
         checkFence(c,b,g,worker)
         if(purpose=="REGISTER")registerKey(iid,opaque(attNonce))
@@ -384,6 +409,11 @@ object R1Native {
                     state.remove("family");state.put("pendingAdmission",true);state.put("pendingOwner",b.owner)
                     store.save(state);current=null
                 }
+                // One continuation only, using the durable iid/key/account.
+                // Wait for LINK challenge admission before requesting fresh
+                // Google proof; never resend an enrollment completion.
+                if(purpose=="REGISTER" && !pendingContinuation)
+                    return restore(c,a,b,g,worker,store,forceOnline,pendingContinuation=true)
             }
             throw e
         }
