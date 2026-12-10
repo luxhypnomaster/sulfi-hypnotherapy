@@ -269,9 +269,22 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  let normalPlane;
  let clientCycle=null;
  async function processClientPending(){
+  // A concurrent caller must recheck after a prior no-op scan; the verified
+  // transaction may have committed just after that scan. A single task owns
+  // each actual drain/publication cycle.
+  if(clientCycle!==null)await clientCycle;
   if(clientCycle!==null)return clientCycle;
   const run=(async()=>{
    if(!(await pending.list()).some(x=>x.product==='CLIENT'&&x.state==='PENDING'))return;
+   const local=await normalPlane.inspect();
+   if(local.state!=='OPEN')err('IAM_NORMAL_PLANE_CLOSED');
+   const {record}=await authority.readFloor(local.head);
+   const payload=record.authority;
+   // Preserve the accepted virgin account-only OWNER bootstrap. Do not
+   // consume a client offer that cannot yet be automatically published.
+   const ownerAccount=payload.accounts.find(a=>a.role==='OWNER'&&!a.blocked);
+   if(!ownerAccount||!payload.links.some(l=>l.uid===ownerAccount.uid&&l.product==='MASTER'&&l.deviceMode==='PERSONAL'&&l.status==='ACTIVE'&&
+      payload.installations.some(d=>d.iid===l.iid&&d.product==='MASTER'&&d.deviceMode==='PERSONAL'&&!d.blocked)))return;
    await normalPlane.autoEnrollmentCycle(async owner=>{
     // Re-read after drain: the durable queue now includes every enrollment
     // that actually committed before exclusive ownership was acquired.
