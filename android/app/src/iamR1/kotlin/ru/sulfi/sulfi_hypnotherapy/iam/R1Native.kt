@@ -356,7 +356,7 @@ object R1Native {
                 return cached
             val reply=try{resume(c,b,g,worker,old,f)}catch(e:Fault){
                 // Positive revocation only: interactive same-key LINK, never new installation.
-                if(worker||a==null||!old.optBoolean("registered")||e.message !in setOf("IAM_RESUME_DENIED","IAM_EXTERNAL_GRANT_DENIED","SESSION_REVOKED"))throw e
+                if(worker||a==null||!old.optBoolean("registered")||e.code !in setOf("IAM_RESUME_DENIED","IAM_EXTERNAL_GRANT_DENIED","SESSION_REVOKED"))throw e
                 synchronized(gate){checkFence(c,b,g,worker);old.remove("family");old.put("pendingOwner",b.owner);store.save(old);current=null}
                 null
             }
