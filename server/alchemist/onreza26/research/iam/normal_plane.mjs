@@ -64,7 +64,7 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
  }
  const nextClosed=head=>({version:1,scope,epoch,targetRef,phase:'CLOSED',head,operationId:null,claim:null,active:null,closeReceipt:null});
  async function locked(fn,{readOnly=false,virgin=false}={}){
-  const run=()=>repository.transaction(async c=>{
+  const attempt=onSettlement=>repository.transaction(async c=>{
    await verifySchemaTarget(c,expectedDatabase);
    const rows=(await c.query("SELECT revision,recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'"+(readOnly?'':' FOR UPDATE'))).rows;
    if(rows.length!==1||(!virgin&&rows[0].recovery_status!=='READY'))err('IAM_RECOVERY_CLOSED');
@@ -78,7 +78,16 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
     if(result.rows.length!==1||result.rows[0].fingerprint!==digest(value))err('IAM_NORMAL_WRITE_UNKNOWN');
    };
    return fn({c,s,save,security:rows[0]});
-  },{readOnly,applyFailureInjection:false});
+  },{readOnly,applyFailureInjection:false,onSettlement});
+  // Retry only short local gate SQL after actual ROLLED_BACK acknowledgement.
+  // No replay of a request callback, remote effect or uncertain commit.
+  const run=async()=>{
+   for(let i=0;;i++){
+    let outcome=null;
+    try{return await attempt(v=>{outcome=v;});}
+    catch(e){if(i>=2||outcome!=='ROLLED_BACK'||!['40001','40P01'].includes(e?.code))throw e;}
+   }
+  };
   if(readOnly)return run();
   // Serialize only the short local control transactions, not request work.
   // No remote calls occur under this queue or the SQL gate lock.
@@ -193,7 +202,7 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
    });
    // The existing tracker must acknowledge every effect before removing
    // just this operation. Other markers and the external floor stay intact.
-   const result=await track(()=>perform(head));
+   const result=await track(()=>perform(head),{allowKnownRollback:ordinaryCore.has(p)});
    await locked(async({s,save})=>{
     const list=entries(s?.active??null),found=list.find(x=>x.operationId===operationId);
     if(!s||!['OPEN','DRAINING'].includes(s.phase)||!equal(s.head,head)||!found||!equal(found,active))err('IAM_NORMAL_SETTLEMENT_UNKNOWN');
@@ -211,7 +220,7 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
  }
  async function assertClosed(){return locked(({s})=>{need(s,'CLOSED');return true;},{readOnly:true});}
  async function readiness(){try{
-  const head=await locked(({s})=>{need(s,'OPEN');if(!allLocal(s.active))err('IAM_EFFECT_BUSY');return s.head;},{readOnly:true});
+  const head=await locked(({s})=>{need(s,'OPEN');if(!allLocal(s.active)||entries(s.active).some(x=>!ordinary(x.purpose)))err('IAM_EFFECT_BUSY');return s.head;},{readOnly:true});
   await readFloor(head);return true;
  }catch{return false;}}
  return Object.freeze({initialize,open,reconcileOpen,close,reconcileClose,finishConfirmedClose,withFence,assertClosed,readiness,inspect});

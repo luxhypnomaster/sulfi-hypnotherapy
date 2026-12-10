@@ -3,14 +3,16 @@ import assert from 'node:assert/strict';
 import {digest} from '../core/contracts.mjs';
 import {createNormalPlane} from '../research/iam/normal_plane.mjs';
 import {createPendingEnrollment} from '../research/iam/pending_enrollment.mjs';
+import {trackGas7Transaction,trackNormalEffect} from '../research/iam/gas7_effect_client.mjs';
 const cp=v=>JSON.parse(JSON.stringify(v));
 const head=(sequence=1)=>({scope:'scope',epoch:'epoch',sequence,digest:String(sequence).repeat(64),operationId:'genesis-'+sequence});
 function fixture(){
  let rows=new Map(),security={revision:'0',recovery_status:'QUARANTINED'},tail=Promise.resolve(),n=0;
- let floor=head(),remote=null,receipt=null,offline=false,lostOpen=false,lostClose=false;
+ let floor=head(),remote=null,receipt=null,offline=false,lostOpen=false,lostClose=false,gateFault=null;
  const calls={open:0,close:0,status:0};
- const repository={transaction(fn){
+ const repository={transaction(fn,options={}){
   const run=tail.then(async()=>{
+   if(gateFault&&!options.readOnly){const f=gateFault;gateFault=null;options.onSettlement?.(f.outcome);const e=Error('FIXTURE_SQL_CONFLICT');e.code=f.code;throw e;}
    const before=cp([...rows]),old=cp(security);
    const c={async query(sql,args=[]){
     if(sql==='SELECT current_database() AS database')return {rows:[{database:'db'}]};
@@ -53,7 +55,7 @@ function fixture(){
  const ready=async()=>{await plane.initialize({head:floor,verifyVirgin:async()=>true});await plane.open();};
  const req={kind:'request',path:'/_iam/r1/resume/complete'};
  return {plane,makePlane,repository,calls,ready,req,readFloor,setFloor:h=>{floor=h;},setOffline:v=>{offline=v;},
-  loseOpen:()=>{lostOpen=true;},loseClose:()=>{lostClose=true;},quarantine:()=>{security.recovery_status='QUARANTINED';},rows:()=>rows};
+  loseOpen:()=>{lostOpen=true;},loseClose:()=>{lostClose=true;},quarantine:()=>{security.recovery_status='QUARANTINED';},rows:()=>rows,failGate:(code,outcome)=>{gateFault={code,outcome};}};
 }
 test('normal login/protected operation and readiness do not call GAS7 when it is unavailable',async()=>{
  const f=fixture();await f.ready();f.setOffline(true);
@@ -170,6 +172,29 @@ test('exclusive request never overlaps ordinary admission',async()=>{
  const f=fixture();await f.ready();
  let e,r;const entered=new Promise(x=>{e=x;}),hold=new Promise(x=>{r=x;});
  const running=f.plane.withFence({kind:'request',path:'/_iam/r1/p22/content/v2/publish'},async()=>{e();await hold;return 1;});await entered;
+ assert.equal(await f.plane.readiness(),false);
  await assert.rejects(f.plane.withFence(f.req,async()=>true),/IAM_EFFECT_BUSY/);
  r();await running;assert.equal(await f.plane.withFence(f.req,async()=>2),2);
+});
+
+test('short gate retries only acknowledged rollback and does not repeat request work',async()=>{
+ const f=fixture();await f.ready();f.failGate('40001','ROLLED_BACK');let called=0;
+ assert.equal(await f.plane.withFence(f.req,async()=>{called++;f.failGate('40P01','ROLLED_BACK');return 5;}),5);
+ assert.equal(called,1);
+ f.failGate('40001','UNKNOWN');
+ await assert.rejects(f.plane.withFence(f.req,async()=>{called++;}),/FIXTURE_SQL_CONFLICT/);
+ assert.equal(called,1);
+});
+test('core SQL conflict settlement requires the exact rollback ACK and explicit scope',async()=>{
+ const err=code=>Object.assign(Error('conflict'),{code});
+ for(const code of ['40001','40P01']){
+  const e=err(code);
+  const r=await trackNormalEffect(()=>trackGas7Transaction(async ack=>{ack('ROLLED_BACK');throw e;}),{allowKnownRollback:true});
+  assert.equal(r.error.code,'IAM_EFFECT_BUSY');assert.equal(r.error.status,409);
+ }
+ for(const [ack,opt] of [['UNKNOWN',true],['ROLLED_BACK',false],['COMMITTED',true]]){
+  await assert.rejects(trackNormalEffect(()=>trackGas7Transaction(async settle=>{settle(ack);throw err('40001');}),{allowKnownRollback:opt}),/conflict/);
+ }
+ await assert.rejects(trackNormalEffect(async()=>{throw err('40001');},{allowKnownRollback:true}),/conflict/);
+ await assert.rejects(trackNormalEffect(async()=>{try{await trackGas7Transaction(async ack=>{ack('ROLLED_BACK');throw err('40001');});}catch{}throw err('40001');},{allowKnownRollback:true}),/conflict/);
 });

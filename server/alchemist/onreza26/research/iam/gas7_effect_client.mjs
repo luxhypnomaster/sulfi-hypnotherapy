@@ -16,22 +16,33 @@ export async function trackGas7Transaction(run){
  const state=effects.getStore();
  if(!state)return run(()=>{});
  state.inFlight++;state.transactions++;
- let settled=false;
+ let settled=false,lastOutcome=null;
  try{return await run(outcome=>{
-  settled=outcome==='COMMITTED'||outcome==='ROLLED_BACK';
+  lastOutcome=outcome;settled=outcome==='COMMITTED'||outcome==='ROLLED_BACK';
   if(!settled)state.uncertain=true;
- });}finally{state.inFlight--;if(!settled)state.uncertain=true;}
+ });}catch(e){
+  if(lastOutcome==='ROLLED_BACK'&&e&&typeof e==='object')state.rollbackErrors?.add(e);
+  throw e;
+ }finally{state.inFlight--;if(!settled)state.uncertain=true;}
 }
 // Local settlement uses the same transaction tracking, without GAS7 RPC.
-export async function trackNormalEffect(perform){
- const state={claim:null,transactions:0,inFlight:0,uncertain:false};
+export async function trackNormalEffect(perform,{allowKnownRollback=false}={}){
+ const state={claim:null,transactions:0,inFlight:0,uncertain:false,rollbackErrors:new WeakSet()};
  let value,error=null;
  try{
   value=await effects.run(state,perform);
   if(state.inFlight||state.uncertain)fail('IAM_EFFECT_SETTLEMENT_UNKNOWN');
  }catch(e){
-  if(state.inFlight||state.uncertain||!(e?.gas7NoEffect===true||deniedCodes.has(e?.code)))throw e;
-  error=e;
+  if(state.inFlight||state.uncertain)throw e;
+  // Exact SQLSTATE + exact thrown object + actual rollback ACK. Only the
+  // core request routes (no mutable external effects) opt in. Never retry
+  // a business callback or classify a merely similar network/SQL error.
+  if(allowKnownRollback===true&&e&&typeof e==='object'&&state.rollbackErrors.has(e)&&['40001','40P01'].includes(e.code)){
+   error=Error('IAM_EFFECT_BUSY');error.code='IAM_EFFECT_BUSY';error.status=409;
+  }else{
+   if(!(e?.gas7NoEffect===true||deniedCodes.has(e?.code)))throw e;
+   error=e;
+  }
  }
  return {value,error};
 }
