@@ -16,7 +16,7 @@ import {createGas7EffectClient,trackGas7Transaction,trackNormalEffect} from './g
 import {createNormalPlane} from './normal_plane.mjs';
 import {isOrdinaryP22Request} from './p22_application.mjs';
 import {createPendingEnrollment} from './pending_enrollment.mjs';
-import {assertVirginTarget,assertVirginAuthority,prepareNativeFirstStart,assertGreenfieldTriggers,greenfieldReceipt,readGreenfieldReceipt} from './greenfield_target.mjs';
+import {assertVirginTarget,assertVirginAuthority,prepareNativeFirstStart,assertGreenfieldTriggers,greenfieldReceipt,readGreenfieldReceipt,validateFirstActivationProof,readFirstActivation,reserveFirstActivation,completeFirstActivation,continueFirstActivation} from './greenfield_target.mjs';
 import {createStagingBackupConfig} from '../../adapters/backup_runtime.mjs';
 import {parseOwnerSubjects} from '../../adapters/google_identity.mjs';
 import {secret} from '../../core/security.mjs';
@@ -123,7 +123,7 @@ export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,do
 // SQL-evidence gateway or PENDING/READY register. Preserve actual SQL
 // recovery quarantine, exact R1 proof and existing private backup machinery.
 export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,
- verifyStartup,runtime,applicationConfig,backupConfig,releaseBinding=null,normalPlane,privateControl,firstStartOperationId=null,staffAdmission=null}){
+ verifyStartup,runtime,applicationConfig,backupConfig,releaseBinding=null,normalPlane,privateControl,firstStartOperationId=null,staffAdmission=null,firstActivation=null}){
  if(!pool||typeof pool.connect!=='function'||!id(expectedDatabase)||!id(scope)||!id(epoch)||
   !runtime||!Array.isArray(runtime.ownerSubjects)||!runtime.ownerSubjects.length||
   !applicationConfig||!backupConfig||!privateControl||typeof normalPlane?.readiness!=='function'||
@@ -219,8 +219,9 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
     const state=(await c.query("SELECT recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows;
     if(state.length!==1||!['READY','QUARANTINED'].includes(state[0].recovery_status))err('IAM_RECOVERY_CLOSED');
     if(firstStartOperationId!==null&&state[0].recovery_status==='QUARANTINED'){
-     const nativeReceipt=await readGreenfieldReceipt(c,{database:expectedDatabase,scope,epoch,startupOperationId:firstStartOperationId});
-     await assertVirginTarget(c,{nativeReceipt});await assertGreenfieldTriggers(c);
+     const activation=await readFirstActivation(c);
+     const nativeReceipt=await readGreenfieldReceipt(c,{database:expectedDatabase,scope,epoch,startupOperationId:firstStartOperationId},{activation});
+     await assertVirginTarget(c,{nativeReceipt,activation});await assertGreenfieldTriggers(c);
     }
    },{readOnly:true,applyFailureInjection:false});
    admitted=true;return {status:'MVP_CONFIGURED'};
@@ -244,6 +245,17 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
  // No live restore, migration, scheduler, public backup route or legacy
  // authority write. Reconciliation of quarantined recovery needs actual D1-P.
  return Object.freeze({http,readiness,admit,backupOperation,
+  activateFirstStart:async signal=>{
+   if(!admitted||busy||firstActivation===null)return 'SKIP';
+   // Read-only prerequisites may be polled; mutation errors terminate this
+   // attempt. A later process can only reconcile the exact durable phase.
+   for(let i=0;i<120&&!signal?.aborted;i++){
+    const result=await firstActivation();
+    if(result!=='WAIT')return result;
+    await new Promise(resolve=>setTimeout(resolve,2000));
+   }
+   return 'HOLD';
+  },
   // Not mounted by compute.handler. Only the protected operator may call
   // exact controls, no user bearer or public control route.
   control:Object.freeze({...privateControl,qualifyStartup:operationId=>check(operationId)})});
@@ -283,13 +295,24 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
    // Preserve the accepted virgin account-only OWNER bootstrap. Do not
    // consume a client offer that cannot yet be automatically published.
    const ownerAccount=payload.accounts.find(a=>a.role==='OWNER'&&!a.blocked);
-   if(!ownerAccount||!payload.links.some(l=>l.uid===ownerAccount.uid&&l.product==='MASTER'&&l.deviceMode==='PERSONAL'&&l.status==='ACTIVE'&&l.admissionScope==='STAFF'&&l.staffRoleVersion===ownerAccount.roleVersion&&
-      payload.installations.some(d=>d.iid===l.iid&&d.product==='MASTER'&&d.deviceMode==='PERSONAL'&&!d.blocked)))return;
+   const established=!!ownerAccount&&payload.links.some(l=>l.uid===ownerAccount.uid&&l.product==='MASTER'&&l.deviceMode==='PERSONAL'&&l.status==='ACTIVE'&&l.admissionScope==='STAFF'&&l.staffRoleVersion===ownerAccount.roleVersion&&
+      payload.installations.some(d=>d.iid===l.iid&&d.product==='MASTER'&&d.deviceMode==='PERSONAL'&&!d.blocked));
+   // The existing first-OWNER path also uses this verified queue. Before
+   // OWNER's first STAFF link, select only its exact verified Google subject;
+   // GAS7 independently checks the virgin registry and attested device.
+   const virgin=!established&&record.sequence===1&&payload.accounts.length===1&&ownerAccount?.subject===ownerSubjects[0]&&
+     payload.securityRevision==='0'&&!payload.links.length&&!payload.installations.length;
+   if(!established&&!virgin)return;
+   const filter=virgin?{firstOwnerSubject:ownerSubjects[0]}:{};
+   if(!(await pending.list(filter)).some(x=>x.state==='PENDING'))return;
    await normalPlane.autoEnrollmentCycle(async owner=>{
     // Re-read after drain: the durable queue now includes every enrollment
     // that actually committed before exclusive ownership was acquired.
-    for(const entry of await pending.list()){
-     if(['CLIENT','MASTER'].includes(entry.product)&&entry.state==='PENDING')await submitPending(entry.offerId,owner,entry.product);
+    for(const entry of await pending.list(filter)){
+     if(['CLIENT','MASTER'].includes(entry.product)&&entry.state==='PENDING'){
+      await submitPending(entry.offerId,owner,entry.product);
+      if(virgin)break; // exactly one first device, no second staff admission
+     }
     }
    });
   })();
@@ -315,7 +338,7 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
   },offerEnrollment:pending.store});
  normalPlane=createNormalPlane({repository:controlRepo,expectedDatabase,scope,epoch,
   targetRef:authorityConfig.effect.targetRef,principal:authorityConfig.effect.principal,
-  control:effect,readFloor:authority.readFloor,track:trackNormalEffect,ordinaryRequest:isOrdinaryP22Request});
+  control:effect,readFloor:authority.readFloor,track:trackNormalEffect,ordinaryRequest:isOrdinaryP22Request,finishFirstActivation:completeFirstActivation});
  // Narrow server-side delivery of a human-approved STAFF transition.
  // Do not share the queue's closure with an unrelated human proof.
  async function staffAdmission(q,actor){
@@ -348,8 +371,11 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
     err('IAM_STAFF_READBACK_UNKNOWN');
   return receipt;
  }
- const privateControl={
-  initialize:async operationId=>{
+ const firstStart=env.P22_GREENFIELD_FIRST_START??null,firstCommit=env.P22_GREENFIELD_COMMIT_SHA??null;
+ if(firstCommit!==null&&(!/^[a-f0-9]{40}$/.test(firstCommit)||!id(firstStart)))err('IAM_FIRST_ACTIVATION_CONFIG');
+ const activationExpected={database:expectedDatabase,scope,epoch,targetRef:authorityConfig.effect.targetRef,
+  startupOperationId:firstStart,commitSha:firstCommit,principal:authorityConfig.effect.principal};
+ async function initialize(operationId,activation=null){
    if(!id(operationId))err('IAM_GREENFIELD_OPERATION_REQUIRED');
    const local=await normalPlane.inspect();
    if(local.initialized){
@@ -357,15 +383,24 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
     return {state:'LOCAL_ALREADY_INITIALIZED',head:local.head};
    }
    if(local.state!=='QUARANTINED')err('IAM_GREENFIELD_NOT_VIRGIN');
+   if(activation!==null){
+    validateFirstActivationProof(activation.proof,activationExpected);
+    if(activation.state!=='STARTED'||activation.proof.initializeOperationId!==operationId)err('IAM_FIRST_ACTIVATION_MISMATCH');
+   }
    return effect.withFence({kind:'greenfield',operationId},async head=>{
     const current=await authority.readFloor(head);assertVirginAuthority(current,ownerSubjects[0]);
-    return normalPlane.initialize({head,verifyVirgin:async c=>{
+    if(activation!==null&&head.digest!==activation.proof.authorityDigest)err('IAM_FIRST_ACTIVATION_MISMATCH');
+    return normalPlane.initialize({head,owner:activation===null?null:operationId,verifyVirgin:async c=>{
      await assertR1Inventory(c);
-     const nativeReceipt=await readGreenfieldReceipt(c,{database:expectedDatabase,scope,epoch,targetRef:authorityConfig.effect.targetRef,authorityDigest:head.digest});
-     return assertVirginTarget(c,{nativeReceipt});
+     const marker=await readFirstActivation(c);
+     if(digest(marker)!==digest(activation))err('IAM_FIRST_ACTIVATION_MISMATCH');
+     const nativeReceipt=await readGreenfieldReceipt(c,{database:expectedDatabase,scope,epoch,targetRef:authorityConfig.effect.targetRef,authorityDigest:head.digest},{activation});
+     return assertVirginTarget(c,{nativeReceipt,activation});
     }});
    });
-  },
+ }
+ const privateControl={
+  initialize:operationId=>initialize(operationId),
   inspect:normalPlane.inspect,
   open:normalPlane.open,close:normalPlane.close,reconcileOpen:normalPlane.reconcileOpen,
   reconcileClose:normalPlane.reconcileClose,finishConfirmedClose:normalPlane.finishConfirmedClose,
@@ -385,6 +420,32 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
    await pending.submitted(offerId);
    return {state:'OFFER_SUBMITTED',offerId};
  }
+ // The only new orchestration port is internal to the existing Compute.
+ // A protected release pin selects the process/candidate; GAS7 confirms
+ // the exact committed delivery. Never trust a flag alone.
+ const firstActivation=firstCommit===null?null:()=>continueFirstActivation({
+  inspect:normalPlane.inspect,
+  readMarker:()=>controlRepo.transaction(c=>readFirstActivation(c),{readOnly:true,applyFailureInjection:false}),
+  readReceipt:()=>controlRepo.transaction(c=>readGreenfieldReceipt(c,{database:expectedDatabase,scope,epoch,targetRef:activationExpected.targetRef,startupOperationId:firstStart}),{readOnly:true,applyFailureInjection:false}),
+  readApproval:async receipt=>{
+   let proof;
+   try{proof=await effect.readFirstActivation({commitSha:firstCommit,operationId:receipt.operationId,
+    startupOperationId:firstStart,database:expectedDatabase,installationAuthorizationRef:receipt.installationAuthorizationRef,
+    authorityDigest:receipt.authorityDigest});}
+   catch(e){if(['IAM_EFFECT_NOT_ADMITTED','IAM_EFFECT_TRANSPORT_UNKNOWN','IAM_EFFECT_BUSY'].includes(e?.code))return null;throw e;}
+   return validateFirstActivationProof(proof,{...activationExpected,operationId:receipt.operationId,
+    installationAuthorizationRef:receipt.installationAuthorizationRef,authorityDigest:receipt.authorityDigest});
+  },
+  reserve:proof=>controlRepo.transaction(c=>reserveFirstActivation(c,proof),{applyFailureInjection:false}),
+  initialize:marker=>initialize(marker.proof.initializeOperationId,marker),
+  verifyInitialized:async(marker,head)=>{
+   validateFirstActivationProof(marker.proof,activationExpected);
+   if(head?.sequence!==1||head.scope!==scope||head.epoch!==epoch||head.digest!==marker.proof.authorityDigest)err('IAM_FIRST_ACTIVATION_MISMATCH');
+   assertVirginAuthority(await authority.readFloor(head),ownerSubjects[0]);
+   await effect.verifyFirstInitialization(marker.proof.initializeOperationId,head);
+  },
+  open:normalPlane.open,reconcileOpen:normalPlane.reconcileOpen,readiness:normalPlane.readiness
+ });
  const config=createStagingBackupConfig(env,{pool,budget});
  if(env.P22_BACKUP_PRIVATE_FOLDER_ID!=='1WwvrZWNmldIB6zQG67cVxdxH4B-_-_gc')err('IAM_MVP_BACKUP_DESTINATION');
  const mediaKey=secret(env.P22_DRIVE_VAULT_KEY);
@@ -397,5 +458,5 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
   runtime:{...runtime,environment:env.P22_ENVIRONMENT,googleAudience:env.P22_GOOGLE_WEB_AUDIENCE,
    ownerSubjects,legacySessionKey,allowNew:true},
   applicationConfig,backupConfig:{...config,publishArchive,verifyArchive},releaseBinding:effect,normalPlane,privateControl,
-  firstStartOperationId:env.P22_GREENFIELD_FIRST_START??null,staffAdmission});
+  firstStartOperationId:firstStart,staffAdmission,firstActivation});
 }

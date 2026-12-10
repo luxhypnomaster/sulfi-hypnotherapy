@@ -36,13 +36,20 @@ export async function saveGreenfieldReceipt(c,payload){
 }
 // Read the actual committed DDL receipt, never accept an arbitrary caller
 // reference. It is the only allowed infrastructure receipt in a virgin DB.
-export async function readGreenfieldReceipt(c,expected){
+export async function readGreenfieldReceipt(c,expected,{activation=null}={}){
  const {rows}=await c.query('SELECT key,fingerprint,payload FROM p22_stage26.receipts ORDER BY key');
- if(rows.length!==1||rows[0].key!==receiptKey)throw Error('IAM_GREENFIELD_RECEIPT_REQUIRED');
- const row=rows[0],p=row.payload;
+ const row=rows.find(x=>x.key===receiptKey);
+ if(!row||rows.length!==(activation===null?1:2))throw Error('IAM_GREENFIELD_RECEIPT_REQUIRED');
+ if(activation!==null){
+  const m=rows.find(x=>x.key===activationKey);
+  if(!m||m.fingerprint!==digest(activation)||digest(m.payload)!==digest(activation)||activation.state!=='STARTED')
+   throw Error('IAM_FIRST_ACTIVATION_MISMATCH');
+ }
+ const p=row.payload;
  const canonical=greenfieldReceipt(Object.fromEntries(fields.map(k=>[k,p?.[k]])));
  if(row.fingerprint!==digest(canonical)||digest(p)!==digest(canonical)||
   Object.entries(expected).some(([k,value])=>!fields.includes(k)||p[k]!==value))throw Error('IAM_GREENFIELD_RECEIPT_MISMATCH');
+ if(activation!==null)validateFirstActivationProof(activation.proof,Object.fromEntries(fields.map(k=>[k,canonical[k]])));
  return canonical;
 }
 // Before ANY DDL, under the same advisory lock and exact database check.
@@ -94,8 +101,9 @@ const required=[
  'iam_installation_identity','iam_trust_links','iam_user_security','iam_session_families','iam_policy_versions','iam_security_events',
  'iam_security_state','iam_enrollment_challenges','iam_resume_challenges','iam_access_bindings','iam_legacy_installation_claims',
  'iam_download_bindings','iam_content_denials','iam_stepup_challenges','iam_rate_windows'];
-export async function assertVirginTarget(c,{nativeReceipt=null}={}){
- if(nativeReceipt!==null)await readGreenfieldReceipt(c,Object.fromEntries(fields.map(k=>[k,nativeReceipt[k]])));
+export async function assertVirginTarget(c,{nativeReceipt=null,activation=null}={}){
+ if(activation!==null&&nativeReceipt===null)throw Error('IAM_FIRST_ACTIVATION_MISMATCH');
+ if(nativeReceipt!==null)await readGreenfieldReceipt(c,Object.fromEntries(fields.map(k=>[k,nativeReceipt[k]])),{activation});
  const tables=(await c.query("SELECT tablename FROM pg_tables WHERE schemaname='p22_stage26' ORDER BY tablename")).rows.map(x=>x.tablename);
  const allowed=new Set([...required,'billing_cache']);
  if(tables.length!==new Set(tables).size||required.some(t=>!tables.includes(t))||tables.some(t=>!allowed.has(t)))throw Error('IAM_GREENFIELD_INVENTORY');
@@ -119,3 +127,80 @@ export function assertVirginAuthority(current,ownerSubject){
   o.role!=='OWNER'||o.blocked||o.roleVersion!==1||o.userGeneration!=='1')throw Error('IAM_GREENFIELD_AUTHORITY');
  return true;
 }
+
+ // Single durable reservation for the already authorized installation.
+ // It is intentionally not an automatic replay queue.
+ const activationKey='iam:first-activation:v1';
+ const proofKeys=['state','version','targetRef','scope','epoch','operationId','commitSha','authorityDigest','deliveryEvidenceRef','installationAuthorizationRef','database','startupOperationId','startupReceiptId','initializeOperationId','deployReceiptId','principal'];
+ const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
+ const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+ const git=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
+ export function validateFirstActivationProof(p,expected={}){
+  if(!exact(p,proofKeys)||p.state!=='AUTHORIZED'||p.version!==1||!git(p.commitSha)||!sha(p.authorityDigest)||
+   !proofKeys.filter(k=>!['state','version','commitSha','authorityDigest'].includes(k)).every(k=>id(p[k]))||
+   p.startupReceiptId!==p.startupOperationId||new Set([p.operationId,p.startupOperationId,p.initializeOperationId]).size!==3||
+   !/^initialize-[a-f0-9]{64}$/.test(p.initializeOperationId)||
+   Object.entries(expected).some(([k,v])=>!proofKeys.includes(k)||p[k]!==v))
+   throw Error('IAM_FIRST_ACTIVATION_MISMATCH');
+  return p;
+ }
+ export async function readFirstActivation(c){
+  const {rows}=await c.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[activationKey]);
+  if(!rows.length)return null;
+  const r=rows[0],m=r?.payload;
+  if(rows.length!==1||!exact(m,['version','state','proof'])||m.version!==1||!['STARTED','COMPLETE'].includes(m.state)||
+   r.fingerprint!==digest(m))throw Error('IAM_FIRST_ACTIVATION_MISMATCH');
+  validateFirstActivationProof(m.proof);return m;
+ }
+ export async function reserveFirstActivation(c,proof){
+  validateFirstActivationProof(proof);
+  const security=(await c.query("SELECT revision,recovery_status FROM p22_stage26.iam_security_state WHERE scope='global' FOR UPDATE")).rows;
+  if(security.length!==1||security[0].recovery_status!=='QUARANTINED'||String(security[0].revision)!=='0')return null;
+  if(await readFirstActivation(c)!==null)return null;
+  const nativeReceipt=await readGreenfieldReceipt(c,Object.fromEntries(fields.map(k=>[k,proof[k]])));
+  await assertVirginTarget(c,{nativeReceipt});await assertGreenfieldTriggers(c);
+  const m={version:1,state:'STARTED',proof},fingerprint=digest(m);
+  const result=await c.query('INSERT INTO p22_stage26.receipts(key,fingerprint,payload) VALUES($1,$2,$3) RETURNING fingerprint',[activationKey,fingerprint,m]);
+  if(result.rows.length!==1||result.rows[0].fingerprint!==fingerprint)throw Error('IAM_FIRST_ACTIVATION_WRITE_UNKNOWN');
+  return m;
+ }
+ // Invoked only inside the same locked SQL transaction that publishes OPEN.
+ // Ordinary auto-enrollment has a different owner and cannot complete this.
+ export async function completeFirstActivation(c,owner,head){
+  const m=await readFirstActivation(c);
+  if(!m||m.proof.initializeOperationId!==owner)return;
+  if(m.state!=='STARTED'||head.sequence!==1||head.scope!==m.proof.scope||head.epoch!==m.proof.epoch||
+   head.digest!==m.proof.authorityDigest)throw Error('IAM_FIRST_ACTIVATION_MISMATCH');
+  const next={...m,state:'COMPLETE'},fingerprint=digest(next);
+  const result=await c.query('UPDATE p22_stage26.receipts SET fingerprint=$2,payload=$3 WHERE key=$1 AND fingerprint=$4 RETURNING fingerprint',
+   [activationKey,fingerprint,next,digest(m)]);
+  if(result.rows.length!==1||result.rows[0].fingerprint!==fingerprint)throw Error('IAM_FIRST_ACTIVATION_WRITE_UNKNOWN');
+ }
+ // Poll only read-only delivery evidence. Never retry a mutation whose
+ // reservation/claim may have committed; resume only exact owned CLOSED or
+ // OPENING with independently settled initialization.
+ export async function continueFirstActivation({inspect,readMarker,readReceipt,readApproval,reserve,initialize,verifyInitialized,open,reconcileOpen,readiness}){
+  let local=await inspect(),m=await readMarker();
+  if(m?.state==='COMPLETE')return 'COMPLETE';
+  if(!m){
+   if(local.state!=='QUARANTINED'||local.initialized)return 'SKIP';
+   const receipt=await readReceipt();
+   const proof=await readApproval(receipt);
+   if(proof===null)return 'WAIT';
+   m=await reserve(proof);
+   if(!m)return 'WAIT';
+   await initialize(m);
+   local=await inspect();
+  }else if(local.state==='QUARANTINED'||!local.initialized)return 'HOLD';
+  const owner=m.proof.initializeOperationId;
+  if(local.autoOwner!==owner||!['CLOSED','OPENING'].includes(local.state))return 'SKIP';
+  await verifyInitialized(m,local.head);
+  if(local.state==='CLOSED'){
+   try{await open(owner);}catch(e){
+    const observed=await inspect();
+    if(observed.state!=='OPENING'||observed.autoOwner!==owner)throw e;
+    await reconcileOpen(owner);
+   }
+  }else await reconcileOpen(owner);
+  return await readiness()?'COMPLETE':'HOLD';
+ }

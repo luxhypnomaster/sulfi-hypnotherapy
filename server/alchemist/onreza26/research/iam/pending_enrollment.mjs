@@ -35,10 +35,11 @@ export function createPendingEnrollment({repository,clock=()=>Date.now()}){
   const observedAt=clock(),p={version:1,state:'PENDING',offer,observedAt,expiresAt:observedAt+86400000};
   await c.query('INSERT INTO p22_stage26.receipts(key,fingerprint,payload) VALUES($1,$2,$3)',[key,digest(p),p]);
  }
- async function list(){
+ async function list({firstOwnerSubject=null}={}){
   return repository.transaction(async c=>{
    const rows=(await c.query("SELECT key,fingerprint,payload FROM p22_stage26.receipts WHERE left(key,$1)=$2 ORDER BY key",[prefix.length,prefix])).rows;
-   return rows.map(check).filter(p=>p.expiresAt>clock()&&p.state!=='SUBMITTED')
+   return rows.map(check).filter(p=>p.expiresAt>clock()&&p.state!=='SUBMITTED'&&
+     (firstOwnerSubject===null||p.offer.product==='MASTER'&&p.offer.issuer==='https://accounts.google.com'&&p.offer.subject===firstOwnerSubject))
     .map(p=>({offerId:p.offer.challengeId,product:p.offer.product,state:p.state,expiresAt:p.expiresAt}));
   });
  }

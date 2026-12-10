@@ -24,9 +24,9 @@ const ordinaryCore=new Set(['request:/_iam/r1/enroll/challenge','request:/_iam/r
 const entries=a=>a===null?[]:Array.isArray(a)?a:[a];
 const packed=a=>a.length===0?null:a.length===1?a[0]:a;
 
-export function createNormalPlane({repository,expectedDatabase,scope,epoch,targetRef,principal,control,readFloor,track,uuid=randomUUID,ordinaryRequest=()=>false,waitDrain=()=>new Promise(resolve=>setTimeout(resolve,50))}){
+export function createNormalPlane({repository,expectedDatabase,scope,epoch,targetRef,principal,control,readFloor,track,uuid=randomUUID,ordinaryRequest=()=>false,waitDrain=()=>new Promise(resolve=>setTimeout(resolve,50)),finishFirstActivation=async()=>{}}){
  if(![expectedDatabase,scope,epoch,targetRef,principal].every(id)||
-  [repository?.transaction,control?.openNormal,control?.normalStatus,control?.closeNormal,readFloor,track,uuid,ordinaryRequest,waitDrain].some(f=>typeof f!=='function'))err('IAM_NORMAL_PLANE_CONFIG');
+  [repository?.transaction,control?.openNormal,control?.normalStatus,control?.closeNormal,readFloor,track,uuid,ordinaryRequest,waitDrain,finishFirstActivation].some(f=>typeof f!=='function'))err('IAM_NORMAL_PLANE_CONFIG');
  const validHead=h=>exact(h,['scope','epoch','sequence','digest','operationId'])&&h.scope===scope&&h.epoch===epoch&&
   Number.isSafeInteger(h.sequence)&&h.sequence>=1&&sha(h.digest)&&id(h.operationId);
  function canonicalClaim(c){
@@ -102,12 +102,12 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
  // Only the explicit protected initial-install executor calls this after its
  // real schema/virgin-target check and authenticated external genesis claim.
  // It cannot reopen READY or a restored target, or overwrite an existing gate.
- async function initialize({head,verifyVirgin}){
-  if(!validHead(head)||head.sequence!==1||typeof verifyVirgin!=='function')err('IAM_NORMAL_GENESIS_REQUIRED');
+ async function initialize({head,verifyVirgin,owner=null}){
+  if(!validHead(head)||head.sequence!==1||typeof verifyVirgin!=='function'||owner!==null&&!id(owner))err('IAM_NORMAL_GENESIS_REQUIRED');
   return locked(async({c,s,save,security})=>{
    if(s||security.recovery_status!=='QUARANTINED'||String(security.revision)!=='0')err('IAM_NORMAL_GENESIS_REQUIRED');
    if(await verifyVirgin(c)!==true)err('IAM_NORMAL_GENESIS_REQUIRED');
-   await save(nextClosed(head));
+   await save(nextClosed(head,owner));
    const q=await c.query("UPDATE p22_stage26.iam_security_state SET recovery_status='READY',updated_at=CURRENT_TIMESTAMP WHERE scope='global' AND revision=0 AND recovery_status='QUARANTINED' RETURNING revision");
    if(q.rows.length!==1||String(q.rows[0].revision)!=='0')err('IAM_NORMAL_GENESIS_REQUIRED');
    return {state:'CLOSED',head};
@@ -116,9 +116,10 @@ export function createNormalPlane({repository,expectedDatabase,scope,epoch,targe
  async function publishOpen(operationId,raw,owner=null){
   const c=canonicalClaim(raw);if(c.operationId!==operationId)err('IAM_NORMAL_CLAIM_INVALID');
   await readFloor(c.floor); // real Docs read, exact floor, before any opening
-  return locked(async({s,save})=>{
+  return locked(async({c:db,s,save})=>{
    owned(need(s,'OPENING'),owner);
    if(s.operationId!==operationId||!monotonic(s.head,c.floor))err('IAM_NORMAL_HEAD_ROLLBACK');
+   if(owner!==null)await finishFirstActivation(db,owner,c.floor);
    await save({...clearOwner(s),phase:'OPEN',head:c.floor,claim:c});
    return {state:'OPEN',head:c.floor,operationId};
   });

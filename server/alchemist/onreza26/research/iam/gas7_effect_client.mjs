@@ -182,6 +182,24 @@ export function createGas7EffectClient(config){
    r.mode==='MASTER_NATIVE'&&!id(r.operationId))fail('IAM_RELEASE_STARTUP_REQUIRED');
   return r;
  }
+ async function readFirstActivation(q){
+  if(!exact(q,['commitSha','operationId','startupOperationId','database','installationAuthorizationRef','authorityDigest'])||
+   !/^[a-f0-9]{40}$/.test(q.commitSha)||!sha(q.authorityDigest)||
+   ![q.operationId,q.startupOperationId,q.database,q.installationAuthorizationRef].every(id))fail('IAM_FIRST_ACTIVATION_MISMATCH');
+  const r=await invoke('gas7.greenfieldActivation',q);
+  if(r?.targetRef!==targetRef||r.scope!==scope||r.epoch!==epoch||r.principal!==principal||
+    Object.entries(q).some(([k,v])=>r[k]!==v))fail('IAM_FIRST_ACTIVATION_MISMATCH');
+  return r;
+ }
+ async function verifyFirstInitialization(operationId,head){
+  if(!id(operationId))fail('IAM_FIRST_ACTIVATION_MISMATCH');
+  const r=await invoke('gas7.effectStatus',{operationId});
+  if(r?.state!=='SETTLED'||!validClaim(r.claim,operationId,'control:greenfield')||
+    Object.keys(r.claim.floor).some(k=>r.claim.floor[k]!==head?.[k])||!exact(r.receipt,['claim','outcome','receiptId'])||
+    !equal(r.receipt.claim,r.claim)||r.receipt.outcome!=='SETTLED'||r.receipt.receiptId!==operationId)
+    fail('IAM_FIRST_ACTIVATION_UNSETTLED');
+  return true;
+ }
  async function openNormal(operationId){
   if(!id(operationId))fail('IAM_NORMAL_CLAIM_INVALID');
   const c=await invoke('gas7.effectClaim',{operationId,binding:'normal-plane'});
@@ -218,7 +236,7 @@ export function createGas7EffectClient(config){
   const rpc=createGas7Rpc({...config,readCredential:async()=>JSON.stringify(q.proof)},true);
   return rpc('gas7.authorityMutate',q);
  }
- return Object.freeze({withFence,offerEnrollment,releaseDraft,publishReleaseArchive,readStartupBackup,openNormal,normalStatus,closeNormal,publishStaff});
+ return Object.freeze({withFence,offerEnrollment,releaseDraft,publishReleaseArchive,readStartupBackup,openNormal,normalStatus,closeNormal,publishStaff,readFirstActivation,verifyFirstInitialization});
 }
 
 // Operator-side companion for the existing GitHub delivery route only. The

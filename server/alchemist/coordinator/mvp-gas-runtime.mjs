@@ -19,7 +19,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
   readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings,
   nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,admitStartupClaim,
-  assertGreenfieldInstalled,markGreenfieldDelivery,clock=()=>Date.now()}){
+  assertGreenfieldInstalled,markGreenfieldDelivery,readGreenfieldActivation,clock=()=>Date.now()}){
   const ownerOnly=profile?.mode==='MVP_OWNER_ONLY';
   if(!ownerOnly&&profile?.mode!=='MVP_MANUAL'||profile.authority?.documentId!==documentId||
     profile.authority?.parentId!==parentId||typeof verifyMachineIdentity!=='function'||
@@ -455,6 +455,27 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       return terminal;
     });
   }
+  function activationProof(current,principal){
+    if(typeof readGreenfieldActivation!=='function'||typeof assertReleaseWritesAllowed!=='function')fail('GREENFIELD_DELIVERY_REQUIRED');
+    const m=readGreenfieldActivation(current),state=effect.read(),last=state.last;
+    if(!m||state.active!==null||state.startup!==null||state.startupLast!==null||
+      last?.outcome!=='PASS'||last.claim.kind!=='DEPLOY'||last.claim.operationId!==m.operationId||
+      last.claim.binding!=='deploy:'+m.commitSha||last.claim.targetRef!==profile.targetRef||
+      last.claim.floor.scope!==m.scope||last.claim.floor.epoch!==m.epoch||
+      last.claim.floor.sequence!==1||last.claim.floor.digest!==m.authorityDigest)fail('GREENFIELD_DELIVERY_REQUIRED');
+    assertReleaseWritesAllowed();
+    return {state:'AUTHORIZED',...m,deployReceiptId:last.receiptId,principal};
+  }
+  function activationStatus(q,credential){
+    const principal=verifyMachineIdentity(credential,profile.effectMachineSubject,profile.effectMachineAudience);
+    if(principal!==profile.effectMachineSubject)fail('AUTHORITY_ACTOR_DENIED');
+    return authority.withCurrent(current=>{
+      const proof=activationProof(current,principal);
+      for(const k of ['targetRef','commitSha','operationId','startupOperationId','database','installationAuthorizationRef','authorityDigest'])
+        if(q[k]!==proof[k])fail('AUTHORITY_ACTION_INVALID');
+      return proof;
+    });
+  }
   function effectStatus(q,credential){
     return authority.withCurrent(current=>{
       const s=effect.read(),records=[s.active,s.startup?.claim,s.last?.claim,s.startupLast?.claim];
@@ -504,6 +525,8 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
           if(['control:greenfield','normal-plane'].includes(q.binding)&&
              (typeof assertGreenfieldInstalled!=='function'||assertGreenfieldInstalled()!==true))fail('GREENFIELD_DELIVERY_REQUIRED');
           if(q.binding==='control:greenfield'){
+            const approval=activationProof(current,principal);
+            if(q.operationId!==approval.initializeOperationId)fail('AUTHORITY_ACTOR_DENIED');
             const a=current.record.authority;
             if(current.record.sequence!==1||a.accounts.length!==1||a.accounts[0].role!=='OWNER'||
                a.accounts[0].blocked||a.installations.length||a.links.length||a.securityRevision!=='0')
@@ -516,7 +539,9 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
         const principal=verifyMachineIdentity(request.credential,profile.effectMachineSubject,profile.effectMachineAudience);
         if(principal!==profile.effectMachineSubject||q.claim?.principal!==principal||q.claim?.kind!=='P22')return denied();
         result=finishEnrollment(q,request.credential);
-      }else if(request.operation==='gas7.effectStatus'&&exact(q,['targetRef','operationId']))
+      }else if(request.operation==='gas7.greenfieldActivation'&&exact(q,['targetRef','commitSha','operationId','startupOperationId','database','installationAuthorizationRef','authorityDigest']))
+        result=activationStatus(q,request.credential);
+      else if(request.operation==='gas7.effectStatus'&&exact(q,['targetRef','operationId']))
         result=effectStatus(q,request.credential);
       else if(request.operation==='gas7.releasePreparationStatus'&&exact(q,['targetRef']))
         result=preparationStatus(q,request.credential);

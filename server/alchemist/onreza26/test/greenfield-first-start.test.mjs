@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PostgresRepository} from '../adapters/postgres.mjs';
 import {schemaInventorySql,readMigration} from '../core/schema_profile.mjs';
-import {greenfieldBaseProfile,readGreenfieldIamSql,greenfieldReceipt,readGreenfieldReceipt,assertVirginTarget,prepareNativeFirstStart} from '../research/iam/greenfield_target.mjs';
+import {greenfieldBaseProfile,readGreenfieldIamSql,greenfieldReceipt,readGreenfieldReceipt,assertVirginTarget,prepareNativeFirstStart,continueFirstActivation,validateFirstActivationProof} from '../research/iam/greenfield_target.mjs';
 const binding={database:'db',scope:'scope',epoch:'epoch',targetRef:'target',operationId:'deploy',startupOperationId:'startup',installationAuthorizationRef:'actual-test-only',authorityDigest:'a'.repeat(64)};
 async function fixture({occupied=false,actualDatabase='db',badScript=-1,missingTrigger=false}={}){
  const profile=greenfieldBaseProfile();
@@ -87,4 +87,70 @@ test('native receipt is exact and actual readback refuses mismatch or tampering'
  },{readOnly:true});
  f.tamper();
  await assert.rejects(f.repository.transaction(c=>readGreenfieldReceipt(c,{database:'db'}),{readOnly:true}),/IAM_GREENFIELD_RECEIPT_MISMATCH/);
+});
+
+const firstProof={state:'AUTHORIZED',version:1,targetRef:'target',scope:'scope',epoch:'epoch',operationId:'deploy',
+ commitSha:'c'.repeat(40),authorityDigest:'a'.repeat(64),deliveryEvidenceRef:'delivery',installationAuthorizationRef:'authorization',
+ database:'db',startupOperationId:'startup',startupReceiptId:'startup',initializeOperationId:'initialize-'+'b'.repeat(64),deployReceiptId:'deploy-receipt',principal:'machine'};
+function activationFixture(){
+ let marker=null,local={state:'QUARANTINED',initialized:false},approval=true,settled=true,failInit=false,lostOpen=false;
+ const head={scope:'scope',epoch:'epoch',sequence:1,digest:firstProof.authorityDigest,operationId:'genesis'};
+ const calls={approval:0,reserve:0,initialize:0,verify:0,open:0,reconcile:0};
+ const ports={inspect:async()=>({...local}),readMarker:async()=>marker,readReceipt:async()=>({operationId:'deploy'}),
+  readApproval:async()=>{calls.approval++;return approval?firstProof:null;},
+  reserve:async proof=>{calls.reserve++;if(marker)return null;return marker={version:1,state:'STARTED',proof};},
+  initialize:async m=>{calls.initialize++;if(failInit)throw Error('UNKNOWN_INIT');local={state:'CLOSED',initialized:true,autoOwner:m.proof.initializeOperationId,head};},
+  verifyInitialized:async(m,h)=>{calls.verify++;assert.equal(m.proof.initializeOperationId,firstProof.initializeOperationId);assert.deepEqual(h,head);if(!settled)throw Error('UNSETTLED');},
+  open:async owner=>{calls.open++;assert.equal(owner,firstProof.initializeOperationId);local={...local,state:'OPENING'};if(lostOpen)throw Error('LOST_OPEN');finish();},
+  reconcileOpen:async owner=>{calls.reconcile++;assert.equal(owner,firstProof.initializeOperationId);finish();},
+  readiness:async()=>local.state==='OPEN'};
+ function finish(){local={state:'OPEN',initialized:true,head};marker={...marker,state:'COMPLETE'};}
+ return {run:()=>continueFirstActivation(ports),calls,ports,firstProof,local:()=>local,
+  setApproval:v=>approval=v,setSettled:v=>settled=v,failInit:()=>failInit=true,lostOpen:()=>lostOpen=true,
+  close:()=>local={state:'CLOSED',initialized:true,head},restore:()=>local={state:'QUARANTINED',initialized:true,head},
+  marker:()=>marker};
+}
+test('R4C: pending provider settlement never reserves or initializes',async()=>{
+ const f=activationFixture();f.setApproval(false);assert.equal(await f.run(),'WAIT');
+ assert.equal(f.calls.reserve,0);assert.equal(f.calls.initialize,0);assert.equal(f.calls.open,0);
+});
+test('R4C: authorized exact delivery initializes once and reaches readiness',async()=>{
+ const f=activationFixture();assert.equal(await f.run(),'COMPLETE');assert.equal(f.marker().state,'COMPLETE');
+ assert.deepEqual(f.calls,{approval:1,reserve:1,initialize:1,verify:1,open:1,reconcile:0});
+ assert.equal(await f.run(),'COMPLETE');assert.equal(f.calls.initialize,1);
+});
+test('R4C: intentionally closed after complete is never reopened on restart',async()=>{
+ const f=activationFixture();await f.run();f.close();assert.equal(await f.run(),'COMPLETE');assert.equal(f.calls.open,1);
+ assert.equal(f.local().state,'CLOSED');
+});
+test('R4C: ordinary pre-existing CLOSED and restored QUARANTINED never activate',async()=>{
+ for(const mode of ['close','restore']){const f=activationFixture();f[mode]();assert.equal(await f.run(),'SKIP');assert.equal(f.calls.approval,0);assert.equal(f.calls.open,0);}
+});
+test('R4C: lost initialization result never replays the operation',async()=>{
+ const f=activationFixture();f.failInit();await assert.rejects(f.run(),/UNKNOWN_INIT/);
+ assert.equal(await f.run(),'HOLD');assert.equal(f.calls.initialize,1);assert.equal(f.calls.open,0);
+});
+test('R4C: committed local CLOSED waits for independent settlement and resumes only exact owner',async()=>{
+ const f=activationFixture();f.setSettled(false);await assert.rejects(f.run(),/UNSETTLED/);
+ assert.equal(f.local().state,'CLOSED');assert.equal(f.calls.open,0);
+ f.setSettled(true);assert.equal(await f.run(),'COMPLETE');assert.equal(f.calls.initialize,1);assert.equal(f.calls.open,1);
+});
+test('R4C: lost OPEN ACK uses read-only reconciliation, never resends',async()=>{
+ const f=activationFixture();f.lostOpen();assert.equal(await f.run(),'COMPLETE');
+ assert.equal(f.calls.open,1);assert.equal(f.calls.reconcile,1);assert.equal(f.calls.initialize,1);
+});
+test('R4C: exact proof rejects wrong target, source, child, floor, subject and reused ID',()=>{
+ assert.equal(validateFirstActivationProof(firstProof,{database:'db',commitSha:firstProof.commitSha}),firstProof);
+ for(const [key,value] of [['targetRef','wrong'],['commitSha','d'.repeat(40)],['startupOperationId','other'],['authorityDigest','d'.repeat(64)],['principal','other'],['scope','wrong'],['epoch','wrong']])
+  assert.throws(()=>validateFirstActivationProof({...firstProof,[key]:value},{[key]:firstProof[key]}),/IAM_FIRST_ACTIVATION_MISMATCH/);
+ assert.throws(()=>validateFirstActivationProof({...firstProof,initializeOperationId:firstProof.operationId}),/IAM_FIRST_ACTIVATION_MISMATCH/);
+});
+test('R4C: two racing starts reserve exactly one initialization',async()=>{
+ const f=activationFixture();const results=await Promise.all([f.run(),f.run()]);
+ assert.ok(results.includes('COMPLETE'));assert.equal(f.calls.initialize,1);assert.equal(f.calls.open,1);
+});
+test('R4C: an unowned CLOSED marker or restored STARTED receipt cannot open',async()=>{
+ const f=activationFixture();f.setSettled(false);await assert.rejects(f.run(),/UNSETTLED/);
+ f.close();assert.equal(await f.run(),'SKIP');f.restore();assert.equal(await f.run(),'HOLD');
+ assert.equal(f.calls.open,0);
 });

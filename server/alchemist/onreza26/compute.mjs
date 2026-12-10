@@ -212,7 +212,14 @@ export async function start(env=process.env,{mvpBindings=null}={}) {
    const candidate=createHostedMvpRuntime(env,{...mvpBindings,pool,expectedDatabase});
    await candidate.admit();
    const server=listen(env,handler({iamR1:candidate}));
-   server.once('close',()=>void pool.end());
+   const activationStop=new AbortController();
+   // Provider health precedes confirmed delivery and user readiness.
+   server.once('listening',()=>{
+    void candidate.activateFirstStart(activationStop.signal).then(result=>{
+     if(result==='HOLD')console.error('P22_FIRST_ACTIVATION_HOLD');
+    }).catch(()=>console.error('P22_FIRST_ACTIVATION_HOLD'));
+   });
+   server.once('close',()=>{activationStop.abort();void pool.end();});
    return server;
   }catch(error){await pool.end();throw error;}
  }
