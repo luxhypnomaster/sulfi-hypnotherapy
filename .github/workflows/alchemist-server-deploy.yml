@@ -29,6 +29,7 @@ jobs:
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
           GAS7_MVP_DEPLOY_APPROVAL: ${{ secrets.GAS7_MVP_DEPLOY_APPROVAL }}
+          GAS7_ONREZA_READER_TOKEN: ${{ secrets.GAS7_ONREZA_READER_TOKEN }}
           GOOGLE_WEB_CLIENT_ID: ${{ vars.SULFI_GOOGLE_WEB_CLIENT_ID }}
         run: node scripts/alchemist/deploy.mjs
       - name: Preserve restricted deployment evidence only
