@@ -1,0 +1,99 @@
+{
+  "version": "IAM-SCHEMA-R1-CANDIDATE",
+  "schema": "p22_stage26",
+  "status": "ISOLATED_STORAGE_CONTRACT; NOT_RUNTIME_ACTIVATED",
+  "migrations": [
+    {
+      "id": "009",
+      "file": "009_iam_trust_preview.sql",
+      "requires": [
+        "001",
+        "003"
+      ],
+      "tables": [
+        "iam_installation_identity",
+        "iam_trust_links",
+        "iam_user_security",
+        "iam_session_families",
+        "iam_policy_versions",
+        "iam_security_events",
+        "iam_security_state",
+        "iam_enrollment_challenges",
+        "iam_resume_challenges",
+        "iam_access_bindings"
+      ]
+    },
+    {
+      "id": "010",
+      "file": "010_iam_cutover_preview.sql",
+      "requires": [
+        "009"
+      ],
+      "tables": [
+        "iam_legacy_installation_claims"
+      ],
+      "changes": [
+        "installations.uid archived in iam_legacy_installation_claims and removed; old sessions revoked"
+      ]
+    },
+    {
+      "id": "011",
+      "file": "011_iam_operations_preview.sql",
+      "requires": [
+        "005",
+        "006",
+        "007",
+        "009",
+        "010"
+      ],
+      "tables": [
+        "iam_download_bindings",
+        "iam_content_denials"
+      ]
+    },
+    {
+      "id": "012",
+      "file": "012_iam_auth_ephemeral_preview.sql",
+      "requires": [
+        "009",
+        "010"
+      ],
+      "tables": [
+        "iam_stepup_challenges",
+        "iam_rate_windows"
+      ]
+    }
+  ],
+  "retention": {
+    "critical": [
+      "iam_installation_identity",
+      "iam_trust_links",
+      "iam_user_security",
+      "iam_policy_versions",
+      "iam_security_events",
+      "iam_security_state",
+      "iam_legacy_installation_claims",
+      "iam_download_bindings",
+      "iam_content_denials"
+    ],
+    "encryptedQuarantined": [
+      "iam_session_families"
+    ],
+    "schemaOnlyEmpty": [
+      "iam_enrollment_challenges",
+      "iam_resume_challenges",
+      "iam_access_bindings",
+      "iam_stepup_challenges",
+      "iam_rate_windows"
+    ]
+  },
+  "restore": {
+    "bootstrapSingleton": "009 creates a default global QUARANTINED row; account for this singleton before copying an archived iam_security_state row, verify archive data before quarantine",
+    "oldArchive": "Restore and verify original 001..008 layout first; no silent upgrade of archive format or legacy iid trust. Apply approved IAM migration separately in isolated target.",
+    "newArchive": "Build exact 001..008 selected profile then 009/010/011 if package+capsules enabled/012; restore rows in FK order; never use current mutable migration contents in place of recorded hash. Include schema-only tables as empty in format contract. Existing base exclusions and encrypted archive requirements remain.",
+    "quarantine": "Call restore_quarantine.mjs within same transaction as base role/installation/session/lease/admission/outbox quarantine; restored global state is QUARANTINED; old sessions/families revoked; old challenges/bindings/rate empty; operations cancelled. No opening endpoint.",
+    "independentAuthority": "External authenticated current security revision + state digest + pending-intent reconciliation; local archived counter and archived READY never sufficient. No auto-open, no reactivation of old credentials. Preserve valid trust via separate verified PoP reissue after reconciliation.",
+    "secretHandling": "No raw Google tokens, Android private keys, raw resume secrets, network addresses, raw attestation evidence in archive. Family resume_digest is a sensitive verifier: only encrypted protected archive, never public reports, never active on restore. Existing vault exclusions remain.",
+    "activation": "Do not add to active migration manifest or deploy until legacy readers/writers/SQL evidence/backup/runtime integrated and reviewed; no E1/E2 acceptance."
+  }
+}

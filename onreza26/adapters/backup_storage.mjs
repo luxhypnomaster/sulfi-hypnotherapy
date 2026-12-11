@@ -62,6 +62,18 @@ export class BackupLedger {
   if(!isAbsolute(root??'') || !Buffer.isBuffer(key) || key.length!==32) fail('BACKUP_LEDGER_CONFIG');
   Object.assign(this,{root,key});
  }
+ // Read existing authenticated ledger without a lock, mkdir, initialization,
+ // or write. Atomic rename by the existing writer makes the snapshot whole.
+ // Under GAS7 startup the external parent prevents ordinary backup writes.
+ async readExisting() {
+  const info=await lstat(this.root);
+  if(!info.isDirectory()||(info.mode&0o077)!==0||info.uid!==process.getuid())fail('BACKUP_LEDGER_PRIVATE_REQUIRED');
+  const path=join(this.root,'ledger.enc'),f=await lstat(path);
+  if(!f.isFile()||(f.mode&0o077)!==0||f.uid!==process.getuid()||f.size>64*1024*1024)fail('BACKUP_LEDGER_PRIVATE_REQUIRED');
+  const data=await readFile(path),state=archive.decrypt(data,this.key).groups.config;
+  if(state?.version!==1||!state.records||typeof state.records!=='object')fail('BACKUP_LEDGER_FORMAT');
+  return state;
+ }
  async run(action) {
   // The operator provisions this private persistent mount independently of SQL.
   const info=await lstat(this.root);

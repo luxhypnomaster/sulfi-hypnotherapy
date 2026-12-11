@@ -36,7 +36,23 @@ const proofActions=new Set(['submit','status','run']);
 const publishCourseV2='/_staging/course/publish-v2';
 const transferRoutes = new Set(['/_staging/transfer/admit','/_staging/transfer/status','/_staging/transfer/cancel','/_staging/transfer/file']);
 const defaultDriveOrigin = 'https://protocol22-staging-protokol22.onreza.app';
-export function handler({repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,inspectE0=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,capsuleProofs=null,contentV2=null,capsuleJobs=null,backup=null,admin=null,adminV1=null,env={},checkSchema=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+export function handler({iamR1=null,repository,identityKey,sessionKey,verifyGoogleIdentity=null,applyMigration=null,inspectE0=null,driveSetup=null,rotationPin=null,driveProbe=null,packageGate=null,packageMedia=null,courses=null,capsuleProofs=null,contentV2=null,capsuleJobs=null,backup=null,admin=null,adminV1=null,env={},checkSchema=null,enabled=false,syntheticUntil=null,clock=()=>Math.floor(Date.now()/1000)}={}) {
+ // Exclusive controlled R1 profile; no fallback to legacy session/ACL paths.
+ if(iamR1!==null){
+  if(enabled||repository||identityKey||sessionKey||verifyGoogleIdentity||applyMigration||inspectE0||driveSetup||rotationPin||driveProbe||packageGate||packageMedia||courses||capsuleProofs||contentV2||capsuleJobs||backup||admin||adminV1||checkSchema||
+   typeof iamR1.http!=='function'||typeof iamR1.readiness!=='function')fail('IAM_R1_PROFILE_CONFLICT');
+  return async(req,res)=>{
+   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
+   if(req.url==='/healthz'||req.url==='/readyz'){
+    if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});
+    if(req.url==='/healthz')return reply(200,{status:'ok',profile:'iam-r1-candidate'});
+    try{const ready=await iamR1.readiness();return reply(ready===true?200:503,{status:ready===true?'ready':'not_ready'});}
+    catch{return reply(503,{status:'not_ready'});}
+   }
+   if(typeof req.url!=='string'||!req.url.startsWith('/_iam/r1/'))return reply(404,{error:'NOT_FOUND'});
+   return iamR1.http(req,res);
+  };
+ }
  if ((capsuleProofs || contentV2 || capsuleJobs) && !packageMedia) fail('CAPSULE_CAPABILITY_REQUIRES_MEDIA');
  if (contentV2 && (!capsuleJobs || !packageGate)) fail('CAPSULE_V2_CONFIG_REQUIRED');
  if (contentV2) packageGate.v2=contentV2;
@@ -172,7 +188,42 @@ function listen(env,application) {
  return createServer(application).listen(port,'0.0.0.0');
 }
 
-export async function start(env=process.env) {
+export async function start(env=process.env,{mvpBindings=null}={}) {
+ if(env.P22_IAM_R1==='enabled'){
+  // Exclusive real R1 launch; never mount the legacy serving profile.
+  if(env.P22_ENVIRONMENT!=='staging'||
+   env.P22_STAGING_SYNTHETIC==='enabled'||env.P22_STAGING_GOOGLE==='enabled'||
+   env.P22_E0_PROFILE||env.P22_DRIVE_BOOTSTRAP==='enabled'||env.P22_MIGRATION_MODE==='window'||
+   env.P22_ADMIN_IAM_WRITES==='enabled')fail('IAM_R1_HOSTED_ADMISSION_REQUIRED');
+  let expectedDatabase;
+  try{const u=new URL(env.P22_STAGE26_DATABASE_URL);
+   if(['postgres:','postgresql:'].includes(u.protocol))expectedDatabase=decodeURIComponent(u.pathname.slice(1));}catch{}
+  if(!expectedDatabase)fail('STAGING_CONFIG_REQUIRED');
+  const {Pool}=await import('pg');
+  const {createHostedMvpRuntime}=await import('./research/iam/p22_iam_candidate.mjs');
+  const pool=new Pool({connectionString:env.P22_STAGE26_DATABASE_URL,max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:1000});
+  try{
+   // The ordinary compute entry uses protected deployment configuration.
+   // Explicit internal bindings remain available to the controlled executor.
+   if(mvpBindings===null){
+    const {createHostedMvpBindings}=await import('./research/iam/mvp_host_bindings.mjs');
+    mvpBindings=await createHostedMvpBindings(env,{pool,expectedDatabase});
+   }
+   const candidate=createHostedMvpRuntime(env,{...mvpBindings,pool,expectedDatabase});
+   await candidate.admit();
+   const server=listen(env,handler({iamR1:candidate}));
+   const activationStop=new AbortController();
+   // Provider health precedes confirmed delivery and user readiness.
+   server.once('listening',()=>{
+    void candidate.activateFirstStart(activationStop.signal).then(result=>{
+     if(result==='HOLD')console.error('P22_FIRST_ACTIVATION_HOLD');
+    }).catch(()=>console.error('P22_FIRST_ACTIVATION_HOLD'));
+   });
+   server.once('close',()=>{activationStop.abort();void pool.end();});
+   return server;
+  }catch(error){await pool.end();throw error;}
+ }
+ if(mvpBindings!==null||env.P22_IAM_R1!==undefined&&env.P22_IAM_R1!=='disabled')fail('IAM_R1_HOSTED_ADMISSION_REQUIRED');
  if (env.P22_E0_PROFILE && !isE0Profile(env)) fail('E0_WINDOW_CLOSED',403);
  if (isE0Profile(env)) {
   if (!e0RuntimeAllowed(env)) fail('E0_WINDOW_CLOSED',403);

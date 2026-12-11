@@ -2,6 +2,7 @@ import {digest} from './contracts.mjs';
 import {exactFields,identifier,packageScope,revisionId as snapshotId} from './package_manifest.mjs';
 import {fail} from './security.mjs';
 import {exactPin} from './capsule_meta_v2.mjs';
+import {parseProjectionEditorial} from './catalog_metadata.mjs';
 
 export const sha256Id=value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
 const text=(value,max,controls=/[\u0000-\u001f\u007f]/u)=>typeof value==='string' &&
@@ -11,10 +12,11 @@ const localCommitFields=new Set(['programId','programRevisionId','zipSha256']);
 const definitionFields=new Set(['title','annotation','description','programs']);
 const stepFields=new Set(['stepId','programId','programRevisionId','catalogItemId','zipSha256']);
 
-export function courseRequest(action,body) {
+export function courseRequest(action,body,{v2=false}={}) {
  if (body.scope!==packageScope) fail('SCOPE_DENIED',403);
  const common=['scope','courseId'];
- const publication=[...common,'requestId','expectedCatalogRevision','expectedCourseRevisionId','definition'];
+ const projection=v2&&action==='publish'&&body.schemaVersion===2;
+ const publication=[...common,'requestId','expectedCatalogRevision','expectedCourseRevisionId','definition',...(projection?['schemaVersion','expectedSnapshotId','expectedProjectionId','editorial']:[])];
  const step=[...common,'courseRevisionId','stepId'];
  const exact={
   publish:publication, get:common,
@@ -34,6 +36,11 @@ export function courseRequest(action,body) {
       !exactFields(body.localCommit,localCommitFields) ||
       !identifier(body.localCommit.programId) || !sha256Id(body.localCommit.programRevisionId) ||
       !sha256Id(body.localCommit.zipSha256)))) fail('COURSE_REQUEST_INVALID',422);
+ if(projection){
+  if(!snapshotId(body.expectedSnapshotId)||!snapshotId(body.expectedProjectionId))fail('PROJECTION_BASE_CHANGED',409);
+  parseProjectionEditorial(body.editorial);
+  if(body.editorial.cards.length!==1)fail('PROJECTION_CARD_SOURCE_REQUIRED',409);
+ }
  return body;
 }
 

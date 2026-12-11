@@ -24,6 +24,7 @@ export class CapsuleJobs {
  }
  async #source(db,actor,q,pin) {
   if (q.operationId!==null) {
+   if(this.repository.r1)await this.repository.r1.assertUpload(db,actor,q.operationId);
    const source=await binding(db,actor,q.operationId,pin);
    if (source.roleVersion!==actor.roleVersion || source.installationGeneration!==actor.installationGeneration) {
     fail('PACKAGE_REVOKED',403);

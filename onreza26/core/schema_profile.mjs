@@ -29,13 +29,17 @@ export function schemaEvidenceKey({kind,name,definition}) {
  return [kind,name,definition.replaceAll('p22_stage26.','')].join('|');
 }
 
-export function schemaProfile({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false,adminV1=false,billing=false}={}) {
+export function schemaProfile({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false,adminV1=false,billing=false,productRatings=false,productDiary=false}={}) {
  const enabled = {
   '001':true, '002':billing, '003':true, '004':driveVault,
   '005':packageAdmission||packageMedia||capsulesV2, '006':packageMedia||capsulesV2,
   '007':capsulesV2, '008':adminV1,
  };
- return manifest.migrations.filter(({id})=>enabled[id]);
+ // Product fingerprints are separate from legacy and frozen IAM manifests.
+ // Exact true is opt-in. No existing migration caller supplies these flags.
+ const productEnabled = {'013':productRatings===true,'014':productDiary===true};
+ return [...manifest.migrations.filter(({id})=>enabled[id]),
+  ...manifest.productMigrations.filter(({id})=>productEnabled[id])];
 }
 
 export async function readMigration({file,sha256}) {
@@ -61,6 +65,8 @@ export function compareSchema(rows,profile) {
  const actual=new Set(rows.map(schemaEvidenceKey));
  const migrations=profile.map(({id,requires})=>({
   id, missing:requires.filter(key=>!actual.has(key)),
+  ...(['013','014'].includes(id)?{unexpected:[...actual].filter(key=>
+   key.split('|')[1]?.startsWith(id==='013'?'product_rating_':'product_diary_') && !requires.includes(key)).sort()}:{}),
  }));
- return {schema:manifest.schema,migrations,compatible:migrations.every(({missing})=>missing.length===0)};
+ return {schema:manifest.schema,migrations,compatible:migrations.every(({missing,unexpected})=>missing.length===0 && (!unexpected||unexpected.length===0))};
 }

@@ -28,12 +28,20 @@ export class PackageAdmission {
       Number(row.installation_generation)!==actor.installationGeneration ||
       (row.direction==='upload' && !authorRoles.has(actor.role))) fail('PACKAGE_REVOKED',403);
  }
+ async #current(db,actor,row) {
+  if(this.repository.r1){
+   if(row.direction==='download')return this.repository.r1.assertDownload(db,actor,row.operation_id,{manifestHash:row.manifest_hash});
+   return this.repository.r1.assertUpload(db,actor,row.operation_id);
+  }
+  this.#check(row,actor);
+ }
  #admission(row) {
   const expiresAt=Number(row.expires_at);
   return {
    operationId:row.operation_id,direction:row.direction,manifestHash:row.manifest_hash,
    expiresAt:expiresAt*1000,
-   state:row.cancelled?'cancelled':expiresAt<=this.repository.clock()?'expired':'admitted',
+   state:row.cancelled?'cancelled':this.repository.r1&&row.direction==='download'?'admitted':expiresAt<=this.repository.clock()?'expired':'admitted',
+   ...(this.repository.r1&&row.direction==='download'?{durable:true}:{}),
   };
  }
  async #sameHead(db,snapshotId) {
@@ -88,10 +96,15 @@ export class PackageAdmission {
   return this.repository.transaction(async db=>{
    const actor=await this.#actor(claims,db);
    if (body.direction==='upload' && !authorRoles.has(actor.role)) fail('PACKAGE_PUBLISH_DENIED',403);
+   if (body.direction==='upload'&&this.repository.r1) await this.repository.r1.guardUpload(db,actor);
    const saved=await this.#load(actor,body.operationId,db);
    if (saved) {
-    this.#check(saved,actor);
     if (saved.fingerprint!==fingerprint) fail('PACKAGE_IDEMPOTENCY_CONFLICT',409);
+    if(this.repository.r1&&saved.direction==='download'){
+     if(!saved.cancelled)await this.#current(db,actor,saved);
+     return {...this.#admission(saved),files,bytes};
+    }
+    await this.#current(db,actor,saved);
     const now=this.repository.clock();
     if (!saved.cancelled && body.direction==='download' &&
         (Number(saved.expires_at)>now || body.renew)) await this.#sameHead(db,body.snapshotId);
@@ -110,8 +123,12 @@ export class PackageAdmission {
     'INSERT INTO p22_stage26.package_admissions (uid,iid,operation_id,role_version,installation_generation,direction,manifest_hash,fingerprint,manifest,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
     [actor.uid,actor.iid,body.operationId,actor.roleVersion,actor.installationGeneration,body.direction,body.manifestHash,fingerprint,body,expires],
    );
+   if(this.repository.r1){
+    if(body.direction==='download')await this.repository.r1.bindDownload(db,actor,body.operationId);
+    else await this.repository.r1.bindUpload(db,actor,body.operationId);
+   }
    return {operationId:body.operationId,direction:body.direction,manifestHash:body.manifestHash,
-    expiresAt:expires*1000,state:'admitted',files,bytes};
+    expiresAt:expires*1000,state:'admitted',files,bytes,...(this.repository.r1&&body.direction==='download'?{durable:true}:{})};
   });
  }
  // The V2 planner resolves current authoritative META before admitting only its missing files.
@@ -135,8 +152,12 @@ export class PackageAdmission {
    const actor=await this.#actor(claims,db);
    const saved=await this.#load(actor,body.operationId,db);
    if (!saved) fail('PACKAGE_NOT_FOUND',404);
-   this.#check(saved,actor);
-   if (!cancel) await this.#checkV2(db,actor,saved);
+   if(this.repository.r1&&saved.direction==='download'){
+    if(!cancel&&!saved.cancelled){await this.#current(db,actor,saved);await this.#checkV2(db,actor,saved);}
+   }else{
+    await this.#current(db,actor,saved);
+    if(!cancel)await this.#checkV2(db,actor,saved);
+   }
    if (this.requireCommittedMedia) {
     const key=packageMediaReceiptKey(actor,saved.operation_id);
     const receipt=(await db.query('SELECT payload FROM p22_stage26.receipts WHERE key=$1 AND fingerprint=$2',
@@ -147,9 +168,10 @@ export class PackageAdmission {
     await db.query('UPDATE p22_stage26.package_admissions SET cancelled=true WHERE uid=$1 AND iid=$2 AND operation_id=$3',
      [actor.uid,actor.iid,body.operationId]);
     saved.cancelled=true;
+    if(this.repository.r1&&v2Operation(saved.operation_id))await db.query('UPDATE p22_stage26.v2_plans SET cancelled=true WHERE (uid,iid,operation_id)=($1,$2,$3)',[actor.uid,actor.iid,saved.operation_id]);
    }
    const result=this.#admission(saved);
-   if (result.state==='admitted' && saved.direction==='download') await this.#sameHead(db,saved.manifest.snapshotId);
+   if (result.state==='admitted' && saved.direction==='download'&&!this.repository.r1) await this.#sameHead(db,saved.manifest.snapshotId);
    return result;
   });
  }
@@ -164,13 +186,13 @@ export class PackageAdmission {
     [actor.uid,actor.iid,operationId],
    )).rows[0];
    if (!row) fail('PACKAGE_NOT_FOUND',404);
-   this.#check(row,actor);
    if (row.manifest_hash!==manifestHash) fail('PACKAGE_IDEMPOTENCY_CONFLICT',409);
    if (direction && direction!==row.direction) fail('PACKAGE_DIRECTION_DENIED',403);
+   await this.#current(db,actor,row);
    const admission=this.#admission(row);
    if (admission.state!=='admitted') fail('PACKAGE_NOT_ACTIVE',409);
    await this.#checkV2(db,actor,row);
-   if (row.direction==='download') await this.#sameHead(db,row.manifest.snapshotId);
+   if (row.direction==='download'&&!this.repository.r1) await this.#sameHead(db,row.manifest.snapshotId);
    return action(db,actor,admission,row.manifest.manifest.files);
   });
  }

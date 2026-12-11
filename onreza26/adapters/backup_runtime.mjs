@@ -12,7 +12,9 @@ export function backupConfig(env) {
  return {key,ledger};
 }
 
-export function createStagingBackup(env,{pool,repository,budget}) {
+// Shared configuration for legacy backup and the exclusive R1 composition.
+// Storage methods retain the existing DriveBinaryStore folder/ACL checks.
+export function createStagingBackupConfig(env,{pool,budget}) {
  const {key,ledger}=backupConfig(env);
  const vaultKey=secret(env.P22_DRIVE_VAULT_KEY);
  if(key.equals(vaultKey)||ledger.key.equals(vaultKey)) fail('BACKUP_DISTINCT_KEYS_REQUIRED');
@@ -31,11 +33,15 @@ export function createStagingBackup(env,{pool,repository,budget}) {
    destination:new DriveBackupStorage(new DriveBinaryStore({folderId:backupFolder,...credentials})),
   })).catch(error=>{pending=undefined;throw error;});
  }
- return new BackupService({repository,key,ledger,budget,storage:{
+ return {key,ledger,budget,sourceStore:async()=> (await stores()).source,storage:{
   privateVerified:true,
   capacity:async()=> (await stores()).destination.capacity(),
   reserve:async()=> (await stores()).destination.reserve(),
   put:async (...args)=> (await stores()).destination.put(...args),
   read:async (...args)=> (await stores()).destination.read(...args),
- },mediaStore:{readRange:async (...args)=> (await stores()).source.readRange(...args)}});
+ },mediaStore:{readRange:async (...args)=> (await stores()).source.readRange(...args)}};
+}
+
+export function createStagingBackup(env,{pool,repository,budget}) {
+ return new BackupService({repository,...createStagingBackupConfig(env,{pool,budget})});
 }

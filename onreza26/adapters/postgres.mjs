@@ -1,11 +1,15 @@
 import {inspectE0,migrateE0} from './e0_postgres.mjs';
+import {emptyGreenfieldNamespace,readGreenfieldIamSql,assertVirginTarget,assertGreenfieldTriggers,greenfieldBaseProfile,greenfieldReceipt,saveGreenfieldReceipt} from '../research/iam/greenfield_target.mjs';
 import {randomUUID} from 'node:crypto';
 import {probeSchema,readMigration,schemaProfile,verifySchemaTarget} from '../core/schema_profile.mjs';
-import {digest,validateSnapshot} from '../core/contracts.mjs';
+import {digest,validateSnapshot,buildCatalogProjectionV2,catalogProjectionCompanion,
+ catalogProjectionCompanionKey,verifyCatalogProjectionRows,verifyCatalogProjectionSourceV2} from '../core/contracts.mjs';
+import {catalogProjectionFacts,capsuleProjectionCardModels} from '../core/capsule_models.mjs';
+import {inspectMeta,blobFile} from '../core/capsule_meta_v2.mjs';
 import {fail,checkSession} from '../core/security.mjs';
-import {identifier,transferDescriptor} from '../core/package_manifest.mjs';
-import {catalogMetadataFields,matchesMetadataPreview,metadataProjection,parseMetadataEdit,projectMetadataEdit} from '../core/catalog_metadata.mjs';
-import {recordAccount} from './admin_facts.mjs';
+import {identifier,transferDescriptor,packageManifest,packageMediaReceiptKey} from '../core/package_manifest.mjs';
+import {catalogMetadataFields,matchesMetadataPreview,metadataProjection,parseMetadataEdit,projectMetadataEdit,projectionMetadataSource,qualifiedProjectionSource,projectionRefKey} from '../core/catalog_metadata.mjs';
+import {recordAccount,recordCourseLineage} from './admin_facts.mjs';
 const number=v=>Number(v);
 const catalogContentHash=({schemaVersion,scope,items})=>digest({schemaVersion,scope,items});
 export class PostgresRepository {
@@ -15,24 +19,50 @@ export class PostgresRepository {
  }
  inspectE0(){return inspectE0(this.pool);}
  migrateE0(approvedCounts,options){return migrateE0(this,approvedCounts,options);}
- async migrate({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false,adminV1=false} = {}) {
-  const profile=schemaProfile({driveVault,packageAdmission,packageMedia,capsulesV2,adminV1});
+ async migrate({driveVault=false,packageAdmission=false,packageMedia=false,capsulesV2=false,adminV1=false,greenfield=null} = {}) {
+  // Internal R1 first-start only. Legacy HTTP migration cannot select this.
+  const nativeReceipt=greenfield===null?null:greenfieldReceipt(greenfield);
+  if(nativeReceipt!==null&&(!this.expectedDatabase||nativeReceipt.database!==this.expectedDatabase))fail('IAM_GREENFIELD_CONFIG');
+  if(nativeReceipt!==null)adminV1=true;
+  const profile=nativeReceipt!==null?greenfieldBaseProfile():schemaProfile({driveVault,packageAdmission,packageMedia,capsulesV2,adminV1});
   const sql=await Promise.all(profile.map(readMigration));
+  const iam=nativeReceipt!==null?await readGreenfieldIamSql():[];
   return this.transaction(async client => {
    await verifySchemaTarget(client,this.expectedDatabase);
    await client.query('SELECT pg_advisory_xact_lock(2726001)');
+   if(nativeReceipt!==null&&!await emptyGreenfieldNamespace(client))fail('IAM_GREENFIELD_NOT_VIRGIN');
    for (const migration of sql) await client.query(migration);
    if (adminV1) await client.query(`INSERT INTO p22_stage26.admin_tracking VALUES('client:public',$1)
     ON CONFLICT DO NOTHING`,[this.clock()*1000]);
    const observed=await probeSchema(client,profile);
    if (!observed.compatible) fail('SCHEMA_PROFILE_INCOMPATIBLE');
+   if(nativeReceipt!==null){
+    for(const migration of iam)await client.query(migration);
+    await assertVirginTarget(client);
+    await assertGreenfieldTriggers(client);
+    // 010 intentionally removes only the empty legacy installation UID.
+    const old=(await client.query("SELECT 1 FROM information_schema.columns WHERE table_schema='p22_stage26' AND table_name='installations' AND column_name='uid'")).rows;
+    if(old.length)fail('IAM_R1_INVENTORY_MISMATCH');
+    await saveGreenfieldReceipt(client,nativeReceipt);
+    await assertVirginTarget(client,{nativeReceipt});
+   }
    return observed;
   }, {applyFailureInjection: false});
  }
- async transaction(fn, {applyFailureInjection = true} = {}) {
-  const c=await this.pool.connect();
-  try {await c.query('BEGIN ISOLATION LEVEL SERIALIZABLE');const r=await fn(c);if(applyFailureInjection)await this.inject('beforeCommit');await c.query('COMMIT');if(applyFailureInjection)await this.inject('afterCommit');return r;}
-  catch(e){try{await c.query('ROLLBACK');}catch{}throw e;}finally{c.release();}
+ async transaction(fn, {applyFailureInjection = true,onSettlement=null,readOnly=false} = {}) {
+  if(typeof readOnly!=='boolean')throw Error('SQL_TRANSACTION_MODE_INVALID');
+  const c=await this.pool.connect();let commitAttempted=false,committed=false;
+  try {
+   await c.query(readOnly?'BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY':'BEGIN ISOLATION LEVEL SERIALIZABLE');
+   const r=await fn(c);if(applyFailureInjection)await this.inject('beforeCommit');
+   commitAttempted=true;await c.query('COMMIT');committed=true;
+   onSettlement?.('COMMITTED');
+   if(applyFailureInjection)await this.inject('afterCommit');return r;
+  }catch(e){
+   let rolledBack=false;try{await c.query('ROLLBACK');rolledBack=true;}catch{}
+   if(!committed)onSettlement?.(!commitAttempted&&rolledBack?'ROLLED_BACK':'UNKNOWN');
+   throw e;
+  }finally{c.release();}
  }
  async event(c,key,version,payload){await c.query('INSERT INTO p22_stage26.outbox(key,version,payload) VALUES($1,$2,$3) ON CONFLICT(key,version) DO NOTHING',[key,version,payload]);}
  async restore(verified,iid,requestId,{allowNew=false}={}) {
@@ -156,10 +186,10 @@ export class PostgresRepository {
    const {metadataRevisionId}=prepared.preview;
    let head=current.payload;
    if (metadataRevisionId!==item.metadataRevisionId) {
-    head=await this.commitCatalogSnapshot(c,{
+    head=await this.commitCatalogMutation(c,{
      ...previous,catalogRevision:q.expectedCatalogRevision+1,createdAt:new Date(this.clock()*1000).toISOString(),
      items:previous.items.map(value=>value===item ? {...item,...q.metadata,metadataRevisionId} : value),
-    });
+    },current.payload);
    }
    const receipt={source:'authoritative-sql',requestId:q.requestId,contentId:q.contentId,
     revisionId:q.revisionId,metadataRevisionId,head};
@@ -231,7 +261,7 @@ export class PostgresRepository {
      }
     }
    }
-   const head=await this.commitCatalogSnapshot(c,snapshot);
+   const head=await this.commitCatalogMutation(c,snapshot,current?.payload??null);
    await c.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3)',[receiptKey,fingerprint,head]);
    return head;
   });
@@ -247,6 +277,204 @@ export class PostgresRepository {
   await this.inject('afterHeadBeforeOutbox');
   await this.event(c,'head:'+head.scope,head.catalogRevision,head);
   return head;
+ }
+ // C-B/A: all five canonical producers use this single coordinator.
+ // Before first qualified v2 publication legacy v1 remains unchanged. Once
+ // a companion exists, it must never be dropped on a subsequent mutation.
+ // This is a source binding, not permission to seed or serve a v2 catalog.
+ async commitCatalogMutation(c,snapshot,expectedBaseHead,{edit=null,editorial=null,expectedProjectionId=undefined,verifiedCovers=new Map(),carriedCourses=new Map()}={}) {
+  const old=(await c.query('SELECT version,payload FROM p22_stage26.heads WHERE scope=$1 FOR UPDATE',[snapshot.scope])).rows[0];
+  if(expectedBaseHead===undefined||digest(old?.payload??null)!==digest(expectedBaseHead)||
+     old&&Number(old.version)!==old.payload.catalogRevision||
+     snapshot.catalogRevision!==Number(old?.version??0)+1)fail('REVISION_CONFLICT',409);
+  const prior=old?await this.readCatalogProjectionCompanion(c,old.payload):null;
+  const finishLineage=async head=>{
+   if(this.r1){
+    const previous=old?await this.catalogSnapshot(c,old.payload):null;
+    await recordCourseLineage(c,head,snapshot,previous);
+   }
+   return head;
+  };
+  if(!prior){
+   if(editorial&&!edit)fail('PROJECTION_INITIAL_SOURCE_REQUIRED',409);
+   // Immutable v2 history is a fence: a missing current companion is not
+   // permission to downgrade to v1 after a previous companion publication.
+   const history=(await c.query("SELECT 1 FROM p22_stage26.snapshots WHERE scope=$1 AND payload->>'schemaVersion'='2' LIMIT 1",[snapshot.scope])).rows[0];
+   if(history)fail('PROJECTION_COMPANION_REQUIRED',409);
+   if(!edit)return finishLineage(await this.commitCatalogSnapshot(c,snapshot));
+   if(edit.expectedProjectionId!==null||!old)fail('PROJECTION_BASE_CHANGED',409);
+  }
+  if(edit&&edit.expectedProjectionId!==(prior?.head.snapshotId??null)||
+     editorial&&expectedProjectionId!==prior?.head.snapshotId)fail('PROJECTION_BASE_CHANGED',409);
+  if(typeof this.assertCatalogProjectionWriter!=='function')fail('PROJECTION_WRITER_REQUIRED',403);
+  await this.assertCatalogProjectionWriter(c);
+  const previous=await this.catalogSnapshot(c,old.payload);
+  const qualified=!prior||editorial!==null;
+  const facts=await this.catalogProjectionSources(c,snapshot,{cardModels:qualified});
+  const source=qualified?qualifiedProjectionSource(previous,snapshot,facts,prior?.snapshot??null,
+   editorial??{cards:edit.cards,coverBindings:edit.coverBindings},
+   prior?.snapshot.categories??edit.categories,verifiedCovers,carriedCourses):
+   projectionMetadataSource(previous,snapshot,facts,prior.snapshot,edit,verifiedCovers);
+  // Known existing deny keys must be checked under the existing R1 writer
+  // fence. Unknown course/nested-node disclosure is separately held at read;
+  // an internal companion does not grant those rights.
+  if(typeof this.assertProjectionPublicationPins==='function')
+   await this.assertProjectionPublicationPins(c,snapshot,expectedBaseHead,prior?.head??null,facts,source);
+  else if(qualified)fail('PROJECTION_WRITER_REQUIRED',403);
+  const result=await this.commitCatalogSnapshotWithProjection(c,snapshot,{expectedBaseHead,...source});
+  return finishLineage(result.baseHead);
+ }
+ async assertProjectionPublicationPins(c,snapshot,baseHead,projectionHead,facts,source){
+  const snapshots=[baseHead?.snapshotHash,projectionHead?.snapshotHash,digest(snapshot)].filter(Boolean);
+  const roots=snapshot.items.filter(i=>i.capsuleV2&&!i.course).map(i=>i.sha256);
+  const blobs=[...facts.files,...source.coverFiles].map(f=>f.sha256);
+  const denied=(await c.query("SELECT 1 FROM p22_stage26.iam_content_denials WHERE (pin_kind='SNAPSHOT' AND pin_hash=ANY($1::text[])) OR (pin_kind='ROOT' AND pin_hash=ANY($2::text[])) OR (pin_kind='BLOB' AND pin_hash=ANY($3::text[])) LIMIT 1",
+   [snapshots,roots,blobs])).rows[0];
+  if(denied)fail('IAM_CONTENT_SECURITY_DENIED',403);
+ }
+ async projectionEditorialCovers(c,actor,editorial){
+  const covers=new Map();
+  for(const binding of editorial.coverBindings){
+   covers.set(projectionRefKey(binding.ref),await this.assertProjectionCoverBinding(c,actor,binding));
+  }
+  return covers;
+ }
+ // Exact current R1 upload proof and registered image descriptor. The
+ // editorial request is not an entitlement, a provider locator or proof.
+ async assertProjectionCoverBinding(c,actor,binding) {
+  if(actor?.product!=='MASTER'||!['OWNER','ADMIN'].includes(actor.role)||
+     typeof this.r1?.assertUpload!=='function')fail('PROJECTION_COVER_AUTHORITY_REQUIRED',403);
+  const f=binding.source,op=binding.operationId;
+  if(!identifier(op)||op.startsWith('p22-v2-')||
+     binding.receiptId!==packageMediaReceiptKey(actor,op))fail('PROJECTION_COVER_PROOF_REQUIRED',409);
+  const bound=await this.r1.assertUpload(c,actor,op);
+  const packet=(await c.query('SELECT * FROM p22_stage26.package_admissions WHERE (uid,iid,operation_id)=($1,$2,$3) FOR SHARE',[actor.uid,actor.iid,op])).rows[0];
+  if(!packet||packet.cancelled||packet.direction!=='upload'||packet.manifest?.direction!=='upload'||
+     packet.manifest.operationId!==op||packet.manifest_hash!==bound?.manifestHash||
+     bound.planHash!==null||packet.manifest.manifestHash!==packet.manifest_hash||
+     packageManifest(packet.manifest).fingerprint!==packet.fingerprint||
+     !packet.manifest.manifest.files.some(file=>digest(file)===digest(f)))fail('PROJECTION_COVER_PROOF_REQUIRED',409);
+  const receipt=(await c.query('SELECT fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[binding.receiptId])).rows[0];
+  const wanted={receiptId:binding.receiptId,operationId:op,manifestHash:packet.manifest_hash,
+   direction:'upload',files:packet.manifest.manifest.files.length,verified:true};
+  if(!receipt||receipt.fingerprint!==packet.manifest_hash||digest(receipt.payload)!==digest(wanted))
+   fail('PROJECTION_COVER_PROOF_REQUIRED',409);
+  const media=(await c.query('SELECT drive_file_id FROM p22_stage26.published_media WHERE content_id=$1 AND revision_id=$2 AND sha256=$3 AND byte_length=$4 AND mime=$5',
+   [f.contentId,f.revisionId,f.sha256,f.byteLength,f.mime])).rows[0];
+  if(!media||!/^[A-Za-z0-9_-]{1,180}$/.test(media.drive_file_id??''))fail('PROJECTION_COVER_UNREGISTERED',409);
+  // Existing BLOB denial vocabulary only; no node/ancestor grant is
+  // derived from an image upload. The R1 writer holds the security fence.
+  const denied=(await c.query("SELECT 1 FROM p22_stage26.iam_content_denials WHERE pin_kind='BLOB' AND pin_hash=$1 LIMIT 1",[f.sha256])).rows[0];
+  if(denied)fail('IAM_CONTENT_SECURITY_DENIED',403);
+  return {sha256:f.sha256,byteLength:f.byteLength,mime:f.mime};
+ }
+ // C-B A1 internal candidate. Caller retains qualified producer authority
+ // and the existing serializable transaction. Raw commit is used exactly
+ // once below, not recursively through the public mutation coordinator.
+ async catalogProjectionSources(c,snapshot,{cardModels=false,preparedMeta=null}={}) {
+  const metas=new Map();
+  for(const item of snapshot.items){
+   if(item.course)continue;
+   if(!item.capsuleV2)fail('PROJECTION_SOURCE_UNRESOLVED',409);
+   const pin=[snapshot.scope,item.contentId,item.revisionId];
+   // Only the read-only cascade reconstruction may supply its verified
+   // prepared META. Commit re-reads the actual immutable SQL row.
+   const prepared=preparedMeta?.contentId===item.contentId;
+   const row=prepared?{sha256:digest(preparedMeta),closure_hash:preparedMeta.closureHash,payload:preparedMeta}:
+    (await c.query('SELECT sha256,closure_hash,payload FROM p22_stage26.v2_meta WHERE scope=$1 AND content_id=$2 AND revision_id=$3',pin)).rows[0];
+   if(!row||row.sha256!==item.sha256||row.closure_hash!==item.capsuleV2.closureHash||
+      digest(row.payload)!==row.sha256)fail('PROJECTION_META_INTEGRITY',409);
+   const m=row.payload;
+   const verified=inspectMeta(snapshot.scope,item.contentId,{title:m.title,manifest:m.manifest,files:m.files});
+   if(digest(verified.payload)!==digest(m)||verified.pin.revisionId!==item.revisionId||
+      verified.pin.sha256!==item.sha256||verified.pin.closureHash!==row.closure_hash)
+    fail('PROJECTION_META_INTEGRITY',409);
+   if(!prepared){
+    const refs=(await c.query('SELECT r.sha256,r.byte_length,b.mime,b.byte_length AS blob_length,b.lease FROM p22_stage26.v2_blob_refs r JOIN p22_stage26.v2_blobs b ON b.scope=r.scope AND b.sha256=r.sha256 WHERE r.scope=$1 AND r.content_id=$2 AND r.revision_id=$3 ORDER BY r.sha256',pin)).rows;
+    if(refs.some(r=>r.lease||Number(r.blob_length)!==Number(r.byte_length))||
+       digest(refs.map(r=>({sha256:r.sha256,byteLength:Number(r.byte_length),mime:r.mime})))!==digest(m.files))
+     fail('PROJECTION_META_INTEGRITY',409);
+   }else for(const f of m.files){
+    const blob=(await c.query('SELECT byte_length,mime,lease FROM p22_stage26.v2_blobs WHERE scope=$1 AND sha256=$2',
+     [snapshot.scope,f.sha256])).rows[0];
+    if(!blob||blob.lease||Number(blob.byte_length)!==f.byteLength||blob.mime!==f.mime)
+     fail('PROJECTION_MEDIA_UNREGISTERED',409);
+   }
+   for(const f of m.files){
+    const alias=blobFile(f);
+    const stored=(await c.query('SELECT drive_file_id FROM p22_stage26.published_media WHERE content_id=$1 AND revision_id=$2 AND sha256=$3 AND byte_length=$4 AND mime=$5',
+     [alias.contentId,alias.revisionId,f.sha256,f.byteLength,f.mime])).rows[0];
+    if(!stored||!/^[A-Za-z0-9_-]{1,180}$/.test(stored.drive_file_id??''))fail('PROJECTION_MEDIA_UNREGISTERED',409);
+   }
+   metas.set(item.contentId,m);
+  }
+  const facts=catalogProjectionFacts(snapshot,metas);
+  if(!cardModels)return facts;
+  const models=new Map();
+  const add=model=>{
+   const k=projectionRefKey(model.ref);
+   if(models.has(k)&&digest(models.get(k))!==digest(model))fail('PROJECTION_MODEL_SOURCE_CONFLICT',409);
+   models.set(k,model);
+  };
+  for(const meta of metas.values())capsuleProjectionCardModels(meta.manifest,meta.files).forEach(add);
+  for(const item of snapshot.items.filter(i=>i.course)){
+   const root=facts.items.find(r=>r.contentId===item.contentId);
+   if(!root)fail('PROJECTION_MODEL_SOURCE_CONFLICT',409);
+   add({ref:root.node,title:item.course.title,description:item.course.description,durationMs:null});
+  }
+  return {...facts,cardModels:models};
+ }
+ async assertProjectionRegisteredMedia(c,files) {
+  for(const f of files){
+   const rows=(await c.query('SELECT byte_length,mime,drive_file_id FROM p22_stage26.published_media WHERE sha256=$1',[f.sha256])).rows;
+   if(!rows.length||rows.some(r=>Number(r.byte_length)!==f.byteLength||r.mime!==f.mime||
+      !/^[A-Za-z0-9_-]{1,180}$/.test(r.drive_file_id??'')))fail('PROJECTION_MEDIA_UNREGISTERED',409);
+  }
+ }
+ async commitCatalogSnapshotWithProjection(c,snapshot,{expectedBaseHead,cards,categories,coverFiles}) {
+  validateSnapshot(snapshot);
+  const old=(await c.query('SELECT version,payload FROM p22_stage26.heads WHERE scope=$1 FOR UPDATE',[snapshot.scope])).rows[0];
+  if(expectedBaseHead===undefined||
+     digest(old?.payload??null)!==digest(expectedBaseHead)||
+     old&&Number(old.version)!==old.payload.catalogRevision||
+     snapshot.catalogRevision!==Number(old?.version??0)+1)fail('REVISION_CONFLICT',409);
+  if(old)await this.catalogSnapshot(c,old.payload);
+  const hash=digest(snapshot);
+  const predicted={scope:snapshot.scope,catalogRevision:snapshot.catalogRevision,
+   snapshotId:'sha256-'+hash,snapshotHash:hash,schemaVersion:1,createdAt:snapshot.createdAt};
+  const facts=await this.catalogProjectionSources(c,snapshot);
+  const next=buildCatalogProjectionV2(predicted,snapshot,facts,{cards,categories,coverFiles});
+  await this.assertProjectionRegisteredMedia(c,next.snapshot.files);
+  // Exactly one existing canonical v1 HEAD/snapshot/outbox mutation. Any
+  // later failure must propagate through the caller's transaction rollback.
+  const baseHead=await this.commitCatalogSnapshot(c,snapshot);
+  if(digest(baseHead)!==digest(predicted))fail('PROJECTION_BASE_MISMATCH',409);
+  const h=next.head,receipt=catalogProjectionCompanion(baseHead,h);
+  await c.query('INSERT INTO p22_stage26.snapshots VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+   [h.snapshotId,h.scope,h.snapshotHash,next.snapshot]);
+  await c.query('INSERT INTO p22_stage26.receipts VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
+   [receipt.key,receipt.fingerprint,receipt.payload]);
+  const result=await this.readCatalogProjectionCompanion(c,baseHead);
+  if(!result||digest(result.head)!==digest(h)||digest(result.snapshot)!==digest(next.snapshot))
+   fail('PROJECTION_COMPANION_CONFLICT',409);
+  return {baseHead,head:result.head};
+ }
+ async readCatalogProjectionCompanion(c,baseHead) {
+  const current=(await c.query('SELECT version,payload FROM p22_stage26.heads WHERE scope=$1 FOR SHARE',[baseHead.scope])).rows[0];
+  if(!current||Number(current.version)!==baseHead.catalogRevision||
+     digest(current.payload)!==digest(baseHead))fail('PROJECTION_BASE_CHANGED',409);
+  const readSnapshot=async id=>(await c.query('SELECT id,scope,sha,payload FROM p22_stage26.snapshots WHERE id=$1',[id])).rows[0];
+  const baseRow=await readSnapshot(baseHead.snapshotId);
+  if(!baseRow||baseRow.scope!==baseHead.scope||baseRow.sha!==baseHead.snapshotHash||
+     digest(baseRow.payload)!==baseRow.sha)fail('PROJECTION_BASE_MISMATCH',409);
+  const receipt=(await c.query('SELECT key,fingerprint,payload FROM p22_stage26.receipts WHERE key=$1',[catalogProjectionCompanionKey(baseHead)])).rows[0];
+  if(!receipt)return null; // Legacy v1-only; never infer or activate a v2 HEAD.
+  const row=await readSnapshot(receipt.payload?.snapshotId);
+  const result=verifyCatalogProjectionRows(baseHead,baseRow,receipt,row);
+  const facts=await this.catalogProjectionSources(c,baseRow.payload);
+  verifyCatalogProjectionSourceV2(result.snapshot,facts);
+  await this.assertProjectionRegisteredMedia(c,result.snapshot.files);
+  return result;
  }
  async pending(limit){return (await this.pool.query("SELECT id,key,version FROM p22_stage26.outbox WHERE state='PENDING' ORDER BY id LIMIT $1",[limit])).rows;}
  async pendingPublicHead() {
