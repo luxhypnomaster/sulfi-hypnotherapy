@@ -1,6 +1,8 @@
 // DEPLOY-GATEWAY-01 / isolated source candidate; protected ports require actual authorization.
 function gatewayModule(){
- const fail=c=>{throw Error(c)},check=(v,c)=>{if(!v)fail(c)};
+ class GatewayError extends Error{}
+ const fail=c=>{throw new GatewayError(c)},check=(v,c)=>{if(!v)fail(c)};
+ const requirePort=(p,names)=>check(p&&names.every(k=>typeof p[k]==='function'),'GATEWAY_PROTECTED_PORT_REQUIRED');
  const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
  const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
  const eq=(a,b)=>canon(a)===canon(b),hex=(v,n=40)=>typeof v==='string'&&new RegExp('^[a-f0-9]{'+n+'}$').test(v),id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(v);
@@ -50,6 +52,7 @@ function gatewayModule(){
   return {P22_MVP_PROFILE_JSON:JSON.stringify(x),P22_STAGE26_DATABASE_URL:m.databaseUrl,P22_GREENFIELD_COMMIT_SHA:p.sourceSha,P22_GREENFIELD_FIRST_START:p.startupOperationId};
  }
  function createMissingConfiguration({resolveMaterial,readEnvironment,writeMissingAtomically,assertNoIndependentAuto}){
+  requirePort({resolveMaterial,readEnvironment,writeMissingAtomically,assertNoIndependentAuto},['resolveMaterial','readEnvironment','writeMissingAtomically','assertNoIndependentAuto']);
   async function inspect(p){
    const want=resolveP22Environment(p,await resolveMaterial(p)),actual=await readEnvironment(p);
    check(actual&&envKeys.every(k=>Object.hasOwn(actual,k)),'GATEWAY_ENV_READ_UNKNOWN');
@@ -66,6 +69,7 @@ function gatewayModule(){
  // Private typed slots. Only a genuinely authorized current-authority
  // exclusive custody port may bind this code. No public/generic setter.
  function createGreenfieldRecords({withAuthorizedCurrent,store,clock=()=>Date.now()}){
+  requirePort({withAuthorizedCurrent,clock},['withAuthorizedCurrent','clock']);requirePort(store,['get','set']);
   const A='gas7.mvp.deployAdmission.v1',S='gas7.mvp.deploySettlement.v1';
   const read=k=>{const raw=store.get(k);if(raw===null)return null;try{return JSON.parse(raw)}catch{fail('GATEWAY_RECORD_CONFLICT')}};
   const put=(k,v)=>{const prior=read(k);if(prior!==null){check(eq(prior,v),'GATEWAY_RECORD_CONFLICT');return;}const raw=JSON.stringify(v);store.set(k,raw);check(store.get(k)===raw,'GATEWAY_RECORD_WRITE_UNKNOWN');};
@@ -91,6 +95,7 @@ function gatewayModule(){
  // may supply request(). No force, no provider deploy POST. The existing
  // target-exclusive lease protects the read/FF/readback sequence.
  function createGitHubServingAdapter({request}){
+  requirePort({request},['request']);
   const root='https://api.github.com/repos/luxhypnomaster/sulfi-hypnotherapy';
   const readRef=async p=>{greenfieldAdmission(p);const v=await request('GET',root+'/git/ref/'+p.releaseRef.slice(5));check(v?.ref===p.releaseRef&&hex(v.object?.sha),'GATEWAY_SERVING_REF_UNKNOWN');return v.object.sha;};
   const isFastForward=async p=>{const v=await request('GET',root+'/compare/'+p.previous.commitSha+'...'+p.sourceSha);return v?.status==='ahead'&&v.behind_by===0&&v.ahead_by>0&&v.merge_base_commit?.sha===p.previous.commitSha;};
@@ -101,6 +106,7 @@ function gatewayModule(){
   }});
  }
  function createP22FirstInstallAdapter({custody,configuration,records,gas,git,provider,clock=()=>Date.now()}){
+  requirePort(custody,['inspect']);requirePort(configuration,['read','write']);requirePort(records,['admission','putAdmission','settlement','putSettlement']);requirePort(gas,['claim','status','finish']);requirePort(git,['readRef','isFastForward','fastForward']);requirePort(provider,['readDelivery','readReady']);requirePort({clock},['clock']);
   const q=async p=>qualification(p,await custody.inspect(p));
   async function claimStatus(p,s){
    if(s.effectIdle===true&&s.installedOperationId===null&&!s.activeClaim&&!s.terminalClaim)return {state:'MISSING'};
@@ -137,11 +143,12 @@ function gatewayModule(){
  // are the existing authorized implementation and positive readback, not a
  // fallback or a new operation. Unbound modes are not operational.
  function createExistingLifecycleAdapter({qualify,readExisting,invokeExisting}){
+  requirePort({qualify,readExisting,invokeExisting},['qualify','readExisting','invokeExisting']);
   return Object.freeze({stages:['EXISTING_INSTALLER','READY'],mutating:['EXISTING_INSTALLER'],qualify,read:readExisting,async effect(stage,p){check(stage==='EXISTING_INSTALLER','GATEWAY_READ_ONLY_STAGE');return invokeExisting(p);}});
  }
  // The journal port MUST provide a durable exclusive target lease and CAS.
  // No retry after an attempted effect, even when a read returns MISSING.
- async function runLifecycle({plan,adapter,journal,wait=async()=>{},readAttempts=5}){
+ async function runLifecycleInternal({plan,adapter,journal,wait=async()=>{},readAttempts=5}){
   const p=validatePlan(plan),key=pin(p),first=p.server==='P22'&&p.mode==='FIRST_INSTALL',stages=first?firstStages:['EXISTING_INSTALLER','READY'];
   check(Number.isSafeInteger(readAttempts)&&readAttempts>=1&&readAttempts<=120&&typeof wait==='function','GATEWAY_READ_POLICY');
   check(journal&&['withExclusive','read','compareAndSet'].every(k=>typeof journal[k]==='function')&&adapter&&['qualify','read','effect'].every(k=>typeof adapter[k]==='function')&&eq(adapter.stages,stages)&&eq(adapter.mutating,first?firstWrites:['EXISTING_INSTALLER']),'GATEWAY_PROTECTED_PORT_REQUIRED');
@@ -163,6 +170,20 @@ function gatewayModule(){
    }return {...key,state:'READY',physicalDeviceChecks:false};
   });
  }
- return {validatePlan,qualification,greenfieldAdmission,greenfieldSettlement,resolveP22Environment,createMissingConfiguration,createGreenfieldRecords,createGas7Broker,createGitHubServingAdapter,createP22FirstInstallAdapter,createExistingLifecycleAdapter,runLifecycle,envKeys,firstStages};
+ // External custody exceptions may contain credentials, URLs or response bodies.
+ async function runLifecycle(options){
+  try{return await runLifecycleInternal(options)}catch(e){if(e instanceof GatewayError)throw e;fail('GATEWAY_EXTERNAL_STATE_UNKNOWN')}
+ }
+ // Composition entry for the already-authorized trusted runner, not a public
+ // API or a credential loader. All custody and lease ports are mandatory.
+ async function runP22FirstInstall({plan,custody,environment,records,gas7,github,provider,journal,wait,readAttempts}){
+  try{
+   greenfieldAdmission(plan);
+   const configuration=createMissingConfiguration(environment),gas=createGas7Broker(gas7),git=createGitHubServingAdapter(github);
+   const adapter=createP22FirstInstallAdapter({custody,configuration,records,gas,git,provider});
+   return await runLifecycle({plan,adapter,journal,wait,readAttempts});
+  }catch(e){if(e instanceof GatewayError)throw e;fail('GATEWAY_EXTERNAL_STATE_UNKNOWN')}
+ }
+ return {validatePlan,qualification,greenfieldAdmission,greenfieldSettlement,resolveP22Environment,createMissingConfiguration,createGreenfieldRecords,createGas7Broker,createGitHubServingAdapter,createP22FirstInstallAdapter,createExistingLifecycleAdapter,runLifecycle,runP22FirstInstall,envKeys,firstStages};
 }
-export const {validatePlan,qualification,greenfieldAdmission,greenfieldSettlement,resolveP22Environment,createMissingConfiguration,createGreenfieldRecords,createGas7Broker,createGitHubServingAdapter,createP22FirstInstallAdapter,createExistingLifecycleAdapter,runLifecycle,envKeys,firstStages}=gatewayModule();
+export const {validatePlan,qualification,greenfieldAdmission,greenfieldSettlement,resolveP22Environment,createMissingConfiguration,createGreenfieldRecords,createGas7Broker,createGitHubServingAdapter,createP22FirstInstallAdapter,createExistingLifecycleAdapter,runLifecycle,runP22FirstInstall,envKeys,firstStages}=gatewayModule();
