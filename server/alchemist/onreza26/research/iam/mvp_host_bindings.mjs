@@ -4,7 +4,7 @@ import {GoogleAuth,OAuth2Client} from 'google-auth-library';
 import {isIP} from 'node:net';
 import {createHash} from 'node:crypto';
 import {isAbsolute} from 'node:path';
-import {access,constants} from 'node:fs/promises';
+import {verifyPackagedAttestationPaths} from './attestation-runtime-paths.mjs';
 import archive from '../../../experimental/backup22.cjs';
 import {captureR1StartupEvidence} from '../../adapters/backup_postgres.mjs';
 import {createStagingBackupConfig} from '../../adapters/backup_runtime.mjs';
@@ -53,7 +53,7 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
   !Number.isSafeInteger(receipt.validUntil)||receipt.validUntil<=now)fail('IAM_MVP_BACKUP_RECEIPT_REQUIRED');
  return receipt;
  }
- await access(p.javaPath,constants.X_OK);await access(p.classpath,constants.R_OK);
+ await verifyPackagedAttestationPaths({javaPath:p.javaPath,classpath:p.classpath});
  const readerCredentials=json(env,'P22_GAS7_READER_CREDENTIAL_JSON');
  const machineCredentials=json(env,'P22_GAS7_WORKLOAD_CREDENTIAL_JSON');
  // Credentials are separately provisioned. Google must positively report the
