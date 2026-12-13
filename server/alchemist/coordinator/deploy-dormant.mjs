@@ -83,12 +83,29 @@ export async function deployDormant(api,{candidate,pinnedTarget,approval}){
 // The installer commit is distinct from an already built immutable runtime.
 // Only an exact protected approval permits an old runtime pin, and that path
 // cannot push source or create a version. No arbitrary checkout or SHA setter.
+// The only exception to exact manifest identity is this protected transition
+// from the already installed v10. Compare the entire manifest and every other
+// source file, not just the security-profile subset.
+const docsV10Runtime='2b3554440d9092e90db0b96ab14d31a244af7bfb';
+function docsManifestDelta(old,candidate){
+ const m=manifest(old),next=manifest(candidate),services=m.dependencies?.enabledAdvancedServices;
+ const drive=[{userSymbol:'Drive',version:'v3',serviceId:'drive'}];
+ if(JSON.stringify(canonical(services))!==JSON.stringify(canonical(drive)))return false;
+ const expected=JSON.parse(JSON.stringify(m));
+ expected.dependencies.enabledAdvancedServices.push({userSymbol:'Docs',version:'v1',serviceId:'docs'});
+ return JSON.stringify(canonical(expected))===JSON.stringify(canonical(next));
+}
 export function resolveMvpInstallerPin(approval,installerSha){
  const a=approval,mode=a?.mode??'INSTALL';
  if(!a||!hex(installerSha,40)||!hex(a.sourceSha,40)||!['INSTALL','RESUME','ACTIVATE_EXISTING'].includes(mode))
   fail('MVP_INSTALLER_PIN_REQUIRED');
+ const docs=a.manifestChange==='ADD_DOCS_V1';
+ if(a.manifestChange!==undefined&&!docs)fail('MVP_MANIFEST_CHANGE_DENIED');
+ if(docs&&(a.sourceSha!==docsV10Runtime||a.installerSha!==installerSha||a.previousVersion!==10||
+    !hex(a.previousVersionHash,64)||a.previousHeadHash!==a.previousVersionHash||
+    !hex(a.provisioningDigest,64)||a.initializeOwner!==true))fail('MVP_DOCS_EXACT_APPROVAL_REQUIRED');
  if(mode==='INSTALL'){
-  if(a.sourceSha!==installerSha||a.installerSha!==undefined&&a.installerSha!==installerSha||
+  if((!docs&&a.sourceSha!==installerSha)||a.installerSha!==undefined&&a.installerSha!==installerSha||
      a.resumeVersion!==undefined)fail('MVP_INSTALLER_PIN_MISMATCH');
  }else if(a.installerSha!==installerSha||!version(a.resumeVersion)||!version(a.previousVersion)||
    a.resumeVersion<=a.previousVersion||!hex(a.previousVersionHash,64)||!hex(a.candidateHash,64)||
@@ -138,9 +155,12 @@ export async function deployMvp(api,{candidate,pinnedTarget,approval,installerSh
    fail('MVP_EXISTING_TARGET_UNVERIFIED');
  }
  await verifyTarget();
- const old=await api.readVersionFiles(sid,a.previousVersion);
+ const old=await api.readVersionFiles(sid,a.previousVersion),docs=a.manifestChange==='ADD_DOCS_V1';
  if((a.previousVersionHash!==undefined&&sourceFingerprint(old)!==a.previousVersionHash)||
-   securityProfile(old)!==securityProfile(c.files))fail('MVP_PREVIOUS_VERSION_OR_SCOPE_MISMATCH');
+   (docs?!docsManifestDelta(old,c.files):securityProfile(old)!==securityProfile(c.files)))
+  fail('MVP_PREVIOUS_VERSION_OR_SCOPE_MISMATCH');
+ if(docs&&sourceFingerprint(old.filter(f=>f.name!=='appsscript'))!==
+   sourceFingerprint(c.files.filter(f=>f.name!=='appsscript')))fail('MVP_DOCS_NONMANIFEST_CHANGE');
  const allowed=new Set(['CoordinatorMvpBundle','RsaVendor','GoogleJwt','Router','Bootstrap','InitialConfig']);
  const previousConfig=readInitialConfig(old),candidateConfig=readInitialConfig(c.files);
  const fields=['fullSourceVerified','ownerSubject','ownerEmail','ciAudience','androidWebAudience','projectFolderId'];
@@ -155,12 +175,14 @@ export async function deployMvp(api,{candidate,pinnedTarget,approval,installerSh
     Object.keys(candidateConfig).sort().join(',')!==[...fields,'sourceSha','gas7ProvisioningDigest'].sort().join(','))
    fail('MVP_PROVISION_CONFIG_REQUIRED');
  const stable=files=>sourceFingerprint(files.filter(f=>!allowed.has(f.name)));
- if(stable(old)!==stable(c.files))fail('MVP_UNRELATED_LIVE_SOURCE_CHANGED');
+ if(!docs&&stable(old)!==stable(c.files))fail('MVP_UNRELATED_LIVE_SOURCE_CHANGED');
  const readHead=async()=>{
   const files=await api.readHeadFiles(sid),hash=sourceFingerprint(files);
   if(hash!==a.previousHeadHash&&hash!==fingerprint)fail('MVP_HEAD_CHANGED');
-  if(securityProfile(files)!==securityProfile(c.files))fail('MVP_SCOPE_CHANGE_NOT_APPROVED');
-  if(stable(files)!==stable(c.files))fail('MVP_UNRELATED_HEAD_SOURCE_CHANGED');
+  // The Docs exception has already proven the exact complete baseline and
+  // candidate fingerprints. Every subsequent HEAD must equal one of them.
+  if(!docs&&securityProfile(files)!==securityProfile(c.files))fail('MVP_SCOPE_CHANGE_NOT_APPROVED');
+  if(!docs&&stable(files)!==stable(c.files))fail('MVP_UNRELATED_HEAD_SOURCE_CHANGED');
   return hash;
  };
  const assertVersion=async n=>{

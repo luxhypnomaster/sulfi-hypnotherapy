@@ -64,7 +64,7 @@ try{
  // source. In resume modes use the approved immutable runtime SHA, not the
  // new installer SHA. Any changed build input is detected by its fingerprint.
  checkpoint({stage:'INSTALLER_PIN_VERIFIED',installerSha,sourceSha,installMode:pin.mode});
- await run(process.execPath,['scripts/alchemist/build.mjs',join(work,'source'),...(gas7Approval?['--gas7-mvp',sourceSha]:[])],{cwd:process.cwd()});
+ await run(process.execPath,['scripts/alchemist/build.mjs',join(work,'source'),...(gas7Approval?['--gas7-mvp',sourceSha,...(gas7Approval.manifestChange==='ADD_DOCS_V1'?['--docs-v1']:[])]:[])],{cwd:process.cwd()});
  const config={fullSourceVerified:true,ownerSubject:identity.sub,ownerEmail:identity.email,
    ciAudience:saved.client_id,androidWebAudience:process.env.GOOGLE_WEB_CLIENT_ID||null,
    projectFolderId:'1b-FP_emjwE5LpTyx4TFzkbzlffEE7pLl',sourceSha};
@@ -233,9 +233,19 @@ try{
         throw Error(gas7ProvisionDiagnosticCode(r?.error?.code)||'GAS7_PROVISION_BLOCKED');
        return r.result;
       };
+      let docsReadVerified=false;
       return commissionGas7({sourceSha,provisioning,initializeOwner,qualify,
-       inspect:()=>awaitMvpRead(()=>call({phase:'inspect',plan:provisioning.plan},true),()=>true,
-         {wait:mvpAdapter.readWait,timeoutCode:'GAS7_COMMISSION_READ_TIMEOUT'}),
+       inspect:async()=>{
+        // The existing protected inspect reads the fixed registry through
+        // documents.get after ACL verification, before any apply or genesis.
+        const observed=await awaitMvpRead(()=>call({phase:'inspect',plan:provisioning.plan},true),()=>true,
+         {wait:mvpAdapter.readWait,timeoutCode:'GAS7_COMMISSION_READ_TIMEOUT'});
+        if(a.manifestChange==='ADD_DOCS_V1'&&!docsReadVerified&&observed?.state==='INSPECTED'&&
+           ['UNINITIALIZED','ACTIVE'].includes(observed.registryState)){
+         docsReadVerified=true;checkpoint({stage:'DOCS_API_READ_VERIFIED'});
+        }
+        return observed;
+       },
        apply:parameters=>call(parameters,false),
        bootstrap:async parameters=>{
         try{return await broker(d.endpoint,{version:1,operation:'gas7.bootstrap',parameters,credential:current.token});}
