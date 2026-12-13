@@ -4,6 +4,7 @@ import {resolve,join} from 'node:path';import {pathToFileURL} from 'node:url';
 import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {createHash,randomBytes} from 'node:crypto';
 import {deployCore,SERVER_NAME,OLD_SCRIPT} from './deploy-core.mjs';
 import {deployMvp,sourceFingerprint,resolveMvpInstallerPin,awaitMvpRead,readInitialConfig} from '../../server/alchemist/coordinator/deploy-dormant.mjs';
+import {gas7ProvisionDiagnosticCode} from '../../server/alchemist/coordinator/build-dormant.mjs';
 import {verifiedDeployIdentity} from './deploy-identity.mjs';
 import {verifyPinnedTarget,freshPrivateAcl} from './deploy-target.mjs';
 import {readScriptAcl,resolveRegistryPlan} from './script-acl.mjs';
@@ -229,7 +230,7 @@ try{
        try{r=await broker(d.endpoint,{version:1,operation:'system.initialize',parameters,credential:current.token},readOnly?30000:300000);}
        catch{throw Error(readOnly?'GAS7_COMMISSION_READ_UNKNOWN':'GAS7_COMMISSION_TRANSPORT_UNKNOWN');}
        if(!r?.ok||r.status!==200||r.result?.sourceSha!==sourceSha)
-        throw Error('GAS7_PROVISION_'+(/^(GAS7_PROVISION_|AUTHORITY_)[A-Z_]{1,96}$/.test(r?.error?.code||'')?r.error.code:'BLOCKED'));
+        throw Error(gas7ProvisionDiagnosticCode(r?.error?.code)||'GAS7_PROVISION_BLOCKED');
        return r.result;
       };
       return commissionGas7({sourceSha,provisioning,initializeOwner,qualify,

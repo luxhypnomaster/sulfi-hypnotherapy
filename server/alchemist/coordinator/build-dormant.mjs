@@ -6,6 +6,12 @@ import {createHash} from 'node:crypto';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
 const fail=code=>{throw Error(code);};
+// Shared by the generated GAS bridge and the deployment client. Return only
+// bounded machine codes, never a native exception or provider response body.
+export function gas7ProvisionDiagnosticCode(code){
+  if(typeof code!=='string'||/[\r\n]/.test(code))return null;
+  return /^(?:(?:GAS7_PROVISION_|AUTHORITY_)[A-Z_]{1,64}|AUTHORITY_HTTP_[45][0-9]{2})$/.test(code)?code:null;
+}
 const pinnedManifest={timeZone:'Etc/UTC',runtimeVersion:'V8',
   webapp:{executeAs:'USER_DEPLOYING',access:'ANYONE_ANONYMOUS'},
   dependencies:{enabledAdvancedServices:[{userSymbol:'Drive',version:'v3',serviceId:'drive'}]},
@@ -111,7 +117,39 @@ export function buildMvpOverlay(sourceSha){
     ],['createMvpGasRuntime']);
   const bridge='var GAS7_MVP_SOURCE = '+JSON.stringify(sourceSha)+';\n'+
     'function gas7MvpRuntime_(){var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});var primitives=Gas7MasterProof.createGas7ProofPrimitives(Object.assign({Utilities:Utilities,nonceSeed:port.get("gas7.mvp.nonceSeed.v1")},AlchemistRsa.gas7ProofCrypto()));var b=Gas7MvpBindings.createGas7PrivateBindings({storePort:port,ScriptApp:ScriptApp,Drive:Drive,sourceSha:GAS7_MVP_SOURCE,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity,initialConfig:typeof AlchemistInitialConfig==="undefined"?null:AlchemistInitialConfig,primitives:primitives});return Gas7MvpRuntime.createMvpGasRuntime(Object.assign({},b,{Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:port,proofPrimitives:primitives,verifyGoogle:AlchemistJwt.verifyR1Identity,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity}));}\n'+
-    'function gas7Provision_(credential,parameters){try{AlchemistBootstrap.verifiedOwner(credential);var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});if(ScriptApp.getScriptId()!=="1810esAOGDfsUf6EYdT9y7uY5_v0dzBmb5YSfwPZkxtZJsKw_ByEre0Vc")throw Error("GAS7_PROVISION_TARGET_DENIED");return Gas7MvpBindings.provisionGas7({storePort:port,sourceSha:GAS7_MVP_SOURCE,initialConfig:AlchemistInitialConfig,parameters:parameters,inspectRegistry:function(profile){var codec=Gas7R1Authority.createR1AuthorityCodec({ownerSubject:profile.ownerSubject});return Gas7DriveAuthority.createGas7AuthorityStore({Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:Object.assign({},port,{withLock:function(fn){return fn();}}),profile:profile,normalizeAuthority:codec.normalizeAuthority,admitBootstrap:function(){return false;},admitMutation:function(){return false;}}).inspectProvisioning();}});}catch(e){if(e.status&&e.code)throw e;var code=/^GAS7_PROVISION_[A-Z_]{1,64}$|^AUTHORITY_[A-Z_]{1,64}$/.test(e.message||"")?e.message:"GAS7_PROVISION_BLOCKED";AlchemistCatalog.fail(503,code);}}\n'+
+    gas7ProvisionDiagnosticCode.toString()+'\n'+
+    `function gas7Provision_(credential,parameters){
+      var ownerVerified=false, nativeCode='GAS7_PROVISION_STORE_NATIVE';
+      try{
+        AlchemistBootstrap.verifiedOwner(credential);
+        ownerVerified=true;
+        var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});
+        nativeCode='GAS7_PROVISION_RUNTIME_NATIVE';
+        if(ScriptApp.getScriptId()!=='1810esAOGDfsUf6EYdT9y7uY5_v0dzBmb5YSfwPZkxtZJsKw_ByEre0Vc')
+          throw Error('GAS7_PROVISION_TARGET_DENIED');
+        return Gas7MvpBindings.provisionGas7({storePort:port,sourceSha:GAS7_MVP_SOURCE,
+          initialConfig:AlchemistInitialConfig,parameters:parameters,inspectRegistry:function(profile){
+            nativeCode='GAS7_PROVISION_REGISTRY_NATIVE';
+            var codec=Gas7R1Authority.createR1AuthorityCodec({ownerSubject:profile.ownerSubject});
+            var result=Gas7DriveAuthority.createGas7AuthorityStore({
+              Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,
+              storePort:Object.assign({},port,{withLock:function(fn){return fn();}}),
+              profile:profile,normalizeAuthority:codec.normalizeAuthority,
+              admitBootstrap:function(){return false;},admitMutation:function(){return false;}
+            }).inspectProvisioning();
+            nativeCode='GAS7_PROVISION_RUNTIME_NATIVE';
+            return result;
+          }});
+      }catch(e){
+        if(!ownerVerified){
+          if(e&&e.status&&e.code)throw e;
+          AlchemistCatalog.fail(503,'GAS7_PROVISION_BLOCKED');
+        }
+        var message=e&&e.message;
+        var code=message==='STORE_BUSY'?'GAS7_PROVISION_STORE_BUSY':gas7ProvisionDiagnosticCode(message);
+        AlchemistCatalog.fail(503,code||nativeCode);
+      }
+    }\n`+
     'function gas7MvpStatus_(r){try{return gas7MvpRuntime_().dispatch(r);}catch(_){return {ok:false,status:503,error:{code:"GAS7_BINDING_REQUIRED"}};}}\n';
   // Legacy vendor is an IIFE: its KJUR/KEYUTIL are not GAS globals.
   // Replace only the adapter return; keep the pinned upstream bytes unchanged.
