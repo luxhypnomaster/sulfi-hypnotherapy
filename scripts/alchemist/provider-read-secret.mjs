@@ -1,6 +1,7 @@
 // CI only: resolve an explicitly approved repository secret and fixed ONREZA
 // source tuple before the original provisioning validator and digest seal.
 import {createHash} from 'node:crypto';
+import {providerReadPermissions} from '../../server/alchemist/coordinator/passive-gas-runtime.mjs';
 const fail=code=>{throw Error(code);};
 const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
@@ -33,7 +34,7 @@ export async function resolveProviderReadSecret(q,key,{request=fetch,clock=()=>D
     !['SHA256','BLAKE3'].includes(v.recoveryDigestAlgorithm)||!hex(v.recoveryDigest)||
     !exact(m,['projectId','environmentId','permissions','credentialSha256','evidenceRef','validUntil'])||
     m.projectId!==projectId||m.environmentId!==environmentId||
-    !Array.isArray(m.permissions)||m.permissions.length!==2||!m.permissions.includes('projects.read')||!m.permissions.includes('deployments.read')||
+    !providerReadPermissions(m.permissions,true)||
     !id(m.evidenceRef)||!Number.isSafeInteger(m.validUntil)||m.validUntil<=clock())fail('GAS7_PROVIDER_SECRET_PLAN_INVALID');
  const digest=createHash('sha256').update(key).digest('hex');
  if(m.credentialSha256!==null&&m.credentialSha256!==digest)fail('GAS7_PROVIDER_SECRET_HASH_CONFLICT');

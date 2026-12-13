@@ -311,7 +311,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   const contract=createCf1Contract(storePort.sha256);
   const passive=createPassiveGasRuntime({targetRef:profile.targetRef,
     environmentId:profile.environmentId,clock,UrlFetchApp,storePort,
-    readCredential:readProviderCredential,admitProvider:admitProviderRead,verifyCurrentMaster,
+    readCredential:readProviderCredential,admitProvider:admitProviderRead,verifyCurrentMaster,allowDeployPermissions:true,
     observerFactory:createPassiveObserver,diagnosticClassifier:createCf1Diagnostics(contract).classify});
   function status(request){
     const before=passive.status(request);

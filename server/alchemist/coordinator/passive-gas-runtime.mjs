@@ -1,5 +1,15 @@
 // Source contract: ONREZA/nrz-cli 8b998cba38c3690d53511026e1a90f2148946e00 api/openapi.json and src/api/client.rs.
-export function createOnrezaServingReader({UrlFetchApp,clock,environmentId,targetRef,readCredential,admit}){
+// ONREZA documented Deploy preset: all read grants plus deployment/env write.
+// These are actual credential grants, not GAS7 operation authorization.
+// A reader may carry this bounded superset; the transport stays GET-only.
+export function providerReadPermissions(permissions,requireProjects=false){
+ const narrow=['deployments.read','projects.read'];
+ const allowed=[...narrow,'env.read','domains.read','team.read','billing.read','deployments.write','env.write'];
+ return Array.isArray(permissions)&&new Set(permissions).size===permissions.length&&
+  permissions.includes('deployments.read')&&permissions.every(x=>allowed.includes(x))&&
+  (!(requireProjects||permissions.some(x=>!narrow.includes(x)))||permissions.includes('projects.read'));
+}
+export function createOnrezaServingReader({UrlFetchApp,clock,environmentId,targetRef,readCredential,admit,allowDeployPermissions=false}){
   const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
   if(!uuid(environmentId)||!/^[A-Za-z0-9_-]{1,128}$/.test(targetRef||"")||typeof clock!=="function"||typeof readCredential!=="function"||typeof admit!=="function"||typeof UrlFetchApp?.fetch!=="function")throw Error("SERVING_CONFIG");
   const url="https://api.onreza.ru/v1/environments/"+environmentId+"/serving";
@@ -8,7 +18,8 @@ export function createOnrezaServingReader({UrlFetchApp,clock,environmentId,targe
     // Trusted private custody must independently verify actual key permissions,
     // target mapping and no-wake capability before returning an admitted credential.
     const c=readCredential();
-    if(!c||typeof c.token!=="string"||!/^nrz_[A-Za-z0-9]{32}$/.test(c.token)||!Array.isArray(c.permissions)||!c.permissions.includes("deployments.read")||c.permissions.some(p=>!["deployments.read","projects.read"].includes(p))||admit({environmentId,targetRef,credential:c,noWake:true,now:clock()})!==true)return null;
+    if(!c||typeof c.token!=="string"||!/^nrz_[A-Za-z0-9]{32}$/.test(c.token)||!(allowDeployPermissions===true?providerReadPermissions(c.permissions):
+      Array.isArray(c.permissions)&&c.permissions.includes("deployments.read")&&c.permissions.every(p=>["deployments.read","projects.read"].includes(p)))||admit({environmentId,targetRef,credential:c,noWake:true,now:clock()})!==true)return null;
     const r=UrlFetchApp.fetch(url,{method:"get",headers:{"X-API-Key":c.token,"Accept":"application/json","Cache-Control":"no-cache"},followRedirects:false,validateHttpsCertificates:true,muteHttpExceptions:true});
     const now=clock();if(now>deadlineMs||r.getResponseCode()!==200)return null;
     const raw=r.getContentText();if(typeof raw!=="string"||raw.length>65536)return null;
@@ -41,9 +52,9 @@ export function createPassiveRecordStore(port){
   }
   return {read:load,commit};
 }
-export function createPassiveGasRuntime({targetRef,environmentId,clock=()=>Date.now(),UrlFetchApp,storePort,readCredential,admitProvider,verifyCurrentMaster,observerFactory,diagnosticClassifier}){
+export function createPassiveGasRuntime({targetRef,environmentId,clock=()=>Date.now(),UrlFetchApp,storePort,readCredential,admitProvider,verifyCurrentMaster,observerFactory,diagnosticClassifier,allowDeployPermissions=false}){
   if(typeof verifyCurrentMaster!=="function"||typeof storePort?.withLock!=="function"||typeof observerFactory!=="function"||typeof diagnosticClassifier!=="function")throw Error("PASSIVE_BINDING_REQUIRED");
-  const readEvidence=createOnrezaServingReader({UrlFetchApp,clock,environmentId,targetRef,readCredential,admit:admitProvider});
+  const readEvidence=createOnrezaServingReader({UrlFetchApp,clock,environmentId,targetRef,readCredential,admit:admitProvider,allowDeployPermissions});
   const recordStore=createPassiveRecordStore(storePort);
   const options={targetRef,clock,readEvidence,classify:diagnosticClassifier,authorizeRead:(credential,ctx)=>verifyCurrentMaster(credential,ctx)===true};
   const observer=observerFactory({...options,store:recordStore});

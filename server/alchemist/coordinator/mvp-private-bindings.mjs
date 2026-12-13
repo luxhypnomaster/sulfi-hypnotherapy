@@ -1,6 +1,7 @@
 // Runtime wiring only. Secrets and verified provider/evidence references are
 // supplied by the existing protected executor in the private GAS properties.
 // No public configuration setter and no request-controlled credentials.
+import {providerReadPermissions} from './passive-gas-runtime.mjs';
 const fail=code=>{throw Error(code);};
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(x);
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -29,8 +30,8 @@ function metadata(m,p,kind){
    m.projectId!==p.projectId||m.environmentId!==p.environmentId||!sha(m.credentialSha256)||!shortId(m.evidenceRef)||
    !Number.isSafeInteger(m.validUntil)||m.validUntil<=0||!Array.isArray(m.permissions)||
    new Set(m.permissions).size!==m.permissions.length||
-   m.permissions.some(x=>!['projects.read','deployments.read',...(kind==='write'?['deployments.write']:[])].includes(x))||
-   !m.permissions.includes(kind==='write'?'deployments.write':'deployments.read'))fail('GAS7_PROVISION_PROVIDER_METADATA');
+   !(kind==='read'?providerReadPermissions(m.permissions):
+     m.permissions.every(x=>['projects.read','deployments.read','deployments.write'].includes(x))&&m.permissions.includes('deployments.write')))fail('GAS7_PROVISION_PROVIDER_METADATA');
 }
 export function deriveGas7Provisioning(plan,config,sourceSha){
  if(!git(sourceSha)||config?.fullSourceVerified!==true||!shortId(config.ownerSubject)||
@@ -233,8 +234,8 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
     typeof token!=='string'||!/^nrz_[A-Za-z0-9]{32}$/.test(token)||!sha(m.credentialSha256)||
     storePort.sha256(token)!==m.credentialSha256||!Array.isArray(m.permissions)||
     new Set(m.permissions).size!==m.permissions.length)return null;
-  const allowed=kind==='read'?['deployments.read','projects.read']:['deployments.read','projects.read','deployments.write'];
-  if(m.permissions.some(x=>!allowed.includes(x))||!m.permissions.includes(kind==='read'?'deployments.read':'deployments.write'))return null;
+  if(!(kind==='read'?providerReadPermissions(m.permissions):
+    m.permissions.every(x=>['deployments.read','projects.read','deployments.write'].includes(x))&&m.permissions.includes('deployments.write')))return null;
   if(kind==='write'&&(token===storePort.get('gas7.mvp.provider.read.v1')||!providerKey('read')))return null;
   return {token,permissions:[...m.permissions]};
  }

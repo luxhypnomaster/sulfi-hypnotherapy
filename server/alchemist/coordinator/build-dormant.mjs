@@ -81,14 +81,16 @@ export function buildMvpOverlay(sourceSha){
     +moduleSource('cf1-contract.mjs','Gas7Cf1Contract',[],['createCf1Contract'])
     +moduleSource('cf1-diagnostics.mjs','Gas7Cf1Diagnostics',[],['createCf1Diagnostics'])
     +moduleSource('passive-observer.mjs','Gas7PassiveObserver',[],['createPassiveObserver'])
-    +moduleSource('passive-gas-runtime.mjs','Gas7PassiveRuntime',[],['createPassiveGasRuntime'])
+    +moduleSource('passive-gas-runtime.mjs','Gas7PassiveRuntime',[],['createPassiveGasRuntime','providerReadPermissions'])
     +moduleSource('drive-authority.mjs','Gas7DriveAuthority',[],['createGas7AuthorityStore'])
     +moduleSource('onreza-manual.mjs','Gas7OnrezaManual',[],['createOnrezaManualControl'])
     +moduleSource('r1-authority-codec.mjs','Gas7R1Authority',[],['createR1AuthorityCodec'])
     +moduleSource('gas7-effect-protocol.mjs','Gas7EffectProtocol',[],['createGas7EffectState'])
     +moduleSource('gas7-master-proof.mjs','Gas7MasterProof',[],['createGas7MasterProof','createGas7ProofPrimitives'])
     +moduleSource('gas7-enrollment-offers.mjs','Gas7EnrollmentOffers',[],['createGas7EnrollmentOffers'])
-    +moduleSource('mvp-private-bindings.mjs','Gas7MvpBindings',[],['createGas7PrivateBindings','provisionGas7'])
+    +moduleSource('mvp-private-bindings.mjs','Gas7MvpBindings',[
+      ["import {providerReadPermissions} from './passive-gas-runtime.mjs';","const {providerReadPermissions}=Gas7PassiveRuntime;"]
+    ],['createGas7PrivateBindings','provisionGas7'])
     +moduleSource('mvp-manual-runtime.mjs','Gas7MvpManual',[
       ["import {createCoordinatorCore} from './core.mjs';","const {createCoordinatorCore}=Gas7Core;"],
       ["import {createSnapshotStore} from './storage.mjs';","const {createSnapshotStore}=Gas7Storage;"],
