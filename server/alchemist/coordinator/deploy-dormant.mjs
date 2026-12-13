@@ -80,13 +80,49 @@ export async function deployDormant(api,{candidate,pinnedTarget,approval}){
   await api.checkpoint(result);return result;
 }
 
-// Existing-project GAS7 MVP installation. OWNER/ACL and exact current target
-// are verified by the trusted adapter. No GAS6 rollback route or unrelated
-// runtime attestations required. No project/deployment/account/trigger creation.
-// CI serialization and repeated readbacks detect conflicts; not an external CAS.
-export async function deployMvp(api,{candidate,pinnedTarget,approval}){
+// The installer commit is distinct from an already built immutable runtime.
+// Only an exact protected approval permits an old runtime pin, and that path
+// cannot push source or create a version. No arbitrary checkout or SHA setter.
+export function resolveMvpInstallerPin(approval,installerSha){
+ const a=approval,mode=a?.mode??'INSTALL';
+ if(!a||!hex(installerSha,40)||!hex(a.sourceSha,40)||!['INSTALL','RESUME','ACTIVATE_EXISTING'].includes(mode))
+  fail('MVP_INSTALLER_PIN_REQUIRED');
+ if(mode==='INSTALL'){
+  if(a.sourceSha!==installerSha||a.installerSha!==undefined&&a.installerSha!==installerSha||
+     a.resumeVersion!==undefined)fail('MVP_INSTALLER_PIN_MISMATCH');
+ }else if(a.installerSha!==installerSha||!version(a.resumeVersion)||!version(a.previousVersion)||
+   a.resumeVersion<=a.previousVersion||!hex(a.previousVersionHash,64)||!hex(a.candidateHash,64)||
+   !hex(a.provisioningDigest,64)||a.initializeOwner!==true)
+  fail('MVP_RESUME_EXACT_APPROVAL_REQUIRED');
+ return {mode,installerSha,sourceSha:a.sourceSha};
+}
+// Bounded reads only. A stale expected baseline may converge; unexpected
+// content/identity is a conflict, not a reason to poll or repeat a write.
+export async function awaitMvpRead(read,accept,{wait=async()=>{},attempts=5,timeoutCode='MVP_READBACK_TIMEOUT'}={}){
+ if(!Number.isSafeInteger(attempts)||attempts<1||attempts>5||typeof wait!=='function')fail('MVP_READ_POLICY_INVALID');
+ for(let i=0;i<attempts;i++){
+  let value,readOk=false;
+  try{value=await read();readOk=true;}catch(e){
+   if(!/^(SCRIPT_[A-Z_]+_GET_(429|50[0234])_[A-Z_]+|MVP_HEALTH_READ_UNKNOWN|GAS7_COMMISSION_READ_UNKNOWN)$/.test(e?.message||''))throw e;
+  }
+  if(readOk&&accept(value))return value;
+  if(i+1<attempts)await wait(i+1);
+ }
+ fail(timeoutCode);
+}
+export function readInitialConfig(files){
+ const entries=files.filter(f=>f.name==='InitialConfig'&&f.type==='SERVER_JS');
+ const match=entries.length===1?/^var AlchemistInitialConfig=(\{[^\r\n]*\});\s*$/.exec(entries[0].source):null;
+ try{return match?JSON.parse(match[1]):null;}catch{return null;}
+}
+// Existing-project installation/commissioning. All mutation calls are once
+// per invocation and only after independently verified preconditions. On a
+// lost acknowledgement the only automatic continuation is a positive readback.
+// CI serialization remains required; no claim of external CAS on Apps Script.
+export async function deployMvp(api,{candidate,pinnedTarget,approval,installerSha=approval?.sourceSha}){
  const a=approval,c=candidate,t=pinnedTarget;
- if(!a||!c||c.profile!=='gas7-mvp-v1'||!hex(c.sourceSha,40)||a.sourceSha!==c.sourceSha||
+ const pin=resolveMvpInstallerPin(a,installerSha),mode=pin.mode,fixed=mode!=='INSTALL';
+ if(!c||c.profile!=='gas7-mvp-v1'||!hex(c.sourceSha,40)||pin.sourceSha!==c.sourceSha||
    !t||!id(t.scriptId)||a.scriptId!==t.scriptId||!id(a.deploymentId)||!version(a.previousVersion)||
    !hex(a.previousHeadHash,64)||(a.previousVersionHash!==undefined&&!hex(a.previousVersionHash,64))||
    !hex(a.candidateHash,64))fail('MVP_EXACT_APPROVAL_REQUIRED');
@@ -94,106 +130,164 @@ export async function deployMvp(api,{candidate,pinnedTarget,approval}){
  if(fingerprint!==a.candidateHash||!['CoordinatorMvpBundle','RsaVendor','GoogleJwt','Router','InitialConfig','appsscript'].every(n=>c.files.some(f=>f.name===n)))
    fail('MVP_CANDIDATE_MISMATCH');
  const sid=t.scriptId,did=a.deploymentId,description='gas7-mvp:'+c.sourceSha+':'+fingerprint;
- const inspected=await api.inspect(sid,did);
- if(inspected.scriptId!==sid||inspected.deploymentId!==did||inspected.ownerVerified!==true||inspected.privateVerified!==true)
+ const wait=api.readWait??(async()=>{});
+ const poll=(read,accept,timeoutCode)=>awaitMvpRead(read,accept,{wait,timeoutCode});
+ async function verifyTarget(){
+  const v=await api.inspect(sid,did);
+  if(v.scriptId!==sid||v.deploymentId!==did||v.ownerVerified!==true||v.privateVerified!==true)
    fail('MVP_EXISTING_TARGET_UNVERIFIED');
+ }
+ await verifyTarget();
  const old=await api.readVersionFiles(sid,a.previousVersion);
  if((a.previousVersionHash!==undefined&&sourceFingerprint(old)!==a.previousVersionHash)||
    securityProfile(old)!==securityProfile(c.files))fail('MVP_PREVIOUS_VERSION_OR_SCOPE_MISMATCH');
- // Only the intended GAS7 overlay and its existing authenticated
- // initialization path may differ. The manifest and unrelated source stay
- // byte-for-byte stable. Verify the generated non-secret config separately.
  const allowed=new Set(['CoordinatorMvpBundle','RsaVendor','GoogleJwt','Router','Bootstrap','InitialConfig']);
- function configOf(files){
-  const f=files.find(x=>x.name==='InitialConfig'&&x.type==='SERVER_JS');
-  const match=/^var AlchemistInitialConfig=(\{[^\r\n]*\});\s*$/.exec(f?.source||'');
-  try{return match?JSON.parse(match[1]):null;}catch{return null;}
- }
- const previousConfig=configOf(old),candidateConfig=configOf(c.files);
+ const previousConfig=readInitialConfig(old),candidateConfig=readInitialConfig(c.files);
  const fields=['fullSourceVerified','ownerSubject','ownerEmail','ciAudience','androidWebAudience','projectFolderId'];
  const configure=candidateConfig?.gas7ProvisioningDigest!==null;
  if(!previousConfig||!candidateConfig||candidateConfig.fullSourceVerified!==true||
     !fields.every(k=>previousConfig[k]===candidateConfig[k])||
     candidateConfig.sourceSha!==c.sourceSha||
     (configure?(!hex(candidateConfig.gas7ProvisioningDigest,64)||typeof api.initialize!=='function'):api.initialize!==undefined)||
+    (a.initializeOwner===true&&!configure)||
+    (a.provisioningDigest!==undefined&&a.provisioningDigest!==candidateConfig.gas7ProvisioningDigest)||
+    (fixed&&(!configure||a.provisioningDigest!==candidateConfig.gas7ProvisioningDigest))||
     Object.keys(candidateConfig).sort().join(',')!==[...fields,'sourceSha','gas7ProvisioningDigest'].sort().join(','))
    fail('MVP_PROVISION_CONFIG_REQUIRED');
  const stable=files=>sourceFingerprint(files.filter(f=>!allowed.has(f.name)));
  if(stable(old)!==stable(c.files))fail('MVP_UNRELATED_LIVE_SOURCE_CHANGED');
- const oldHead=await api.readHeadFiles(sid),headHash=sourceFingerprint(oldHead);
- if(headHash!==a.previousHeadHash&&headHash!==fingerprint)fail('MVP_HEAD_CHANGED');
- if(securityProfile(oldHead)!==securityProfile(c.files))fail('MVP_SCOPE_CHANGE_NOT_APPROVED');
- if(stable(oldHead)!==stable(c.files))fail('MVP_UNRELATED_HEAD_SOURCE_CHANGED');
- const findVersion=async()=>{
-  const matches=(await api.versions(sid)).filter(v=>v.description===description);
-  if(matches.length>1)fail('MVP_VERSION_AMBIGUOUS');
-  if(!matches.length)return null;
-  const n=matches[0].versionNumber;
-  if(!version(n)||sourceFingerprint(await api.readVersionFiles(sid,n))!==fingerprint)fail('MVP_VERSION_READBACK_MISMATCH');
+ const readHead=async()=>{
+  const files=await api.readHeadFiles(sid),hash=sourceFingerprint(files);
+  if(hash!==a.previousHeadHash&&hash!==fingerprint)fail('MVP_HEAD_CHANGED');
+  if(securityProfile(files)!==securityProfile(c.files))fail('MVP_SCOPE_CHANGE_NOT_APPROVED');
+  if(stable(files)!==stable(c.files))fail('MVP_UNRELATED_HEAD_SOURCE_CHANGED');
+  return hash;
+ };
+ const assertVersion=async n=>{
+  if(!version(n)||sourceFingerprint(await api.readVersionFiles(sid,n))!==fingerprint)
+   fail('MVP_VERSION_READBACK_MISMATCH');
   return n;
  };
- let n=await findVersion();
- const checkDep=d=>{
-  if(d.id!==did||d.executeAs!=='USER_DEPLOYING'||d.access!=='ANYONE_ANONYMOUS'||
-     (d.versionNumber!==a.previousVersion&&d.versionNumber!==n))fail('MVP_DEPLOYMENT_CHANGED');
+ const findVersion=async()=>{
+  const list=await api.versions(sid);
+  if(!Array.isArray(list)||list.some(v=>!version(v?.versionNumber))||
+    new Set(list.map(v=>v.versionNumber)).size!==list.length)fail('MVP_VERSION_INVENTORY_INVALID');
+  const matches=list.filter(v=>v.description===description);
+  if(matches.length>1)fail('MVP_VERSION_AMBIGUOUS');
+  if(!matches.length)return null;
+  return assertVersion(matches[0].versionNumber);
  };
- checkDep(await api.readDeployment(sid,did));
- if(headHash!==fingerprint&&(await api.readDeployment(sid,did)).versionNumber===n)
-   fail('MVP_DEPLOYED_HEAD_CONFLICT');
- await api.checkpoint({stage:'MVP_PREVIOUS_VERSION_VERIFIED',sourceSha:c.sourceSha,previousVersion:a.previousVersion});
+ let n=fixed?await assertVersion(a.resumeVersion):await findVersion();
+ // Immutable content and exact protected version number, not description,
+ // are the authority in RESUME/ACTIVATE_EXISTING. A later unrelated version
+ // or changed HEAD is not treated as an expected metadata delay.
+ let endpoint=null;
+ const readDep=async()=>{
+  const d=await api.readDeployment(sid,did);
+  if(d?.id!==did||d.executeAs!=='USER_DEPLOYING'||d.access!=='ANYONE_ANONYMOUS'||
+     typeof d.endpoint!=='string'||!d.endpoint||!version(d.versionNumber)||
+     (d.versionNumber!==a.previousVersion&&d.versionNumber!==n)||
+     (endpoint!==null&&endpoint!==d.endpoint))fail('MVP_DEPLOYMENT_CHANGED');
+  endpoint=d.endpoint;return d;
+ };
+ let headHash=await readHead(),d=await readDep();
+ if(fixed&&headHash!==fingerprint)fail('MVP_RESUME_BASELINE_MISMATCH');
+ if(mode==='RESUME'&&d.versionNumber!==n)
+  d=await poll(readDep,v=>v.versionNumber===n,'MVP_RESUME_ACTIVE_VERSION_TIMEOUT');
+ if(d.versionNumber===n&&headHash!==fingerprint)fail('MVP_DEPLOYED_HEAD_CONFLICT');
+ await api.checkpoint({stage:'MVP_PREVIOUS_VERSION_VERIFIED',sourceSha:c.sourceSha,installerSha:pin.installerSha,
+  installMode:mode,previousVersion:a.previousVersion,candidateHash:fingerprint});
+ // A pre-existing candidate HEAD with no matching version is ambiguous after
+ // a lost create-version acknowledgement. Require explicit proof of absence
+ // in the protected approval before creating from that state. It is not a
+ // general retry flag or permission to create a different version.
+ const startedAtCandidate=headHash===fingerprint;
  if(headHash!==fingerprint){
-  if(sourceFingerprint(await api.readHeadFiles(sid))!==a.previousHeadHash)fail('MVP_HEAD_CHANGED');
-  checkDep(await api.readDeployment(sid,did));
-  if(sourceFingerprint(await api.readHeadFiles(sid))!==a.previousHeadHash)fail('MVP_HEAD_CHANGED');
-  await api.pushExistingSource(sid,c.files);
-  if(sourceFingerprint(await api.readHeadFiles(sid))!==fingerprint)fail('MVP_SOURCE_READBACK_MISMATCH');
+  if(fixed||await readHead()!==a.previousHeadHash||(await readDep()).versionNumber!==a.previousVersion)
+   fail('MVP_HEAD_CHANGED');
+  if(await readHead()!==a.previousHeadHash)fail('MVP_HEAD_CHANGED');
+  let ack=true;try{await api.pushExistingSource(sid,c.files);}catch{ack=false;}
+  await poll(readHead,h=>h===fingerprint,ack?'MVP_SOURCE_READBACK_TIMEOUT':'MVP_SOURCE_WRITE_UNKNOWN');
  }
  await api.checkpoint({stage:'MVP_SOURCE_VERIFIED',sourceSha:c.sourceSha});
  if(n===null){
-  checkDep(await api.readDeployment(sid,did));
-  if(sourceFingerprint(await api.readHeadFiles(sid))!==fingerprint)fail('MVP_HEAD_CHANGED');
-  n=await api.createVersion(sid,description);
-  if(!version(n)||sourceFingerprint(await api.readVersionFiles(sid,n))!==fingerprint||await findVersion()!==n)
-   fail('MVP_VERSION_READBACK_MISMATCH');
+  if(fixed)fail('MVP_RESUME_BASELINE_MISMATCH');
+  if((await readDep()).versionNumber!==a.previousVersion||await readHead()!==fingerprint)fail('MVP_HEAD_CHANGED');
+  // Re-observe inventory before any version mutation; do not rely on a
+  // local checkpoint or repeat a create with an unknown outcome.
+  n=await findVersion();
+  if(n===null&&startedAtCandidate){
+   const evidence=a.versionAbsence;
+   if(!evidence||!id(evidence.evidenceRef)||!version(evidence.latestVersion)||
+      Object.keys(evidence).sort().join(',')!=='evidenceRef,latestVersion')fail('MVP_VERSION_ABSENCE_UNCERTAIN');
+   const list=await api.versions(sid);
+   if(!Array.isArray(list)||!list.length||list.some(v=>!version(v?.versionNumber))||
+      Math.max(...list.map(v=>v.versionNumber))!==evidence.latestVersion||
+      list.some(v=>v.description===description))fail('MVP_VERSION_ABSENCE_CHANGED');
+  }
+  if(n===null){
+   if(await readHead()!==fingerprint||(await readDep()).versionNumber!==a.previousVersion)fail('MVP_HEAD_CHANGED');
+   const existing=await findVersion();
+   if(existing!==null)n=existing;
+   else{
+    let created=null,ack=true;
+    try{created=await api.createVersion(sid,description);}catch{ack=false;}
+    if(ack&&!version(created))ack=false;
+    n=await poll(findVersion,v=>v!==null,ack?'MVP_VERSION_READBACK_TIMEOUT':'MVP_VERSION_WRITE_UNKNOWN');
+    if(ack&&created!==n)fail('MVP_VERSION_IDENTITY_MISMATCH');
+   }
+  }
  }
+ await assertVersion(n);
  await api.checkpoint({stage:'MVP_VERSION_VERIFIED',version:n});
- if(sourceFingerprint(await api.readHeadFiles(sid))!==fingerprint)fail('MVP_HEAD_CHANGED');
- let d=await api.readDeployment(sid,did);checkDep(d);
+ if(await readHead()!==fingerprint)fail('MVP_HEAD_CHANGED');
+ d=await readDep();
  if(d.versionNumber!==n){
-  if(sourceFingerprint(await api.readHeadFiles(sid))!==fingerprint)fail('MVP_HEAD_CHANGED');
-  await api.updateExistingDeployment(sid,did,n,description);
+  if(mode==='RESUME'||d.versionNumber!==a.previousVersion)fail('MVP_RESUME_BASELINE_MISMATCH');
+  await verifyTarget();
+  if(await readHead()!==fingerprint||(await readDep()).versionNumber!==a.previousVersion)fail('MVP_DEPLOYMENT_CHANGED');
+  await assertVersion(n);
+  let ack=true;
+  try{await api.updateExistingDeployment(sid,did,n,description);}
+  catch(e){if(e?.message==='MVP_DEPLOYMENT_RECEIPT_CONFLICT')throw e;ack=false;}
+  d=await poll(readDep,v=>v.versionNumber===n,ack?'MVP_ACTIVE_VERSION_READBACK_TIMEOUT':'MVP_DEPLOYMENT_WRITE_UNKNOWN');
  }
- d=await api.readDeployment(sid,did);checkDep(d);
- if(d.versionNumber!==n||sourceFingerprint(await api.readVersionFiles(sid,n))!==fingerprint||
-    sourceFingerprint(await api.readHeadFiles(sid))!==fingerprint)fail('MVP_DEPLOYMENT_READBACK_MISMATCH');
- const installed={sourceSha:c.sourceSha,version:n,deploymentId:did,endpoint:d.endpoint,
-   previousVersion:a.previousVersion,operational:false};
+ async function qualify(){
+  await verifyTarget();
+  const active=await readDep();
+  if(active.versionNumber!==n)fail('MVP_ACTIVE_VERSION_CHANGED');
+  await assertVersion(n);
+  if(await readHead()!==fingerprint)fail('MVP_HEAD_CHANGED');
+  await poll(()=>api.health(sid,did),h=>{
+   if(h?.ok!==true||h.status!==200)fail('MVP_SOURCE_HEALTH_UNKNOWN');
+   if(h.result?.gas7SourceSha===c.sourceSha&&h.result?.gas7Mode==='MVP_MANUAL_CANDIDATE')return true;
+   // Only the independently read previous runtime marker may be stale.
+   if(h.result?.gas7SourceSha===previousConfig.sourceSha&&previousConfig.sourceSha!==c.sourceSha)return false;
+   fail('MVP_RUNTIME_SHA_MISMATCH');
+  },'MVP_RUNTIME_HEALTH_TIMEOUT');
+  const last=await readDep();
+  if(last.versionNumber!==n)fail('MVP_ACTIVE_VERSION_CHANGED');
+  if(await readHead()!==fingerprint)fail('MVP_HEAD_CHANGED');
+  return last;
+ }
+ const installed={sourceSha:c.sourceSha,installerSha:pin.installerSha,installMode:mode,version:n,deploymentId:did,endpoint:d.endpoint,
+   candidateHash:fingerprint,previousVersion:a.previousVersion,operational:false};
  await api.checkpoint({...installed,stage:'MVP_SOURCE_DEPLOYED_UNVERIFIED_RUNTIME',
    configuration:{state:configure?'PENDING':'UNCONFIGURED'}});
- const h=await api.health(sid,did);
- if(h?.ok!==true||h.status!==200||h.result?.gas7SourceSha!==c.sourceSha||
-   h.result?.gas7Mode!=='MVP_MANUAL_CANDIDATE')fail('MVP_SOURCE_HEALTH_UNKNOWN');
- // No plan: source is installed, not operational. Null digest denies
- // existing provisioning and private runtime until an approved plan is pinned.
+ await qualify();
  if(!configure){
   const result={...installed,stage:'MVP_SOURCE_INSTALLED_UNCONFIGURED',configuration:{state:'UNCONFIGURED'}};
   await api.checkpoint(result);return result;
  }
- // Only a real approved plan enables the existing authenticated initializer.
- // Only an explicitly approved initial-install adapter may bootstrap OWNER.
- // No queue/P22 initialization or ordinary deployment genesis.
- const setup=await api.initialize(sid,did,n);
+ const setup=await api.initialize(sid,did,n,qualify);
  if(setup?.state!=='CONFIGURED'||setup.sourceSha!==c.sourceSha||setup.profilePresent!==true||
     setup.noncePresent!==true||!['UNINITIALIZED','ACTIVE'].includes(setup.registryState))
   fail('MVP_PROVISION_READBACK_REQUIRED');
  if(a.initializeOwner===true&&(setup.registryState!=='ACTIVE'||!['CREATED','ALREADY_ACTIVE'].includes(setup.genesis)))
   fail('MVP_GENESIS_READBACK_REQUIRED');
- d=await api.readDeployment(sid,did);checkDep(d);
- if(d.versionNumber!==n)fail('MVP_DEPLOYMENT_CHANGED');
- const result={stage:'MVP_CONFIGURED_UNVERIFIED_RUNTIME',sourceSha:c.sourceSha,version:n,deploymentId:did,
-   endpoint:d.endpoint,previousVersion:a.previousVersion,operational:false,
+ await qualify();
+ const result={...installed,stage:'MVP_CONFIGURED_UNVERIFIED_RUNTIME',
    configuration:{state:'CONFIGURED',...(setup.commissioningMode===undefined?{}:{commissioningMode:setup.commissioningMode}),registryState:setup.registryState,profilePresent:true,noncePresent:true,
-    bootstrapPresent:setup.bootstrapPresent===true,...(a.initializeOwner===true?{genesis:setup.genesis}:{}),providerReadPresent:setup.providerReadPresent===true,
-    providerWritePresent:setup.providerWritePresent===true}};
+    bootstrapPresent:setup.bootstrapPresent===true,...(a.initializeOwner===true?{genesis:setup.genesis}:{}),providerReadPresent:setup.providerReadPresent===true,providerWritePresent:setup.providerWritePresent===true}};
  await api.checkpoint(result);return result;
 }

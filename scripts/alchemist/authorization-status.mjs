@@ -1,19 +1,8 @@
 // Read-only, manual trusted-main inspection. Never exposes token/subject/email.
 import {readFileSync,writeFileSync,mkdirSync,rmSync} from 'node:fs';
-import {createHash} from 'node:crypto';
-// Same canonical fingerprint as coordinator/deploy-dormant.mjs in accepted GAS7.
-const fail=code=>{throw Error(code);};
+// The same canonical fingerprint and literal config reader as the installer.
+import {sourceFingerprint,readInitialConfig} from '../../server/alchemist/coordinator/deploy-dormant.mjs';
 const id=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(s);
-const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
-function sourceFingerprint(files){
-  if(!Array.isArray(files)||files.length<1)fail('SOURCE_INVALID');
-  const seen=new Set(),normalized=files.map(f=>{
-    if(!f||!id(f.name)||seen.has(f.name)||!['SERVER_JS','JSON','HTML'].includes(f.type)||typeof f.source!=='string')fail('SOURCE_INVALID');
-    seen.add(f.name);
-    return {name:f.name,type:f.type,source:f.type==='JSON'?canonical(JSON.parse(f.source)):f.source};
-  }).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
-  return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
-}
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {verifiedDeployIdentity} from './deploy-identity.mjs';
@@ -78,15 +67,14 @@ try{
   const previousHeadHash=sourceFingerprint(head),previousVersionHash=sourceFingerprint(previous);
   const version=await get('/versions/'+previousVersion);
   if(version.scriptId!==target.scriptId||version.versionNumber!==previousVersion)throw Error('G2_VERSION_READBACK_MISMATCH');
-  const configFiles=previous.filter(f=>f.name==='InitialConfig'&&f.type==='SERVER_JS');
-  const match=configFiles.length===1?/^var AlchemistInitialConfig=(\{[^\r\n]*\});\s*$/.exec(configFiles[0].source):null;
-  let cfg=null;try{cfg=match?JSON.parse(match[1]):null;}catch{}
+  const cfg=readInitialConfig(previous);
   const fields=['fullSourceVerified','ownerSubject','ownerEmail','ciAudience','androidWebAudience','projectFolderId','sourceSha','gas7ProvisioningDigest'];
   const expectedAudience=process.env.GOOGLE_WEB_CLIENT_ID;
   const legacyConfigVerified=!!cfg&&Object.keys(cfg).every(k=>fields.includes(k))&&
    cfg.fullSourceVerified===true&&cfg.ownerSubject===identity.sub&&cfg.ownerEmail===identity.email&&
    cfg.ciAudience===saved.client_id&&!!expectedAudience&&expectedAudience===publicConfig.webClientId&&
-   cfg.androidWebAudience===expectedAudience&&cfg.projectFolderId==='1b-FP_emjwE5LpTyx4TFzkbzlffEE7pLl'&&/^[a-f0-9]{40}$/.test(cfg.sourceSha||'');
+   cfg.androidWebAudience===expectedAudience&&cfg.projectFolderId==='1b-FP_emjwE5LpTyx4TFzkbzlffEE7pLl'&&/^[a-f0-9]{40}$/.test(cfg.sourceSha||'')&&
+   (cfg.gas7ProvisioningDigest===undefined||cfg.gas7ProvisioningDigest===null||/^[a-f0-9]{64}$/.test(cfg.gas7ProvisioningDigest));
   // Recheck target/version/HEAD after readback. This is observation, not an
   // exclusive-writer attestation or permission to mutate.
   if(await deployment()!==previousVersion||sourceFingerprint(await files())!==previousHeadHash)
@@ -95,6 +83,8 @@ try{
    previousHeadHash,previousVersionHash,rollbackVersionReadable:true,
    rollbackHeadRecoverableFromVersion:previousHeadHash===previousVersionHash,
    legacyConfigVerified,declaredPreviousSourceSha:legacyConfigVerified?cfg.sourceSha:null,
+   declaredProvisioningDigest:legacyConfigVerified?cfg.gas7ProvisioningDigest??null:null,
+   gas7MvpVersion:legacyConfigVerified&&previous.some(f=>f.name==='CoordinatorMvpBundle'&&f.type==='SERVER_JS'),
    ownerVerified:true,ciAudienceVerified:legacyConfigVerified,androidAudienceVerified:legacyConfigVerified,
    runId:/^[0-9]{1,20}$/.test(process.env.GITHUB_RUN_ID||'')?process.env.GITHUB_RUN_ID:null,
    inspectionSourceSha:/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA||'')?process.env.GITHUB_SHA:null});
@@ -106,6 +96,13 @@ try{
   if(response.status!==200||!response.headers.get('content-type')?.includes('application/json'))throw Error('RUNTIME_NOT_JSON');return response.json();}
  const health=await broker();result.runtimeHealthVerified=health.ok===true&&health.result?.name===target.name;
  if(!result.runtimeHealthVerified)throw Error('RUNTIME_HEALTH_FAILED');
+ // Exact immutable runtime SHA is separate from this inspection's Git SHA.
+ // Health alone does not establish a fingerprint or provisioning state.
+ if(g2.gas7MvpVersion===true){
+  g2.runtimeShaVerified=health.result?.gas7Mode==='MVP_MANUAL_CANDIDATE'&&
+   health.result?.gas7SourceSha===g2.declaredPreviousSourceSha;
+  if(!g2.runtimeShaVerified){result.runtimeHealthVerified=false;g2.state='READBACK_VERIFIED_RUNTIME_BLOCKED';g2.blocker='G2_RUNTIME_SHA_MISMATCH';process.exitCode=1;}
+ }
  result.webAudienceConfigured=health.result.webClientId===publicConfig.webClientId;result.authorizationPolicyVersion=health.result.authorizationPolicyVersion||null;
  const status=await broker({version:1,operation:'system.authorizationStatus',parameters:{},credential:token});
  if(!status.ok){result.serverTwoAccountCheck='PENDING_SERVER_UPDATE';result.statusErrorCode=/^[A-Z_]{1,80}$/.test(status.error?.code||'')?status.error.code:'STATUS_UNAVAILABLE';}

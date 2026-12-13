@@ -3,11 +3,11 @@ import {existsSync,readFileSync,writeFileSync,mkdirSync,readdirSync,rmSync} from
 import {resolve,join} from 'node:path';import {pathToFileURL} from 'node:url';
 import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {createHash,randomBytes} from 'node:crypto';
 import {deployCore,SERVER_NAME,OLD_SCRIPT} from './deploy-core.mjs';
-import {deployMvp,sourceFingerprint} from '../../server/alchemist/coordinator/deploy-dormant.mjs';
+import {deployMvp,sourceFingerprint,resolveMvpInstallerPin,awaitMvpRead,readInitialConfig} from '../../server/alchemist/coordinator/deploy-dormant.mjs';
 import {verifiedDeployIdentity} from './deploy-identity.mjs';
 import {verifyPinnedTarget,freshPrivateAcl} from './deploy-target.mjs';
 import {readScriptAcl,resolveRegistryPlan} from './script-acl.mjs';
-import {finishGreenfieldGenesis} from './greenfield-genesis.mjs';
+import {commissionGas7} from './greenfield-genesis.mjs';
 import {takeProviderReadSecret,resolveProviderReadSecret} from './provider-read-secret.mjs';
 const run=promisify(execFile),sha=x=>createHash('sha256').update(x).digest('hex');
 const readiness=JSON.parse(readFileSync(new URL('../../server/alchemist/deployment-readiness.json',import.meta.url)));
@@ -44,7 +44,7 @@ const tool=resolve(temp,'clasp-tool/node_modules/@google/clasp'),cli=resolve(tem
 mkdirSync(work,{recursive:true,mode:0o700});
 const evidence=resolve(temp,'alchemist-evidence');mkdirSync(evidence,{recursive:true,mode:0o700});
 let last={stage:'AUTH_PENDING',fullE2E:false};
-function checkpoint(v){last={...last,...v};writeFileSync(join(evidence,'DEPLOYMENT.json'),JSON.stringify(last,null,2),{mode:0o600});console.log('DEPLOY_STAGE='+v.stage);console.log('DEPLOY_CHECKPOINT='+JSON.stringify({stage:last.stage,sourceSha:last.sourceSha,version:last.version,endpoint:last.endpoint,reason:last.reason,fullE2E:false,androidVerified:false}));}
+function checkpoint(v){last={...last,...v};writeFileSync(join(evidence,'DEPLOYMENT.json'),JSON.stringify(last,null,2),{mode:0o600});console.log('DEPLOY_STAGE='+v.stage);console.log('DEPLOY_CHECKPOINT='+JSON.stringify({stage:last.stage,sourceSha:last.sourceSha,installerSha:last.installerSha,installMode:last.installMode,version:last.version,candidateHash:last.candidateHash,endpoint:last.endpoint,reason:last.reason,fullE2E:false,androidVerified:false}));}
 try{
  JSON.parse(process.env.CLASPRC_JSON);writeFileSync(credential,process.env.CLASPRC_JSON,{mode:0o600});delete process.env.CLASPRC_JSON;
  if(!existsSync(cli))throw Error('PINNED_CLASP_NOT_INSTALLED');
@@ -54,9 +54,15 @@ try{
  await client.getAccessToken();
  const {token,identity}=await verifiedDeployIdentity(client,saved);
  checkpoint({stage:'AUTH_VERIFIED'});
- const sourceSha=process.env.GITHUB_SHA;
- if(!/^[a-f0-9]{40}$/.test(sourceSha||''))throw Error('SOURCE_SHA_REQUIRED');
- if(gas7Approval&&gas7Approval.sourceSha!==sourceSha)throw Error('GAS7_MVP_SOURCE_APPROVAL_MISMATCH');
+ const installerSha=process.env.GITHUB_SHA;
+ if(!/^[a-f0-9]{40}$/.test(installerSha||''))throw Error('SOURCE_SHA_REQUIRED');
+ const pin=gas7Approval?resolveMvpInstallerPin(gas7Approval,installerSha):{mode:'INSTALL',installerSha,sourceSha:installerSha};
+ const sourceSha=pin.sourceSha;
+ if(pin.mode!=='INSTALL'&&(!initializeOwner||gas7Approval.provisioning==null))throw Error('MVP_RESUME_EXACT_APPROVAL_REQUIRED');
+ // Independently reconstruct the approved runtime candidate, not the live
+ // source. In resume modes use the approved immutable runtime SHA, not the
+ // new installer SHA. Any changed build input is detected by its fingerprint.
+ checkpoint({stage:'INSTALLER_PIN_VERIFIED',installerSha,sourceSha,installMode:pin.mode});
  await run(process.execPath,['scripts/alchemist/build.mjs',join(work,'source'),...(gas7Approval?['--gas7-mvp',sourceSha]:[])],{cwd:process.cwd()});
  const config={fullSourceVerified:true,ownerSubject:identity.sub,ownerEmail:identity.email,
    ciAudience:saved.client_id,androidWebAudience:process.env.GOOGLE_WEB_CLIENT_ID||null,
@@ -88,9 +94,13 @@ try{
       !m||sha(value)!==m.credentialSha256||m.validUntil<=Date.now()))throw Error('GAS7_PROVISION_PROVIDER_KEY_INVALID');
   }
   config.gas7ProvisioningDigest=sha(JSON.stringify(q.plan));
+  if(gas7Approval.provisioningDigest!==undefined&&gas7Approval.provisioningDigest!==config.gas7ProvisioningDigest)
+   throw Error('GAS7_PROVISION_DIGEST_CONFLICT');
   provisioning={...q,record:initializeOwner?derived.record:null};
   delete gas7Approval.provisioning; // never pass secret material to the deployment state machine
  }
+ if(gas7Approval?.provisioningDigest!==undefined&&gas7Approval.provisioningDigest!==config.gas7ProvisioningDigest)
+  throw Error('GAS7_PROVISION_DIGEST_CONFLICT');
  writeFileSync(join(work,'source','InitialConfig.js'),'var AlchemistInitialConfig='+JSON.stringify(config)+';\n',{mode:0o600});
  writeFileSync(join(work,'.claspignore'),'SOURCE_HASHES.json\n**/.*\n**/node_modules/**\n');
  const files=readdirSync(join(work,'source')).filter(n=>n.endsWith('.js')||n==='appsscript.json').map(name=>({name:name.replace(/\.js$|\.json$/,''),type:name.endsWith('.js')?'SERVER_JS':'JSON',source:readFileSync(join(work,'source',name),'utf8')}));
@@ -98,7 +108,13 @@ try{
  async function google(method,url,data){try{return (await client.request({method,url,data})).data;}catch(e){const status=e.response?.status||503,raw=e.response?.data?.error?.errors?.[0]?.reason,reason=/^[A-Za-z_]{1,64}$/.test(raw||'')?raw.toUpperCase():'UNSPECIFIED';const service=url.includes('script.googleapis.com')?'SCRIPT':'DRIVE',resource=service==='SCRIPT'?(url.includes('/deployments/')?'DEPLOYMENT':url.includes('/deployments')?'DEPLOYMENTS':url.includes('/versions')?'VERSIONS':url.includes('/content')?'CONTENT':'PROJECT'):null;throw Error(service+(resource?'_'+resource:'')+'_'+method+'_'+status+'_'+reason);}}
  async function clasp(args){try{const r=await run(cli,['-A',credential,'--json',...args],{cwd:work,env:{...process.env,DEBUG:''},timeout:180000,maxBuffer:2*1024*1024});return args[0]==='push'?null:r.stdout.trim()?JSON.parse(r.stdout):null;}catch(e){if(/^(GOOGLE_|CLASP_)/.test(e.message))throw e;throw Error('CLASP_'+args[0].replaceAll('-','_').toUpperCase()+'_FAILED');}}
  function bind(id){writeFileSync(join(work,'.claspignore'),'SOURCE_HASHES.json\n**/.*\n**/node_modules/**\n');if(!id||id===OLD_SCRIPT||!/^[\w-]+$/.test(id))throw Error('UNSAFE_TARGET_SCRIPT');writeFileSync(join(work,'.clasp.json'),JSON.stringify({scriptId:id,rootDir:join(work,'source')}));}
- async function pages(url,key){const all=[];let pageToken;do{const response=await google('GET',url+(url.includes('?')?'&':'?')+(pageToken?'pageToken='+encodeURIComponent(pageToken):''));all.push(...(response[key]||[]));pageToken=response.nextPageToken;}while(pageToken);return all;}
+ async function pages(url,key){const all=[],seen=new Set();let pageToken,n=0;do{
+  if(++n>100||pageToken&&seen.has(pageToken))throw Error('SCRIPT_INVENTORY_INCOMPLETE');
+  if(pageToken)seen.add(pageToken);
+  const response=await google('GET',url+(url.includes('?')?'&':'?')+(pageToken?'pageToken='+encodeURIComponent(pageToken):''));
+  if(!Array.isArray(response[key]))throw Error('SCRIPT_INVENTORY_INCOMPLETE');
+  all.push(...response[key]);pageToken=response.nextPageToken;
+ }while(pageToken);return all;}
  const scriptApi=id=>'https://script.googleapis.com/v1/projects/'+encodeURIComponent(id);
  const driveApi=id=>'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id);
  async function compare(id,expected,version){const response=await google('GET',scriptApi(id)+'/content'+(version?'?versionNumber='+version:''));
@@ -107,8 +123,8 @@ try{
     const same=f.type==='JSON'?JSON.stringify(JSON.parse(actual.source))===JSON.stringify(JSON.parse(f.source)):sha(actual.source)===sha(f.source);
     if(!same)throw Error('SOURCE_READBACK_MISMATCH');}
    writeFileSync(join(evidence,'SOURCE_HASHES.json'),JSON.stringify({sourceSha,files:expected.map(f=>({name:f.name,sha256:sha(f.source)}))},null,2));}
- async function broker(endpoint,body){let response=await fetch(endpoint,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,redirect:'manual',signal:AbortSignal.timeout(300000)});
-   for(let i=0;response.status===302||response.status===303;i++){const u=new URL(response.headers.get('location'));if(i>=3||u.protocol!=='https:'||u.host!=='script.googleusercontent.com'||u.username||u.password)throw Error('CLOUD_RUNTIME_CONSENT_OR_ACCESS_REQUIRED');response=await fetch(u,{redirect:'manual',signal:AbortSignal.timeout(300000)});}
+ async function broker(endpoint,body,timeoutMs=body?300000:15000){let response=await fetch(endpoint,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,redirect:'manual',signal:AbortSignal.timeout(timeoutMs)});
+   for(let i=0;response.status===302||response.status===303;i++){const u=new URL(response.headers.get('location'));if(i>=3||u.protocol!=='https:'||u.host!=='script.googleusercontent.com'||u.username||u.password)throw Error('CLOUD_RUNTIME_CONSENT_OR_ACCESS_REQUIRED');response=await fetch(u,{redirect:'manual',signal:AbortSignal.timeout(timeoutMs)});}
    if(response.status!==200||!response.headers.get('content-type')?.includes('application/json'))throw Error('CLOUD_RUNTIME_NOT_EXECUTABLE');return response.json();}
  const target=JSON.parse(readFileSync(new URL('../../server/alchemist/production-target.json',import.meta.url)));
  const adapter={checkpoint,
@@ -166,13 +182,7 @@ try{
   };
   const old=await readFiles(sid,a.previousVersion);
   if(a.previousVersionHash!==undefined&&sourceFingerprint(old)!==a.previousVersionHash)throw Error('GAS7_PREVIOUS_VERSION_CHANGED');
-  const priorConfig=old.filter(f=>f.name==='InitialConfig'&&f.type==='SERVER_JS');
-  if(priorConfig.length!==1)throw Error('GAS7_LEGACY_CONFIG_REQUIRED');
-  // GAS6 generated this literal; do not evaluate old live source or accept
-  // changed owner/audience/folder. The deployed version is read only as
-  // a conflict/scope baseline; no GAS6 recovery evidence is required.
-  const match=/^var AlchemistInitialConfig=(\{[^\r\n]*\});\s*$/.exec(priorConfig[0].source);
-  let previousConfig;try{previousConfig=match?JSON.parse(match[1]):null;}catch{}
+  const previousConfig=readInitialConfig(old);
   const immutable=['fullSourceVerified','ownerSubject','ownerEmail','ciAudience','androidWebAudience','projectFolderId'];
   if(!previousConfig||!immutable.every(k=>previousConfig[k]===config[k])||
     !/^[a-f0-9]{40}$/.test(previousConfig.sourceSha||'')||
@@ -182,8 +192,9 @@ try{
   if(a.candidateHash!==undefined&&a.candidateHash!==candidateHash)throw Error('GAS7_CANDIDATE_HASH_CHANGED');
   const readDeployment=async(id,deploymentId)=>{
     const d=await google('GET',scriptApi(id)+'/deployments/'+encodeURIComponent(deploymentId));
-    const web=d.entryPoints?.find(x=>x.entryPointType==='WEB_APP')?.webApp;
-    if(d.deploymentId!==deploymentId||d.deploymentConfig?.scriptId!==id||!web||typeof web.url!=='string'||
+    const webs=(d.entryPoints||[]).filter(x=>x.entryPointType==='WEB_APP'),web=webs[0]?.webApp;
+    if(d.deploymentId!==deploymentId||d.deploymentConfig?.scriptId!==id||webs.length!==1||!web||
+      !Number.isSafeInteger(d.deploymentConfig?.versionNumber)||d.deploymentConfig.versionNumber<1||typeof web.url!=='string'||
       !/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(web.url))
       throw Error('GAS7_DEPLOYMENT_READBACK_REQUIRED');
     return {id:d.deploymentId,versionNumber:d.deploymentConfig?.versionNumber,
@@ -191,67 +202,49 @@ try{
   };
   const mvpAdapter={
     checkpoint,readHeadFiles:id=>readFiles(id),readVersionFiles:readFiles,readDeployment,
-    versions:adapter.versions,createVersion:adapter.createVersion,pushExistingSource:adapter.pushSource,
+    versions:adapter.versions,
+    // These capabilities do not exist on immutable-version resume adapters.
+    ...(pin.mode==='INSTALL'?{createVersion:adapter.createVersion,pushExistingSource:adapter.pushSource}:{}),
+    readWait:()=>new Promise(resolve=>setTimeout(resolve,1500)),
     async inspect(id,deploymentId){
       const p=await adapter.inspectProject(id),d=await readDeployment(id,deploymentId);
       return {scriptId:id,deploymentId:d.id,ownerVerified:p.owned===true,privateVerified:p.private===true};
     },
-    async updateExistingDeployment(id,deploymentId,n,text){
+    ...(pin.mode==='RESUME'?{}:{async updateExistingDeployment(id,deploymentId,n,text){
       const d=await adapter.deployVersion(id,n,deploymentId,text);
-      if(d.id!==deploymentId)throw Error('GAS7_EXISTING_DEPLOYMENT_REQUIRED');
-    },
-    async health(id,deploymentId){const d=await readDeployment(id,deploymentId);return broker(d.endpoint+'?op=health');},
-    initialize:provisioning===null?undefined:async function(id,deploymentId,versionNumber){
-      const d=await readDeployment(id,deploymentId);
-      if(d.versionNumber!==versionNumber)throw Error('GAS7_PROVISION_DEPLOYMENT_CHANGED');
-      // Refresh the existing lawful CI identity if necessary, not a new OAuth
-      // flow. Both phases go through the existing authenticated bootstrap route.
+      if(d.id!==deploymentId)throw Error('MVP_DEPLOYMENT_RECEIPT_CONFLICT');
+    }}),
+    async health(id,deploymentId){const d=await readDeployment(id,deploymentId);
+      try{return await broker(d.endpoint+'?op=health');}catch{throw Error('MVP_HEALTH_READ_UNKNOWN');}},
+    initialize:provisioning===null?undefined:async function(id,deploymentId,versionNumber,qualify){
+      const d=await qualify();
+      if(d.id!==deploymentId||d.versionNumber!==versionNumber)throw Error('GAS7_PROVISION_DEPLOYMENT_CHANGED');
+      // Keep using the exact qualified endpoint and authenticated CI OWNER.
+      // Refresh identity for every protected request; no additional OAuth flow.
       const current=await verifiedDeployIdentity(client,saved);
       if(current.identity.sub!==config.ownerSubject||current.identity.email!==config.ownerEmail)
        throw Error('GAS7_PROVISION_OWNER_CHANGED');
-      const call=async parameters=>{
-       const r=await broker(d.endpoint,{version:1,operation:'system.initialize',parameters,credential:current.token});
+      const call=async (parameters,readOnly)=>{
+       let r;
+       try{r=await broker(d.endpoint,{version:1,operation:'system.initialize',parameters,credential:current.token},readOnly?30000:300000);}
+       catch{throw Error(readOnly?'GAS7_COMMISSION_READ_UNKNOWN':'GAS7_COMMISSION_TRANSPORT_UNKNOWN');}
        if(!r?.ok||r.status!==200||r.result?.sourceSha!==sourceSha)
         throw Error('GAS7_PROVISION_'+(/^(GAS7_PROVISION_|AUTHORITY_)[A-Z_]{1,96}$/.test(r?.error?.code||'')?r.error.code:'BLOCKED'));
        return r.result;
       };
-      const mode=provisioning.plan.profile.mode;
-      const before=await call({phase:'inspect',plan:provisioning.plan});
-      if(before.state!=='INSPECTED'||before.commissioningMode!==mode||typeof before.nonceMissing!=='boolean'||
-         !['UNINITIALIZED','ACTIVE'].includes(before.registryState))throw Error('GAS7_PROVISION_INSPECTION_INVALID');
-      // Only after authenticated absence readback; existing seed is never
-      // retrieved, printed, replaced or persisted outside Script Properties.
-      const nonceSeed=before.nonceMissing?randomBytes(32).toString('base64url'):null;
-      const after=await call({phase:'apply',plan:provisioning.plan,nonceSeed,
-         providerReadKey:provisioning.providerReadKey,providerWriteKey:provisioning.providerWriteKey});
-      if(after.state!=='CONFIGURED'||after.commissioningMode!==mode||after.sourceConfigured!==true||after.nonceMissing!==false||after.profilePresent!==true||
-        after.registryState!==before.registryState||
-        after.registryState==='UNINITIALIZED'&&after.bootstrapPresent!==true||
-        provisioning.plan.providerRead!==null&&after.providerReadPresent!==true||
-        provisioning.plan.providerWrite!==null&&after.providerWritePresent!==true)
-       throw Error('GAS7_PROVISION_READBACK_UNKNOWN');
-      let observed=await call({phase:'inspect',plan:provisioning.plan});
-      if(observed.state!=='INSPECTED'||observed.commissioningMode!==mode||observed.complete!==true||observed.sourceConfigured!==true||observed.nonceMissing!==false||observed.profilePresent!==true||
-        observed.registryState!==after.registryState||observed.bootstrapPresent!==after.bootstrapPresent||
-        observed.providerReadPresent!==after.providerReadPresent||observed.providerWritePresent!==after.providerWritePresent)
-       throw Error('GAS7_PROVISION_READBACK_UNKNOWN');
-      let genesis;
-      if(initializeOwner){
-       const finished=await finishGreenfieldGenesis({record:provisioning.record,
-        targetRef:provisioning.plan.profile.targetRef,observed,
-        bootstrap:parameters=>broker(d.endpoint,{version:1,operation:'gas7.bootstrap',parameters,credential:current.token}),
-        inspect:()=>call({phase:'inspect',plan:provisioning.plan})});
-       observed=finished.observed;genesis=finished.genesis;
-      }
-      // Only allowlisted booleans and state reach restricted evidence.
-      return {state:'CONFIGURED',sourceSha,commissioningMode:mode,registryState:observed.registryState,
-        ...(genesis===undefined?{}:{genesis}),
-        profilePresent:true,noncePresent:true,bootstrapPresent:observed.bootstrapPresent===true,
-        providerReadPresent:observed.providerReadPresent===true,providerWritePresent:observed.providerWritePresent===true};
+      return commissionGas7({sourceSha,provisioning,initializeOwner,qualify,
+       inspect:()=>awaitMvpRead(()=>call({phase:'inspect',plan:provisioning.plan},true),()=>true,
+         {wait:mvpAdapter.readWait,timeoutCode:'GAS7_COMMISSION_READ_TIMEOUT'}),
+       apply:parameters=>call(parameters,false),
+       bootstrap:async parameters=>{
+        try{return await broker(d.endpoint,{version:1,operation:'gas7.bootstrap',parameters,credential:current.token});}
+        catch{throw Error('GAS7_COMMISSION_TRANSPORT_UNKNOWN');}
+       },
+       newNonce:()=>randomBytes(32).toString('base64url')});
     }
   };
   await deployMvp(mvpAdapter,{candidate:{profile:'gas7-mvp-v1',sourceSha,files:candidateFiles},
-    pinnedTarget:target,approval:{...a,candidateHash}});
+    pinnedTarget:target,approval:{...a,candidateHash},installerSha});
  }else await deployCore(adapter,{fullSourceVerified:true,files,sha:sourceSha,description});
 }catch(e){const raw=String(e.message||''),code=/^[A-Z0-9_: -]{1,128}$/.test(raw)?raw:'DEPLOYMENT_FAILED_REDACTED';checkpoint({stage:'BLOCKED',reason:code});console.error(code);process.exitCode=1;}
 finally{delete process.env.CLASPRC_JSON;rmSync(credential,{force:true});}
