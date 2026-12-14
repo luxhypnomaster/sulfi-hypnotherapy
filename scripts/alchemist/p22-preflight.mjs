@@ -150,7 +150,7 @@ function preflightModule(){
   if(!available.includes('config'))result.checks.config_credential={state:'BLOCKED',code:present(env.P22_ONREZA_CONFIG_TOKEN)?'CREDENTIAL_FORMAT_INVALID':'P22_ONREZA_CONFIG_TOKEN_MISSING'};
   else if(!distinct)result.checks.config_credential={state:'BLOCKED',code:'DISTINCT_CONFIG_CREDENTIAL_NOT_VERIFIED'};
   for(const kind of kinds){
-   const g=result.checks[kind+'_grants'];if(g?.state==='PASS'&&!g.envRead)g.state='PARTIAL';
+   const g=result.checks[kind+'_grants'];if(g?.state==='PASS'&&(!g.envRead||!g.projectsRead||!g.deploymentsRead||kind==='config'&&!g.envWrite))g.state='PARTIAL';
    const c=result.checks[kind+'_configuration'];if(c?.state==='PASS'&&([...Object.values(c.required),...Object.values(c.existingSecrets),...Object.values(c.runtimeFlags),...Object.values(c.legacyFlags),...Object.values(c.backupConfiguration),c.owner].some(v=>!['MATCH','PRESENT','MASKED','CLEAR','ABSENT'].includes(v))))c.state='PARTIAL';
   }
   // No diagnostic result is authorization to write. Missing material and
