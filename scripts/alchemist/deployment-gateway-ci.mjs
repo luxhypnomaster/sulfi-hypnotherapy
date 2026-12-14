@@ -8,8 +8,8 @@ import {verifiedDeployIdentity} from './deploy-identity.mjs';
 import {verifyPinnedTarget} from './deploy-target.mjs';
 import {readScriptAcl} from './script-acl.mjs';
 import {sourceFingerprint} from '../../server/alchemist/coordinator/deploy-dormant.mjs';
-import {createGas7Broker,runP22FirstInstall,validatePlan} from './deployment-gateway.mjs';
-import {createProtectedRunner} from './deployment-gateway-ports.mjs';
+import {createGas7Broker,runP22FirstInstall,validatePlan,createMissingConfiguration} from './deployment-gateway.mjs';
+import {createProtectedRunner,createOnrezaGatewayPorts} from './deployment-gateway-ports.mjs';
 const fail=c=>{throw Error(c)},check=(x,c)=>{if(!x)fail(c)};
 const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
 const digest=v=>createHash('sha256').update(canon(v)).digest('hex');
@@ -107,6 +107,15 @@ try{
  const pin=JSON.parse(Buffer.from(sourcePin.content,'base64').toString('utf8'));
  check(pin.sourceSHA===p.appSha&&pin.runtimeFiles&&typeof pin.runtimeFiles==='object'&&!Array.isArray(pin.runtimeFiles)&&Object.keys(pin.runtimeFiles).length>0,'GATEWAY_P22_SOURCE_PIN_CONFLICT');
  const approved={...a,gas7Broker,ownerSubject:identity.sub};
+ // The new material form is a fresh first-install handoff. Validate actual
+ // protected DB/profile/config and the exact missing-only snapshot BEFORE
+ // creating any durable gateway plan or lease. Existing full-approval
+ // re-entry semantics are unchanged. Read only; no simulated permit.
+ if(materialMode){
+  const ports=createOnrezaGatewayPorts({approval:approved,request:providerRequest,digest,protectedStatus:async()=>fail('GATEWAY_PREFLIGHT_READ_ONLY')});
+  const configuration=createMissingConfiguration(ports),state=await configuration.read(p);
+  if(state==='MISSING')check(await ports.snapshotDigest()===a.configurationQualification.snapshotDigest,'GATEWAY_CONFIG_SNAPSHOT_CONFLICT');
+ }
  const result=await createProtectedRunner({approval:approved,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest,digest,runP22FirstInstall,wait,readAttempts:90,resumeHolder}).run();
  const evidence=join(temp,'alchemist-evidence');mkdirSync(evidence,{recursive:true,mode:0o700});
  writeFileSync(join(evidence,'P22_GATEWAY.json'),JSON.stringify(result),{mode:0o600});
