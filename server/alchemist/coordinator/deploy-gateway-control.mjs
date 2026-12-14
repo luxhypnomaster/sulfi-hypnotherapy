@@ -1,7 +1,7 @@
 // Private DEPLOY-GATEWAY-01 control; caller holds existing authority lock.
 export function createGatewayControl({storePort,profile,sourceSha,authorizeOwner,validateAdmission,validatePrevious,inspectDelivery,confirmServing,effect,retireAdmission,clock=()=>Date.now()}){
  const fail=c=>{throw Error(c)},require=(v,c='GATEWAY_STATE_CONFLICT')=>{if(!v)fail(c)};
- const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
+ const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.prototype.hasOwnProperty.call(v,x));
  const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
  const same=(a,b)=>canon(a)===canon(b),hash=v=>storePort.sha256(canon(v));
  const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(v);
@@ -84,9 +84,9 @@ export function createGatewayControl({storePort,profile,sourceSha,authorizeOwner
  function journalTransition(old,next,p){
   require(exact(next,['pin','stages'])&&same(next.pin,pin(p))&&next.stages&&typeof next.stages==='object'&&!Array.isArray(next.stages));
   const o=old?.stages??{},n=next.stages,changed=Object.keys(n).filter(k=>n[k]!==o[k]);
-  require(changed.length===1&&Object.keys(o).every(k=>Object.hasOwn(n,k))&&Object.keys(n).every(k=>stages.includes(k)&&['ATTEMPTED','COMPLETE'].includes(n[k])));
+  require(changed.length===1&&Object.keys(o).every(k=>Object.prototype.hasOwnProperty.call(n,k))&&Object.keys(n).every(k=>stages.includes(k)&&['ATTEMPTED','COMPLETE'].includes(n[k])));
   const k=changed[0],i=stages.indexOf(k);
-  require(stages.slice(0,i).every(x=>n[x]==='COMPLETE')&&stages.slice(i+1).every(x=>!Object.hasOwn(n,x))&&(!o[k]||o[k]==='ATTEMPTED'&&n[k]==='COMPLETE'));
+  require(stages.slice(0,i).every(x=>n[x]==='COMPLETE')&&stages.slice(i+1).every(x=>!Object.prototype.hasOwnProperty.call(n,x))&&(!o[k]||o[k]==='ATTEMPTED'&&n[k]==='COMPLETE'));
   if(n[k]==='ATTEMPTED')require(!['DELIVERY','READY'].includes(k));
  }
  function dispatch(op,q,current,credential){

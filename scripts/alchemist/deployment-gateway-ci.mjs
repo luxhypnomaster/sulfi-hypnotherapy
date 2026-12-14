@@ -83,7 +83,7 @@ try{
  check(sourcePin?.encoding==='base64'&&typeof sourcePin.content==='string','GATEWAY_P22_SOURCE_PIN_UNKNOWN');
  const pin=JSON.parse(Buffer.from(sourcePin.content,'base64').toString('utf8'));
  check(pin.sourceSHA===p.appSha&&pin.runtimeFiles&&typeof pin.runtimeFiles==='object'&&!Array.isArray(pin.runtimeFiles)&&Object.keys(pin.runtimeFiles).length>0,'GATEWAY_P22_SOURCE_PIN_CONFLICT');
- const approved={...a,gas7Broker};
+ const approved={...a,gas7Broker,ownerSubject:identity.sub};
  const result=await createProtectedRunner({approval:approved,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest,digest,runP22FirstInstall,wait,readAttempts:90,resumeHolder}).run();
  const evidence=join(temp,'alchemist-evidence');mkdirSync(evidence,{recursive:true,mode:0o700});
  writeFileSync(join(evidence,'P22_GATEWAY.json'),JSON.stringify(result),{mode:0o600});

@@ -2,6 +2,7 @@
 function gatewayModule(){
  class GatewayError extends Error{}
  const fail=c=>{throw new GatewayError(c)},check=(v,c)=>{if(!v)fail(c)};
+ const protectedGatewayError=c=>new GatewayError(/^GATEWAY_[A-Z_]{1,90}$/.test(c)?c:'GATEWAY_EXTERNAL_STATE_UNKNOWN');
  const requirePort=(p,names)=>check(p&&names.every(k=>typeof p[k]==='function'),'GATEWAY_PROTECTED_PORT_REQUIRED');
  const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
  const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
@@ -188,6 +189,6 @@ function gatewayModule(){
    return await runLifecycle({plan,adapter,journal,wait,readAttempts});
   }catch(e){if(e instanceof GatewayError)throw e;fail('GATEWAY_EXTERNAL_STATE_UNKNOWN')}
  }
- return {validatePlan,qualification,greenfieldAdmission,greenfieldSettlement,resolveP22Environment,createMissingConfiguration,createGreenfieldRecords,createGas7Broker,createGitHubServingAdapter,createP22FirstInstallAdapter,createExistingLifecycleAdapter,runLifecycle,runP22FirstInstall,envKeys,firstStages};
+ return {validatePlan,qualification,greenfieldAdmission,greenfieldSettlement,resolveP22Environment,createMissingConfiguration,createGreenfieldRecords,createGas7Broker,createGitHubServingAdapter,createP22FirstInstallAdapter,createExistingLifecycleAdapter,runLifecycle,runP22FirstInstall,protectedGatewayError,envKeys,firstStages};
 }
-export const {validatePlan,qualification,greenfieldAdmission,greenfieldSettlement,resolveP22Environment,createMissingConfiguration,createGreenfieldRecords,createGas7Broker,createGitHubServingAdapter,createP22FirstInstallAdapter,createExistingLifecycleAdapter,runLifecycle,runP22FirstInstall,envKeys,firstStages}=gatewayModule();
+export const {validatePlan,qualification,greenfieldAdmission,greenfieldSettlement,resolveP22Environment,createMissingConfiguration,createGreenfieldRecords,createGas7Broker,createGitHubServingAdapter,createP22FirstInstallAdapter,createExistingLifecycleAdapter,runLifecycle,runP22FirstInstall,protectedGatewayError,envKeys,firstStages}=gatewayModule();

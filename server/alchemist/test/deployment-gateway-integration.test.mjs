@@ -97,7 +97,7 @@ async function integrationCases(api,hash){
   const evidence={kind:'OWNER_CUSTODY_P22_PREFLIGHT_V1',planDigest:p.planDigest,provider,previous,databaseBinding:db,drainEvidenceRef:p.drainEvidenceRef,promotionEvidenceRef:p.promotionEvidenceRef,cutoverEvidenceRef:p.cutoverEvidenceRef,deliveryEvidenceRef:p.deliveryEvidenceRef,installationAuthorizationRef:p.installationAuthorizationRef,priorWriterFenced:true,isolatedDatabaseAuthorized:true,exclusiveServingWriter:true,nativeAutoRetained:true,observedAt:now,validUntil:8000};
   approval.preflightQualification=missingPreflight?null:{version:1,evidence,evidenceDigest:digest(evidence)};
   const port=api.createOnrezaGatewayPorts({approval,request:providerRequest,protectedStatus:async()=>({}),digest,clock:()=>now});
-  if(!missingProof)approval.configurationQualification={kind:'PROVIDER_QUALIFIED_CONFIG_STAGING_V1',evidenceRef:'fixture-qualification',evidenceDigest:h(7),planDigest:p.planDigest,provider,previous,snapshotDigest:await port.snapshotDigest(),observedAt:now,validUntil:8000,semantics:['EXCLUSIVE_CONFIG_WRITER','MISSING_ONLY_BATCH','NO_INDEPENDENT_AUTO','ATOMIC_SECRET_AND_NOTE_READBACK']};
+  if(!missingProof){const qualification={kind:'PROVIDER_QUALIFIED_CONFIG_STAGING_V1',evidenceRef:'fixture-qualification',planDigest:p.planDigest,provider,previous,snapshotDigest:await port.snapshotDigest(),observedAt:now,validUntil:8000,semantics:['EXCLUSIVE_CONFIG_WRITER','MISSING_ONLY_BATCH','NO_INDEPENDENT_AUTO','ATOMIC_SECRET_AND_NOTE_READBACK']};approval.configurationQualification={...qualification,evidenceDigest:digest(qualification)}}
   const run=(holder='123',resumeHolder=null)=>api.createProtectedRunner({approval,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest:async()=>activated?{status:200,body:{status:'ready'}}:{status:503,body:{status:'not_ready'}},digest,runP22FirstInstall:api.runP22FirstInstall,clock:()=>now,readAttempts:3,wait:async()=>{},resumeHolder}).run();
   return {run,map,counts:()=>({puts,patches,claims,finishes}),ctl,current,effect,p,x,approval,lost:()=>lost,activated:()=>activated};
  }
@@ -111,13 +111,13 @@ async function integrationCases(api,hash){
   const f=await fixture({loseReceipt:true});equal((await f.run()).state,'READY');assert(f.lost()&&f.activated());equal((await f.run('124')).state,'READY');equal(f.counts(),{puts:1,patches:1,claims:1,finishes:1});
  });
  test('no provider staging qualification: stop before ATTEMPTED and no config write',async()=>{
-  const f=await fixture({missingProof:true});await reject(()=>f.run(),'GATEWAY_EXTERNAL_STATE_UNKNOWN');equal(f.counts(),{puts:0,patches:0,claims:0,finishes:0});equal(JSON.parse(f.map.get('gas7.mvp.gateway.v1')).journal,null);
+  const f=await fixture({missingProof:true});await reject(()=>f.run(),'GATEWAY_CONFIG_STAGING_EVIDENCE_REQUIRED');equal(f.counts(),{puts:0,patches:0,claims:0,finishes:0});equal(JSON.parse(f.map.get('gas7.mvp.gateway.v1')).journal,null);
  });
  test('missing preflight evidence: no config, claim or promotion',async()=>{
-  const f=await fixture({missingPreflight:true});await reject(()=>f.run(),'GATEWAY_EXTERNAL_STATE_UNKNOWN');equal(f.counts(),{puts:0,patches:0,claims:0,finishes:0});
+  const f=await fixture({missingPreflight:true});await reject(()=>f.run(),'GATEWAY_PROTECTED_PREFLIGHT_EVIDENCE_REQUIRED');equal(f.counts(),{puts:0,patches:0,claims:0,finishes:0});
  });
  test('wrong actual database attachment is rejected before mutation',async()=>{
-  const f=await fixture({wrongDatabase:true});await reject(()=>f.run(),'GATEWAY_EXTERNAL_STATE_UNKNOWN');equal(f.counts(),{puts:0,patches:0,claims:0,finishes:0});
+  const f=await fixture({wrongDatabase:true});await reject(()=>f.run(),'GATEWAY_DATABASE_ATTACHMENT_CONFLICT');equal(f.counts(),{puts:0,patches:0,claims:0,finishes:0});
  });
  test('actual CI OWNER binding denies wrong token and plan digest',async()=>{
   const f=await fixture(),q={targetRef:f.p.targetRef,plan:f.p,profile:f.x,holder:'123',resumeHolder:null};

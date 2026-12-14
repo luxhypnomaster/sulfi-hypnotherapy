@@ -1,6 +1,7 @@
+import {protectedGatewayError} from './deployment-gateway.mjs';
 // Trusted runner bindings for existing provider and GAS7 APIs.
 export function createOnrezaGatewayPorts({approval,request,protectedStatus,digest,clock=()=>Date.now()}){
- const fail=c=>{throw Error(c)},check=(x,c)=>{if(!x)fail(c)},p=approval.plan,x=approval.profile,b=approval.provider,db=approval.databaseBinding;
+ const fail=c=>{throw protectedGatewayError(c)},check=(x,c)=>{if(!x)fail(c)},p=approval.plan,x=approval.profile,b=approval.provider,db=approval.databaseBinding;
  const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
  const equal=(a,b)=>digest(a)===digest(b),uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v),hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
  const keys=['P22_MVP_PROFILE_JSON','P22_STAGE26_DATABASE_URL','P22_GREENFIELD_COMMIT_SHA','P22_GREENFIELD_FIRST_START'];
@@ -24,7 +25,10 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
   for(const [k,val] of Object.entries({P22_STAGING_SYNTHETIC:'enabled',P22_STAGING_GOOGLE:'enabled',P22_DRIVE_BOOTSTRAP:'enabled',P22_ADMIN_IAM_WRITES:'enabled',P22_MIGRATION_MODE:'window'}))check(map.get(k)?.value!==val&&(!map.has(k)||map.get(k).isSecret===false),'GATEWAY_LEGACY_ENV_CONFLICT');
   check(!map.get('P22_E0_PROFILE')?.value&&(!map.has('P22_E0_PROFILE')||map.get('P22_E0_PROFILE').isSecret===false),'GATEWAY_LEGACY_ENV_CONFLICT');
   // Presence only; existing host independently validates actual credentials.
-  for(const k of ['P22_GAS7_READER_CREDENTIAL_JSON','P22_GAS7_WORKLOAD_CREDENTIAL_JSON','P22_GOOGLE_OWNER_SUBJECTS','P22_IAM_R1_SESSION_KEY','P22_IAM_R1_RATE_KEY','P22_DRIVE_VAULT_KEY'])check(map.has(k)&&map.get(k).isSecret===true,'GATEWAY_EXISTING_CUSTODY_REQUIRED');
+  for(const k of ['P22_GAS7_READER_CREDENTIAL_JSON','P22_GAS7_WORKLOAD_CREDENTIAL_JSON','P22_IAM_R1_SESSION_KEY','P22_IAM_R1_RATE_KEY','P22_DRIVE_VAULT_KEY'])check(map.has(k)&&map.get(k).isSecret===true,'GATEWAY_EXISTING_CUSTODY_REQUIRED');
+  const owners=map.get('P22_GOOGLE_OWNER_SUBJECTS');check(owners!==undefined,'GATEWAY_EXISTING_CUSTODY_REQUIRED');
+  if(owners.value!==null){let list;try{list=JSON.parse(owners.value)}catch{fail('GATEWAY_OWNER_ENV_CONFLICT')}
+   check(Array.isArray(list)&&list.length===1&&list[0]===approval.ownerSubject,'GATEWAY_OWNER_ENV_CONFLICT');}
   return {c,map};
  }
  function snapshot(c){
@@ -32,7 +36,7 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
  }
  function stagingProof(c,before=false){
   const e=approval.configurationQualification;
-  check(exact(e,['kind','evidenceRef','evidenceDigest','planDigest','provider','previous','snapshotDigest','observedAt','validUntil','semantics'])&&e.kind==='PROVIDER_QUALIFIED_CONFIG_STAGING_V1'&&typeof e.evidenceRef==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(e.evidenceRef)&&hex(e.evidenceDigest)&&e.planDigest===p.planDigest&&equal(e.provider,b)&&equal(e.previous,p.previous)&&hex(e.snapshotDigest)&&Number.isSafeInteger(e.observedAt)&&e.observedAt<=clock()&&Number.isSafeInteger(e.validUntil)&&e.validUntil>clock()&&e.validUntil<=p.validUntil&&equal(e.semantics,['EXCLUSIVE_CONFIG_WRITER','MISSING_ONLY_BATCH','NO_INDEPENDENT_AUTO','ATOMIC_SECRET_AND_NOTE_READBACK']),'GATEWAY_CONFIG_STAGING_EVIDENCE_REQUIRED');
+  check(exact(e,['kind','evidenceRef','evidenceDigest','planDigest','provider','previous','snapshotDigest','observedAt','validUntil','semantics'])&&e.kind==='PROVIDER_QUALIFIED_CONFIG_STAGING_V1'&&typeof e.evidenceRef==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(e.evidenceRef)&&hex(e.evidenceDigest)&&e.planDigest===p.planDigest&&e.evidenceDigest===digest(Object.fromEntries(Object.entries(e).filter(([k])=>k!=='evidenceDigest')))&&equal(e.provider,b)&&equal(e.previous,p.previous)&&hex(e.snapshotDigest)&&Number.isSafeInteger(e.observedAt)&&e.observedAt<=clock()&&Number.isSafeInteger(e.validUntil)&&e.validUntil>clock()&&e.validUntil<=p.validUntil&&equal(e.semantics,['EXCLUSIVE_CONFIG_WRITER','MISSING_ONLY_BATCH','NO_INDEPENDENT_AUTO','ATOMIC_SECRET_AND_NOTE_READBACK']),'GATEWAY_CONFIG_STAGING_EVIDENCE_REQUIRED');
   if(before)check(snapshot(c)===e.snapshotDigest,'GATEWAY_CONFIG_SNAPSHOT_CONFLICT');return e;
  }
  async function resolveMaterial(){
@@ -57,6 +61,8 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
  async function safePrevious(){const s=await protectedStatus();check(s.state==='PREPARING'&&s.effectIdle===true&&s.previousLive===true&&s.providerIdle===true,'GATEWAY_CONFIG_PREVIOUS_NOT_IDLE')}
  async function assertNoIndependentAuto(){stagingProof(await config(),true);await safePrevious();return true}
  async function writeMissingAtomically(_p,values,missing){
+  resolved=null;const material=await resolveMaterial();
+  if(Object.hasOwn(values,'P22_STAGE26_DATABASE_URL'))check(values.P22_STAGE26_DATABASE_URL===material.databaseUrl,'GATEWAY_DATABASE_CONNECTION_CONFLICT');
   const c=await config();stagingProof(c,true);
   check(missing.length&&missing.every(k=>keys.includes(k)&&!c.map.has(k)&&Object.hasOwn(values,k)&&typeof values[k]==='string'&&values[k].length<=4096)&&Object.keys(values).length===missing.length,'GATEWAY_CONFIG_WRITE_CONFLICT');await safePrevious();
   const body={environmentId:b.environmentId,replaceScope:false,changeCategory:false,confirmed:false,variables:missing.map(k=>({key:k,value:values[k],isSecret:k==='P22_STAGE26_DATABASE_URL',note}))};
@@ -65,7 +71,7 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
  return Object.freeze({resolveMaterial,readEnvironment,writeMissingAtomically,assertNoIndependentAuto,service,snapshotDigest:async()=>snapshot(await config())});
 }
 export function createProtectedRunner({approval,holder,gas7,github,providerRequest,readyRequest,digest,runP22FirstInstall,clock=()=>Date.now(),wait,readAttempts=90,resumeHolder=null}){
- const fail=c=>{throw Error(c)},check=(x,c)=>{if(!x)fail(c)},p=approval.plan,{planDigest,...material}=p;
+ const fail=c=>{throw protectedGatewayError(c)},check=(x,c)=>{if(!x)fail(c)},p=approval.plan,{planDigest,...material}=p;
  check(p.planDigest===digest(material)&&p.profileDigest===digest(approval.profile)&&p.server==='P22'&&p.mode==='FIRST_INSTALL','GATEWAY_PLAN_DIGEST_CONFLICT');
  const basic={targetRef:p.targetRef,planDigest:p.planDigest,holder};
  function qualifyEvidence(){
