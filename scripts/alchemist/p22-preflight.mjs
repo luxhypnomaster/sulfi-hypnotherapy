@@ -95,7 +95,7 @@ function preflightModule(){
  function configCheck(v,sourceId,approval,ownerSubject){
   const c=v?.context,e=c?.environment;assert(c?.productId===target.projectId&&c.serviceId===target.serviceId&&uuid(c.sourceId)&&(!sourceId||sourceId===c.sourceId)&&e?.productEnvironmentId===target.environmentId&&e.productId===target.projectId&&gen(c.workspaceBindingGeneration)&&gen(e.workspaceBindingGeneration)&&Array.isArray(v.effective)&&Array.isArray(v.variables),'CONFIG_SCOPE_CONFLICT');
   const map=new Map();for(const z of v.effective){assert(typeof z?.key==='string'&&!map.has(z.key)&&typeof z.isSecret==='boolean','CONFIG_AMBIGUOUS');map.set(z.key,z)}
-  const out={required:{},existingSecrets:{},runtimeFlags:{},legacyFlags:{},owner:'UNKNOWN',profileMissing:[],profileMatchesApproval:'UNKNOWN',backupConfiguration:{status:'DEFERRED_STAGE2'},applicationConfiguration:{}};
+  const out={required:{},existingSecrets:{},runtimeFlags:{},legacyFlags:{},owner:'UNKNOWN',profileMissing:[],profileMatchesApproval:'UNKNOWN',backupConfiguration:{status:'DEFERRED_STAGE2',effectiveMode:map.get('P22_BACKUP')?.isSecret===false&&map.get('P22_BACKUP').value==='disabled'?'DISABLED':'UNVERIFIED_OR_CONFLICT'},applicationConfiguration:{}};
   for(const k of four){
    const z=map.get(k);let state='MISSING';
    if(z){state=z.environmentId!==target.environmentId||z.inherited!==false?'SCOPE_CONFLICT':z.value===null?z.isSecret?'MASKED':'UNKNOWN':typeof z.value==='string'&&z.value.length?'PRESENT':'INVALID';
