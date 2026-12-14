@@ -7,7 +7,11 @@ export async function inspectStage1Sql({database,connectionUri,exclusiveAttachme
  let u;try{u=new URL(connectionUri)}catch{fail('SQL_URI_INVALID')}
  check(['postgres:','postgresql:'].includes(u.protocol)&&u.hostname&&u.username&&u.password&&!u.hash&&decodeURIComponent(u.pathname.slice(1))===database,'SQL_BINDING_CONFLICT');
  const pairs=[...u.searchParams];
- check(pairs.length<=1&&pairs.every(([k,v])=>k==='sslmode'&&['require','verify-ca','verify-full'].includes(v)),'SQL_URI_OPTIONS_UNSUPPORTED');
+ // connection_limit is a provider pool hint. This probe uses one Client,
+ // not a pool; validate the hint but never forward it or URI options to pg.
+ check(pairs.length<=2&&new Set(pairs.map(([k])=>k)).size===pairs.length&&pairs.every(([k,v])=>
+  k==='sslmode'?['require','verify-ca','verify-full'].includes(v):
+  k==='connection_limit'&&/^[1-9][0-9]{0,9}$/.test(v)&&Number(v)<=2147483647),'SQL_URI_OPTIONS_UNSUPPORTED');
  const port=u.port?Number(u.port):5432;check(Number.isInteger(port)&&port>=1&&port<=65535,'SQL_URI_INVALID');
  const client=makeClient({host:u.hostname,port,user:decodeURIComponent(u.username),password:decodeURIComponent(u.password),database,
   ssl:{rejectUnauthorized:true},options:'',application_name:'p22-stage1-readonly',connectionTimeoutMillis:10000,query_timeout:10000,statement_timeout:5000});
