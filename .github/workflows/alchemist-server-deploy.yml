@@ -9,6 +9,7 @@ on:
           - gas7
           - p22-first-install
           - p22-preflight
+          - p22-sql-check
         default: gas7
 permissions:
   contents: read
@@ -127,3 +128,33 @@ jobs:
       - name: Remove transient OAuth credential
         if: always()
         run: rm -f "$RUNNER_TEMP/alchemist-preflight.clasprc.json"
+
+  p22-sql-check:
+    # Separate read-only network route; no GAS7 or deployment credentials.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'luxhypnomaster/sulfi-hypnotherapy' && inputs.route == 'p22-sql-check'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: node --test server/alchemist/test/p22-sql-check.test.mjs
+      - name: Install existing pinned P22 SQL driver before loading credentials
+        run: npm install --prefix "$RUNNER_TEMP/p22-sql-tool" --ignore-scripts --no-audit --no-fund pg@8.23.1
+      - name: Verify exact attached database over direct TLS route (read-only)
+        env:
+          P22_ONREZA_CONFIG_TOKEN: ${{ secrets.P22_ONREZA_CONFIG_TOKEN }}
+        run: node scripts/alchemist/p22-sql-check-ci.mjs
+      - name: Preserve redacted SQL evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: p22-sql-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alchemist-sql/P22_SQL.json
+          if-no-files-found: error
+          retention-days: 14
