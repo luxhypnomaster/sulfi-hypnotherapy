@@ -125,5 +125,5 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
    return {state:'COMPLETE',ready:true,commitSha:p.sourceSha,authorityDigest:s.currentAuthorityDigest,activationComplete:true,authorizedChecks:true,physicalDeviceChecks:false};
   }
  };
- return Object.freeze({run:()=>runP22FirstInstall({plan:p,custody,environment:env,records,gas7:approval.gas7Broker,github,provider,journal,wait,readAttempts})});
+ return Object.freeze({run:()=>runP22FirstInstall({plan:p,custody,environment:env,records,gas7:approval.gas7Broker,github,provider,journal,wait,readAttempts,clock})});
 }

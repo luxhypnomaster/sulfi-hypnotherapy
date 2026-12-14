@@ -180,11 +180,11 @@ function gatewayModule(){
  }
  // Composition entry for the already-authorized trusted runner, not a public
  // API or a credential loader. All custody and lease ports are mandatory.
- async function runP22FirstInstall({plan,custody,environment,records,gas7,github,provider,journal,wait,readAttempts}){
+ async function runP22FirstInstall({plan,custody,environment,records,gas7,github,provider,journal,wait,readAttempts,clock=()=>Date.now()}){
   try{
    greenfieldAdmission(plan);
    const configuration=createMissingConfiguration(environment),gas=createGas7Broker(gas7),git=createGitHubServingAdapter(github);
-   const adapter=createP22FirstInstallAdapter({custody,configuration,records,gas,git,provider});
+   const adapter=createP22FirstInstallAdapter({custody,configuration,records,gas,git,provider,clock});
    return await runLifecycle({plan,adapter,journal,wait,readAttempts});
   }catch(e){if(e instanceof GatewayError)throw e;fail('GATEWAY_EXTERNAL_STATE_UNKNOWN')}
  }
