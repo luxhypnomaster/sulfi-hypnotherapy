@@ -70,7 +70,7 @@ try{
  const initial=ver.files.find(f=>f.name==='InitialConfig'&&f.type==='SERVER_JS'),match=/^var AlchemistInitialConfig=(\{[^\r\n]*\});\s*$/.exec(initial?.source||'');
  check(match,'GATEWAY_GAS7_RUNTIME_CONFLICT');const initialConfig=JSON.parse(match[1]);
  verifyRuntime({version:g.version,sourceSha:initialConfig.sourceSha,fingerprint:sourceFingerprint(ver.files),headFingerprint:sourceFingerprint(head.files),provisioningDigest:initialConfig.gas7ProvisioningDigest});
- check(g.sourceSha===runtime.sourceSha&&g.fingerprint===runtime.fingerprint&&initialConfig.ownerSubject===identity.sub,'GATEWAY_V12_PIN_CONFLICT');
+ check(g.sourceSha===runtime.sourceSha&&g.fingerprint===runtime.fingerprint&&initialConfig.ownerSubject===identity.sub,'GATEWAY_V13_PIN_CONFLICT');
  const sealed=await readSealedProfile({client,identity,initialConfig,approvalRaw:process.env.GAS7_MVP_DEPLOY_APPROVAL,readerToken:reader});delete process.env.GAS7_MVP_DEPLOY_APPROVAL;
  if(materialMode&&a.provider===undefined)a.provider=sealed.provider;
  check(digest(a.provider)===digest(sealed.provider),'GATEWAY_SEALED_PROVIDER_CONFLICT');

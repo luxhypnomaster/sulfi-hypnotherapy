@@ -1,6 +1,6 @@
 // CI-only P22 final preparation; no provider or GAS7 mutations.
 function executionMaterial(){
- const runtime=Object.freeze({sourceSha:'03319238b891f56b5ad3d9129a12541fe559d0a3',version:12,fingerprint:'8cca7b898d2484963019b1b69f1aab665c4ca105bc1539ae3211703b71a281c4',provisioningDigest:'4e3fe7d9dd618fdcc8961ae7705ebcc3f76e6286d757ee4989b81447d25a2cfe'});
+ const runtime=Object.freeze({sourceSha:'f4909c102dc0da4371ba22be852a3971a168bae3',version:13,fingerprint:'0120787ea89d16e183240bf14645294ca5d2f938640e53d1517b20c83873aed8',provisioningDigest:'4e3fe7d9dd618fdcc8961ae7705ebcc3f76e6286d757ee4989b81447d25a2cfe'});
  const p22=Object.freeze({sourceSha:'bfc3bc35e49bcb345defb15278342cd672a8af68',appSha:'0a73797f9b1916d76e43486c7ec0614905c7074a',releaseRef:'refs/heads/deploy/task26-hobby-context',projectId:'01a21334-6ca1-7504-b994-a3b2a35445d4',environmentId:'01a21334-6ca0-760d-ad58-0ae8114257f7',serviceId:'01a21334-6ca1-752c-ad19-2ace271bde70',origin:'https://protocol22-staging-protokol22.onreza.app',previous:Object.freeze({deploymentId:'01a23ca8-0bdf-72b8-884b-2b626affd89c',releaseId:'a47f20cd-9a1b-4eb0-af3e-bc0780f2de86',generation:'98',commitSha:'e7715b77fb4003cf61632aeee0221d94288449b6'})});
  const fail=c=>{throw Error(c)},check=(v,c)=>{if(!v)fail(c)};
  const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -25,7 +25,7 @@ function executionMaterial(){
   return true;
  }
  function verifyRuntime({version,sourceSha,fingerprint,headFingerprint,provisioningDigest}){
-  check(version===runtime.version&&sourceSha===runtime.sourceSha&&fingerprint===runtime.fingerprint&&headFingerprint===runtime.fingerprint&&provisioningDigest===runtime.provisioningDigest,'GATEWAY_V12_PIN_CONFLICT');return true;
+  check(version===runtime.version&&sourceSha===runtime.sourceSha&&fingerprint===runtime.fingerprint&&headFingerprint===runtime.fingerprint&&provisioningDigest===runtime.provisioningDigest,'GATEWAY_V13_PIN_CONFLICT');return true;
  }
  function configCredential(reader,config){
   check(token(reader),'GATEWAY_READER_TOKEN_MISSING_OR_INVALID');
@@ -40,7 +40,7 @@ function executionMaterial(){
  // SQL isolation and provider safety are never synthesized here. The exact
  // digest is deterministic for the supplied operation IDs/material.
  function assemble({installerSha,sealedPlan,identity,registry,gas7,provider,databaseBinding,profile,intent,digest,now=Date.now()}){
-  check(sha(installerSha,40)&&gas7?.sourceSha===runtime.sourceSha&&gas7.version===runtime.version&&gas7.fingerprint===runtime.fingerprint&&id(gas7.scriptId)&&id(gas7.deploymentId),'GATEWAY_V12_PIN_CONFLICT');
+  check(sha(installerSha,40)&&gas7?.sourceSha===runtime.sourceSha&&gas7.version===runtime.version&&gas7.fingerprint===runtime.fingerprint&&id(gas7.scriptId)&&id(gas7.deploymentId),'GATEWAY_V13_PIN_CONFLICT');
   const expected=providerFromSealed(sealedPlan),a=sealedPlan.profile.authority;
   check(digest(expected)===digest(provider),'GATEWAY_SEALED_PROVIDER_CONFLICT');
   check(registry?.record?.version===1&&registry.record.state==='ACTIVE'&&registry.record.sequence===1&&registry.record.previous==='0'.repeat(64)&&registry.record.scope===a.scope&&registry.record.epoch===a.epoch&&sha(registry.digest),'GATEWAY_REGISTRY_NOT_VIRGIN');
