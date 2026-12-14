@@ -48,7 +48,7 @@ async function inspectGoogle(){
    // version and unambiguous deployed web app, not an arbitrary endpoint.
    const head=await get(api+'/content');
    try{verifyRuntime({version:selected[0]?.deploymentConfig?.versionNumber,sourceSha:c?.sourceSha,fingerprint:sourceFingerprint(v.files),headFingerprint:sourceFingerprint(head.files),provisioningDigest:c?.gas7ProvisioningDigest});out.activeRuntime=complete&&selected.length===1&&c.ownerSubject===identity.sub?'V12_MATCH':'CONFLICT'}catch{out.activeRuntime='CONFLICT'}
-   if(out.activeRuntime==='V12_MATCH'){try{out.sealedProvider=(await readSealedProfile({client,identity,initialConfig:c,approvalRaw:env.GAS7_MVP_DEPLOY_APPROVAL,readerToken:env.GAS7_ONREZA_READER_TOKEN})).provider}catch{/* explicitly unverified */}}
+   if(out.activeRuntime==='V12_MATCH'){try{out.sealedProvider=(await readSealedProfile({client,identity,initialConfig:c,approvalRaw:env.GAS7_MVP_DEPLOY_APPROVAL,readerToken:env.GAS7_ONREZA_READER_TOKEN})).provider}catch(e){out.sealedProviderState=e?.message==='GATEWAY_SEALED_ROOT_NOT_REPOSITORY'?'ROOT_CONFLICT':e?.message==='GATEWAY_V12_SEAL_CONFLICT'?'SEAL_CONFLICT':'UNVERIFIED'}}
   }catch{out.activeRuntime='UNAVAILABLE'}
   try{const a=await readScriptAcl(client,target.scriptId,identity.email);out.scriptAcl=a.privateVerified===true&&a.ownerOnly===true?'MATCH':'CONFLICT'}catch{out.scriptAcl='UNAVAILABLE'}
   try{

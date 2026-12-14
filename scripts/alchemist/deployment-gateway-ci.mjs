@@ -32,7 +32,7 @@ try{
  let a=JSON.parse(process.env.GAS7_GATEWAY_APPROVAL);delete process.env.GAS7_GATEWAY_APPROVAL;
  let {plan:p,profile:x}=a;const materialMode=a.kind==='P22_GATEWAY_MATERIAL_V1';if(!materialMode)validatePlan(p);
  check(a.version===1&&a.installerSha===process.env.GITHUB_SHA,'GATEWAY_CI_PIN_CONFLICT');
- check(a.provider&&a.databaseBinding&&a.gas7&&a.profile&&Object.hasOwn(a,'configurationQualification')&&Object.hasOwn(a,'resumeHolder')&&(!materialMode||a.resumeHolder===null),'GATEWAY_APPROVAL_INCOMPLETE');
+ check(a.databaseBinding&&a.profile&&Object.hasOwn(a,'configurationQualification')&&Object.hasOwn(a,'resumeHolder')&&(materialMode?a.resumeHolder===null&&a.intent:!!a.provider&&!!a.gas7),'GATEWAY_APPROVAL_INCOMPLETE');
  const gh=process.env.GATEWAY_GITHUB_TOKEN,nrz=process.env.P22_ONREZA_CONFIG_TOKEN,reader=process.env.GAS7_ONREZA_READER_TOKEN;
  delete process.env.GATEWAY_GITHUB_TOKEN;delete process.env.P22_ONREZA_CONFIG_TOKEN;delete process.env.GAS7_ONREZA_READER_TOKEN;
  check(typeof gh==='string'&&gh.length>0,'GATEWAY_GIT_CREDENTIAL_REQUIRED');configCredential(reader,nrz);
@@ -53,7 +53,8 @@ try{
  const store=new FileCredentialStore(credential),saved=await store.load('default'),client=await getAuthorizedOAuth2Client(store,'default');
  await client.getAccessToken();const {identity}=await verifiedDeployIdentity(client,saved);
  const target=JSON.parse(readFileSync(new URL('../../server/alchemist/production-target.json',import.meta.url)));
- const g=a.gas7,api='https://script.googleapis.com/v1/projects/'+target.scriptId;
+ let prior;try{prior=JSON.parse(process.env.GAS7_MVP_DEPLOY_APPROVAL||'null')}catch{fail('GATEWAY_EXISTING_PROVISIONING_MATERIAL_MISSING')}
+ const g=materialMode?{scriptId:target.scriptId,deploymentId:prior?.deploymentId,version:runtime.version,sourceSha:runtime.sourceSha,fingerprint:runtime.fingerprint,aclReadback:prior?.aclReadback}:a.gas7,api='https://script.googleapis.com/v1/projects/'+target.scriptId;
  check(g.scriptId===target.scriptId&&Number.isSafeInteger(g.version)&&g.version>0&&/^[a-f0-9]{64}$/.test(g.fingerprint)&&typeof g.deploymentId==='string'&&g.deploymentId.length>0,'GATEWAY_GAS7_PIN_INVALID');
  const project=(await client.request({url:api})).data;verifyPinnedTarget(target,project,identity.email);
  try{const acl=await readScriptAcl(client,target.scriptId,identity.email);check(acl.privateVerified===true&&acl.ownerOnly===true,'GATEWAY_SCRIPT_ACL_DENIED')}
@@ -70,6 +71,7 @@ try{
  verifyRuntime({version:g.version,sourceSha:initialConfig.sourceSha,fingerprint:sourceFingerprint(ver.files),headFingerprint:sourceFingerprint(head.files),provisioningDigest:initialConfig.gas7ProvisioningDigest});
  check(g.sourceSha===runtime.sourceSha&&g.fingerprint===runtime.fingerprint&&initialConfig.ownerSubject===identity.sub,'GATEWAY_V12_PIN_CONFLICT');
  const sealed=await readSealedProfile({client,identity,initialConfig,approvalRaw:process.env.GAS7_MVP_DEPLOY_APPROVAL,readerToken:reader});delete process.env.GAS7_MVP_DEPLOY_APPROVAL;
+ if(materialMode&&a.provider===undefined)a.provider=sealed.provider;
  check(digest(a.provider)===digest(sealed.provider),'GATEWAY_SEALED_PROVIDER_CONFLICT');
  if(materialMode){
   const doc=(await client.request({method:'GET',url:'https://docs.googleapis.com/v1/documents/1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4'})).data;

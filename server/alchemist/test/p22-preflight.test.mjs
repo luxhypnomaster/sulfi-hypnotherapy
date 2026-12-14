@@ -7,7 +7,7 @@ async function preflightCases(api){
  const reject=async(fn,code)=>{let e;try{await fn()}catch(x){e=x}assert(e?.message===code,'expected '+code+' got '+e?.message)};
  const t=api.target,uuid=n=>'00000000-0000-7000-8000-'+String(n).padStart(12,'0'),h=n=>String(n).repeat(64),g=n=>String(n).repeat(40);
  const reader='nrz_'+'A'.repeat(32),config='nrz_'+'B'.repeat(32),marker='PRIVATE_FIXTURE_DO_NOT_EXPORT';
- function fixture({noConfig=false,duplicateToken=false,denyConfig=false,pending=false,changed=false,ambiguousDb=false,foreignDb=false,grantMissing=false,envConflict=false,sourceConflict=false,approval=false,badUri=false,googlePartial=false}={}){
+ function fixture({noConfig=false,duplicateToken=false,denyConfig=false,pending=false,changed=false,ambiguousDb=false,foreignDb=false,grantMissing=false,envConflict=false,sourceConflict=false,rootValue='.',sealedRoot='.',noSeal=false,approval=false,badUri=false,googlePartial=false}={}){
   const env={CLASPRC_JSON:marker,GAS7_ONREZA_READER_TOKEN:reader,P22_ONREZA_CONFIG_TOKEN:noConfig?'':duplicateToken?reader:config,GOOGLE_WEB_CLIENT_ID:marker};
   const sourceId=uuid(1),workspaceId=uuid(2),dbId=uuid(3),attachmentId=uuid(4);
   const a={id:attachmentId,managedDatabaseId:dbId,projectId:t.projectId,serviceId:foreignDb?uuid(99):t.serviceId,productEnvironmentId:t.environmentId,providerBranchId:'fixture-branch'};
@@ -32,7 +32,7 @@ async function preflightCases(api){
    const path=url.slice('https://api.onreza.ru'.length),key=options.headers['X-API-Key'];
    if(denyConfig&&key===config)return {status:403,text:async()=>marker};
    let value;
-   if(path.endsWith('/services'))value={services:[{serviceId:t.serviceId,sourceId,sourceType:'GIT',sourceRef:t.branch,gitUrl:t.gitUrl,rootDirectory:sourceConflict?'foreign':t.rootDirectory,deletionRequestedAt:null}]};
+   if(path.endsWith('/services'))value={services:[{serviceId:t.serviceId,sourceId,sourceType:'GIT',sourceRef:t.branch,gitUrl:t.gitUrl,rootDirectory:sourceConflict?'foreign':rootValue,deletionRequestedAt:null}]};
    else if(path.includes('?serviceId='))value={id:t.projectId,workspaceId,autoDeployEnabled:true};
    else if(path==='/v1/workspaces/?limit=100')value={hasMore:false,workspaces:[{id:workspaceId,permissions:grantMissing?['projects.read','deployments.read','env.read']:['projects.read','deployments.read','env.read',...(key===config?['env.write']:[])]}]};
    else if(path.endsWith('/serving')){reads++;value=changed&&reads%2===0?{...serving,desired:{...serving.desired,generation:'99'}}:serving}
@@ -48,7 +48,7 @@ async function preflightCases(api){
    return {status:200,text:async()=>JSON.stringify(value)};
   }
   const read=api.createReadTransport({fetcher,credentials:{reader:env.GAS7_ONREZA_READER_TOKEN,config:env.P22_ONREZA_CONFIG_TOKEN}});
-  return {env,calls,run:()=>api.diagnose({env,read,hash:()=>h(2),googleRead:async()=>({owner:'MATCH',ownerSubject:marker,activeRuntime:'V12_MATCH',scriptAcl:googlePartial?'UNAVAILABLE':'MATCH',registry:'MATCH'})})};
+  return {env,calls,run:()=>api.diagnose({env,read,hash:()=>h(2),googleRead:async()=>({owner:'MATCH',ownerSubject:marker,activeRuntime:'V12_MATCH',scriptAcl:googlePartial?'UNAVAILABLE':'MATCH',registry:'MATCH',sealedProvider:noSeal?null:{serviceId:t.serviceId,sourceId,sourceRef:t.branch,gitUrl:t.gitUrl,rootDirectory:sealedRoot}})})};
  }
  const tests=[],test=(name,fn)=>tests.push({name,fn});
  test('full diagnostics without complete approval, no deployment authority',async()=>{const f=fixture(),v=await f.run();equal(v.material.approval,'MISSING');equal(v.checks.reader_previous.state,'PASS');equal(v.checks.config_previous.state,'PASS');equal(v.checks.config_database.connectionIdentity,'MATCH');equal(v.checks.config_database.isolation,'NOT_ATTESTED');equal(v.checks.config_database.sqlConnectivity,'NOT_RUN');equal(v.checks.config_grants.envWrite,true);equal(v.checks.reader_grants.envWrite,false);equal(v.decision,'HOLD');equal(v.checks.config_configuration.required.P22_STAGE26_DATABASE_URL,'MASKED');equal(v.checks.config_configuration.required.P22_MVP_PROFILE_JSON,'MISSING');assert(f.calls.every(c=>c.method==='GET'&&!c.hasBody));assert(!JSON.stringify(v).includes(marker)&&!JSON.stringify(v).includes(reader)&&!JSON.stringify(v).includes(config)&&!JSON.stringify(v).includes('fixture-db'));});
@@ -58,7 +58,7 @@ async function preflightCases(api){
  test('GET success cannot imply env.write',async()=>{const v=await fixture({grantMissing:true}).run();equal(v.checks.config_grants.envWrite,false);equal(v.checks.config_grants.state,'PARTIAL');equal(v.providerSemantics.safeWriteQualification,'NOT_ATTESTED');});
  test('pending delivery is not idle',async()=>{const v=await fixture({pending:true}).run();equal(v.checks.reader_previous.code,'DELIVERY_IN_PROGRESS');});
  test('changed generation invalidates idle snapshot',async()=>{const v=await fixture({changed:true}).run();equal(v.checks.reader_previous.code,'SERVING_CHANGED_DURING_READ');});
- test('wrong source root denies further configuration and database checks',async()=>{const v=await fixture({sourceConflict:true}).run();equal(v.checks.reader_service.code,'SERVICE_SOURCE_CONFLICT');equal(v.checks.reader_configuration.code,'SOURCE_NOT_VERIFIED');});
+ test('wrong source root denies further configuration and database checks',async()=>{const v=await fixture({sourceConflict:true}).run();equal(v.checks.reader_service.code,'SERVICE_ROOT_NOT_REPOSITORY');equal(v.checks.reader_configuration.code,'SOURCE_NOT_VERIFIED');});
  test('foreign attachment or ambiguous attachment never used',async()=>{for(const opts of [{foreignDb:true},{ambiguousDb:true}]){const f=fixture(opts),v=await f.run();equal(v.checks.reader_database.code,opts.foreignDb?'DATABASE_ATTACHMENT_MISSING':'DATABASE_ATTACHMENT_AMBIGUOUS');assert(!f.calls.some(c=>c.url.endsWith('/connection')));}});
  test('malformed connection URI denied without revealing URI',async()=>{const v=await fixture({badUri:true}).run();equal(v.checks.reader_database.code,'DATABASE_CONNECTION_CONFLICT');assert(!JSON.stringify(v).includes('fixture.invalid'));});
  test('present mismatching candidate env value produces conflict, not a write',async()=>{const v=await fixture({envConflict:true}).run();equal(v.checks.config_configuration.required.P22_GREENFIELD_COMMIT_SHA,'VALUE_CONFLICT');equal(v.checks.config_configuration.state,'PARTIAL');});
@@ -66,6 +66,8 @@ async function preflightCases(api){
  test('Google read access limitation does not block ONREZA diagnostics',async()=>{const v=await fixture({googlePartial:true}).run();equal(v.checks.google.state,'PARTIAL');equal(v.checks.google.protectedFloor,'NOT_ATTESTED');equal(v.checks.reader_previous.state,'PASS');});
  test('arbitrary provider URL, query and mutation paths denied before network',async()=>{let n=0;const r=api.createReadTransport({fetcher:async()=>{n++},credentials:{reader}});for(const path of ['https://evil.invalid','/v1/deployments/set','/v1/environments/'+t.environmentId+'/actions/activate-release','/v1/projects/foreign/services','/v1/kaiki/databases/'+uuid(3)+'/reset','/v1/workspaces/?limit=200'])await reject(()=>r('reader',path),'PATH_DENIED');equal(n,0);});
  test('rate limit bounded and raw body never returned on error',async()=>{let n=0;const r=api.createReadTransport({fetcher:async()=>{n++;return {status:429,text:async()=>marker}},credentials:{reader}});await reject(()=>r('reader','/v1/workspaces/?limit=100'),'HTTP_429');equal(n,3);});
+ test('literal root binding is checked exactly, parent and foreign paths denied',async()=>{for(const root of ['.','','./']){const v=await fixture({rootValue:root,sealedRoot:root}).run();equal(v.checks.reader_service.state,'PASS');equal(v.checks.reader_service.sealedBinding,'MATCH');}for(const root of ['..','../','onreza26','/','foo/..','%2e%2e','\\\\']){const v=await fixture({rootValue:root,sealedRoot:root}).run();equal(v.checks.reader_service.code,'SERVICE_ROOT_NOT_REPOSITORY');}const v=await fixture({rootValue:'./',sealedRoot:'.'}).run();equal(v.checks.reader_service.code,'SEALED_PROVIDER_CONFLICT');});
+ test('unavailable sealed profile is explicitly partial, not authorization',async()=>{const v=await fixture({noSeal:true}).run();equal(v.checks.reader_service.state,'PARTIAL');equal(v.checks.google.sealedProvider,'UNVERIFIED');equal(v.decision,'HOLD');});
  const out=[];for(const t of tests){try{await t.fn();out.push({name:t.name,pass:true})}catch(e){out.push({name:t.name,pass:false,error:e.message})}}return out;
 }
 test('P22-PREFLIGHT read-only diagnostics',async t=>{for(const r of await preflightCases(api))await t.test(r.name,()=>assert.ok(r.pass,r.error));});
