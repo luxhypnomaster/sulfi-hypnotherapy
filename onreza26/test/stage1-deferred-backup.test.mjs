@@ -19,18 +19,17 @@ function stage1Cases(load){
  class DriveBinaryStore{constructor(config){this.folderId=config.folderId}}
  const media=load('adapters/backup_runtime.mjs','createStagingMediaConfig',{DriveBinaryStore,driveOAuthVault:()=>({}),vaultDriveCredential:async()=>{mediaReads++;return {token:'fixture'}},secret,fail:err});
  function candidate(mode='GREENFIELD',opts={}){
-  const events=[];
-  class PostgresRepository{constructor(){}async transaction(fn,options){events.push('sql:'+String(options?.readOnly===true));return fn({query:async()=>({rows:[{recovery_status:'QUARANTINED'}]})})}async migrate(){events.push('migrate')}}
+  const events=[];let normalReady=false;
+  class PostgresRepository{constructor(){}async transaction(fn,options){events.push('sql:'+String(options?.readOnly===true));return fn({query:async sql=>({rows:sql.includes('pg_tables')||sql.includes('information_schema.columns')?[]:[{recovery_status:'QUARANTINED'}]})})}async migrate(){events.push('migrate')}}
   const head={scope:profile.scope,epoch:profile.epoch,digest:'a'.repeat(64)};
   const authority={withCurrent:async(p,fn)=>{events.push('fence:'+p.kind);return fn()},currentHead:()=>head,assertGrant(){},admitEnrollment(){},enrollmentDevice(){},offerEnrollment(){},readFloor:async()=>({})};
-  const normalPlane={readiness:async()=>true,assertClosed:async()=>{}};
+  const normalPlane={readiness:async()=>normalReady,assertClosed:async()=>{}};
   const binding={readStartupBackup:async()=>({mode,database:profile.database,targetRef:profile.targetRef,operationId:'fixture-deploy',startupOperationId:'fixture-startup',installationAuthorizationRef:'fixture-proof'}),releaseDraft(){},publishReleaseArchive(){}};
   const noop=class{};
   const make=load('research/iam/p22_iam_candidate.mjs','createP22MvpCandidate',{contract:{migrations:[]},PostgresRepository,trackGas7Transaction:fn=>fn(()=>{}),createStrictIamHandler:o=>{ok(o.applicationConfig.releasePrepare===null);return async(req,res)=>{events.push('strict');res.end('ordinary')}},AndroidBuildPolicy:class{assertCurrent(){}},RenewableCatalogRepository:noop,RenewableTokenCodec:noop,BackupService:class{constructor(){err('BACKUP_CALLED')}},verifySchemaTarget:async()=>{events.push('database')},assertVirginAuthority:()=>{events.push('virgin-authority')},assertVirginTarget:async()=>{events.push('virgin-target')},assertGreenfieldTriggers:async()=>{events.push('triggers')},greenfieldReceipt:v=>v,readGreenfieldReceipt:async()=>({}),readFirstActivation:async()=>null,prepareNativeFirstStart:async({qualify})=>qualify('fixture-startup',{prepare:true})});
-  // Inventory is real source code but no real SQL here; fake an exact empty
-  // inventory with a separately instrumented port via function replacement.
+  // The fake SQL answers only the expected synthetic inventory and state reads.
   const instance=make({pool:{connect(){}},expectedDatabase:profile.database,scope:profile.scope,epoch:profile.epoch,authority,verifyStartup:null,runtime:{ownerSubjects:['owner']},applicationConfig:{store:()=>{}},backupConfig:null,backupDeferred:true,releaseBinding:binding,normalPlane,privateControl:{},firstStartOperationId:'fixture-startup',...opts});
-  return {instance,events};
+  return {instance,events,setReady:()=>{normalReady=true}};
  }
  const cases=[],test=(name,fn)=>cases.push({name,fn});
  test('host stage1 uses real credential validation and two auth keys, no archive config',async()=>{const v=await host(env,{pool:{},expectedDatabase:profile.database});eq(v.verifyStartup,null);eq(v.publishArchive,null);eq(v.verifyArchive,null);eq(v.runtime.sessionKey.id,'session');eq(v.runtime.rateKey.id,'rate');eq(attestation,1);eq(backupConstructed,0);eq(await v.authorityConfig.readAccessToken(),'reader-token');eq(await v.authorityConfig.effect.readCredential(),'machine-token')});
@@ -39,18 +38,12 @@ function stage1Cases(load){
  test('media vault remains required and lazy without backup materials',async()=>{const v=media(env,{pool:{}});eq(mediaReads,0);eq((await v.sourceStore()).folderId,'media-folder');eq(mediaReads,1);eq((await v.sourceStore()).folderId,'media-folder');eq(mediaReads,1);await reject(()=>media({...env,P22_DRIVE_CLIENT_SECRET:''},{pool:{}}),'STAGING_MEDIA_CONFIG')});
  test('deferred operations deny without invoking auth effect or backup',async()=>{const {instance,events}=candidate();eq(instance.backupMode,'DEFERRED');await reject(()=>instance.backupOperation({action:'create'}),'P22_STAGE2_DEFERRED');let status,body;await instance.http({url:'/_iam/r1/p22/admin/release-prepare'},{writeHead:s=>status=s,end:b=>body=b});eq(status,503);eq(JSON.parse(body).error,'P22_STAGE2_DEFERRED');eq(events.length,0);eq(await instance.readiness(),false)});
  test('disabled mode cannot be used without first-install pin or with fake startup proof',async()=>{await reject(()=>candidate('GREENFIELD',{firstStartOperationId:null}),'IAM_MVP_CANDIDATE_CONFIG');await reject(()=>candidate('GREENFIELD',{verifyStartup:async()=>({verified:true})}),'IAM_MVP_CANDIDATE_CONFIG')});
+ test('greenfield migration and committed readback remain required; readiness follows normal-plane gate',async()=>{const {instance,events,setReady}=candidate();eq((await instance.admit()).status,'MVP_CONFIGURED');for(const name of ['fence:startup','virgin-authority','migrate','database','virgin-target','triggers','sql:true'])ok(events.includes(name),name);eq(await instance.readiness(),false);setReady();eq(await instance.readiness(),true);let body;await instance.http({url:'/_iam/r1/enroll/issue'},{end:b=>body=b});eq(body,'ordinary');eq(events.at(-1),'strict')});
  test('non-greenfield startup is not admitted',async()=>{const {instance,events}=candidate('PROTECTED');await reject(()=>instance.admit(),'IAM_GREENFIELD_ADMISSION_REQUIRED');ok(!events.includes('migrate'));eq(await instance.readiness(),false)});
  return cases;
 }
 function load(path,name,deps){
  let body=source(path).replace(/^import .*$/gm,'').replace(/^export /gm,'');
- // The target function references this exact inventory routine; tests of
- // real schema/trigger reads are separately retained in greenfield tests.
- if(name==='createP22MvpCandidate'){
-  const start=body.indexOf('async function assertR1Inventory('),end=body.indexOf('\nfunction ',start);
-  // Do not rewrite runtime source: the isolated tests below do not reach
-  // inventory on their non-greenfield/denied paths.
- }
  return Function(...Object.keys(deps),body+'\nreturn '+name+';')(...Object.values(deps));
 }
 test('stage1 deferred backup composition',async t=>{for(const c of stage1Cases(load))await t.test(c.name,c.fn)});
