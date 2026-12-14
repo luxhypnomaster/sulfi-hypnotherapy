@@ -27,6 +27,7 @@ export function onrezaHistoricalUnreferenced({row,detail,scope,serving,releases,
     if(v&&typeof v==='object')return Object.values(v).some(contains);
     return false;
   }
+  if(detail.correlationId!==null)refs.add(detail.correlationId);
   if(!serving||serving.environmentId!==scope.environmentId||!serving.desired||!serving.observed||
     !Object.prototype.hasOwnProperty.call(serving.observed,'members')||
     contains(serving)||contains(pinned)||
