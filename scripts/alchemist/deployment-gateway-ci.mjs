@@ -1,3 +1,4 @@
+import {readGatewayRegistry} from './p22-registry-read.mjs';
 import {runtime,p22,verifyRuntime,verifyProvider,configCredential,configGrants,assemble,finalize} from './p22-execution-material.mjs';
 import {readSealedProfile} from './p22-sealed-profile.mjs';
 import {readFileSync,writeFileSync,rmSync,mkdirSync} from 'node:fs';
@@ -75,9 +76,7 @@ try{
  check(digest(a.provider)===digest(sealed.provider),'GATEWAY_SEALED_PROVIDER_CONFLICT');
  if(materialMode){
   const doc=(await client.request({method:'GET',url:'https://docs.googleapis.com/v1/documents/1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4'})).data;
-  const rows=doc.body?.content?.filter((e,i)=>!(i===0&&e.sectionBreak));check(doc.documentId==='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4'&&rows?.length===1&&Array.isArray(rows[0].paragraph?.elements)&&rows[0].paragraph.elements.every(e=>typeof e.textRun?.content==='string'),'GATEWAY_REGISTRY_LAYOUT');
-  const raw=rows[0].paragraph.elements.map(e=>e.textRun.content).join('');check(raw.endsWith('\\n')&&!raw.slice(0,-1).includes('\\n')&&raw.length<=131073,'GATEWAY_REGISTRY_LAYOUT');
-  const registry={record:JSON.parse(raw),digest:createHash('sha256').update(raw.slice(0,-1)).digest('hex')};
+  const registry=readGatewayRegistry(doc);
   const draft=assemble({installerSha:a.installerSha,sealedPlan:sealed.plan,identity,registry,gas7:g,provider:a.provider,databaseBinding:a.databaseBinding,profile:a.profile,intent:a.intent,digest});
   a=finalize(draft,a.preflightQualification,a.configurationQualification,digest);p=a.plan;x=a.profile;
  }
