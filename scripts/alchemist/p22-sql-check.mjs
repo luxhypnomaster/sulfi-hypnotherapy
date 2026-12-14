@@ -20,7 +20,14 @@ export async function inspectStage1Sql({database,connectionUri,exclusiveAttachme
   await client.connect();phase='read';
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');begun=true;
   const identity=(await client.query("SELECT current_database() AS database, current_setting('transaction_read_only') AS readonly, (SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid=pg_backend_pid()) AS tls")).rows;
-  check(identity.length===1&&identity[0].database===database&&identity[0].readonly==='on'&&identity[0].tls===true,'SQL_IDENTITY_OR_TLS_CONFLICT');
+  check(Array.isArray(identity)&&identity.length===1&&identity[0]&&typeof identity[0]==='object','SQL_IDENTITY_RESULT_UNKNOWN');
+  const row=identity[0],dbState=row.database===database?'MATCH':typeof row.database==='string'?'MISMATCH':'UNKNOWN',
+   roState=row.readonly==='on'?'MATCH':row.readonly==='off'?'OFF':'UNKNOWN',
+   tlsState=row.tls===true?'MATCH':row.tls===false?'FALSE':row.tls===null?'NULL':'UNKNOWN';
+  // Report all three checks at once, with fixed enums only. Do not infer
+  // backend TLS from client TLS, accept missing statistics, or print values.
+  check(dbState==='MATCH'&&roState==='MATCH'&&tlsState==='MATCH',
+   'SQL_IDENTITY_DB_'+dbState+'_RO_'+roState+'_TLS_'+tlsState);
   const occupied=(await client.query("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_depend d ON d.refclassid='pg_catalog.pg_namespace'::regclass AND d.refobjid=n.oid WHERE n.nspname='p22_stage26' UNION ALL SELECT 1 FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname='p22_stage26') AS occupied")).rows;
   check(occupied.length===1&&typeof occupied[0].occupied==='boolean','SQL_NAMESPACE_UNKNOWN');
   const sessions=(await client.query("SELECT count(*)::text AS count FROM pg_catalog.pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend'")).rows;
@@ -32,7 +39,8 @@ export async function inspectStage1Sql({database,connectionUri,exclusiveAttachme
   if(['EAI_AGAIN','ENOTFOUND','ECONNREFUSED','ETIMEDOUT','ENETUNREACH','EHOSTUNREACH','ECONNRESET'].includes(code))fail('SQL_TRANSPORT_'+code);
   if(['CERT_HAS_EXPIRED','UNABLE_TO_VERIFY_LEAF_SIGNATURE','SELF_SIGNED_CERT_IN_CHAIN','DEPTH_ZERO_SELF_SIGNED_CERT','ERR_TLS_CERT_ALTNAME_INVALID'].includes(code))fail('SQL_TLS_VERIFICATION_FAILED');
   if(['28P01','28000'].includes(code))fail('SQL_AUTHENTICATION_DENIED');
-  if(['SQL_IDENTITY_OR_TLS_CONFLICT','SQL_NAMESPACE_UNKNOWN','SQL_ACTIVITY_UNKNOWN'].includes(e?.message))fail(e.message);
+  if(['SQL_IDENTITY_RESULT_UNKNOWN','SQL_NAMESPACE_UNKNOWN','SQL_ACTIVITY_UNKNOWN'].includes(e?.message)||
+   /^SQL_IDENTITY_DB_(MATCH|MISMATCH|UNKNOWN)_RO_(MATCH|OFF|UNKNOWN)_TLS_(MATCH|FALSE|NULL|UNKNOWN)$/.test(e?.message??''))fail(e.message);
   fail(phase==='connect'?'SQL_CONNECT_UNKNOWN':'SQL_READ_UNKNOWN');
  }finally{
   try{if(begun)await client.query('ROLLBACK')}catch{/* no write in this transaction */}
