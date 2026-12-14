@@ -104,8 +104,8 @@ try{
  const sourcePin=await gitRequest('GET',candidateRoot+'/contents/SOURCE_PIN.json?ref='+p.sourceSha);
  check(sourcePin?.encoding==='base64'&&typeof sourcePin.content==='string','GATEWAY_P22_SOURCE_PIN_UNKNOWN');
  const pin=JSON.parse(Buffer.from(sourcePin.content,'base64').toString('utf8'));
- check(pin.sourceSHA===p.appSha&&pin.runtimeFiles&&typeof pin.runtimeFiles==='object'&&!Array.isArray(pin.runtimeFiles)&&Object.keys(pin.runtimeFiles).length>0,'GATEWAY_P22_SOURCE_PIN_CONFLICT');
- const approved={...a,gas7Broker,ownerSubject:identity.sub};
+ check(pin.mvpStage===1&&pin.sourceSHA===p.appSha&&pin.runtimeFiles&&typeof pin.runtimeFiles==='object'&&!Array.isArray(pin.runtimeFiles)&&Object.keys(pin.runtimeFiles).length>0,'GATEWAY_P22_SOURCE_PIN_CONFLICT');
+ const approved={...a,gas7Broker,ownerSubject:identity.sub,googleWebAudience:sealed.plan.profile.googleAudience};
  // The new material form is a fresh first-install handoff. Validate actual
  // protected DB/profile/config and the exact missing-only snapshot BEFORE
  // creating any durable gateway plan or lease. Existing full-approval

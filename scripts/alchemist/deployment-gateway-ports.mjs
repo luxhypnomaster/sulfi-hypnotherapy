@@ -22,11 +22,16 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
   const v=await request('GET',query),c=context(v);
   check(Array.isArray(v.effective)&&Array.isArray(v.variables),'GATEWAY_CONFIG_READ_UNKNOWN');
   const map=new Map();for(const z of v.effective){check(typeof z?.key==='string'&&!map.has(z.key)&&typeof z.isSecret==='boolean','GATEWAY_CONFIG_AMBIGUOUS');map.set(z.key,z)}
-  for(const [k,val] of Object.entries({P22_ENVIRONMENT:'staging',P22_IAM_R1:'enabled',P22_BACKUP:'enabled'}))check(map.get(k)?.value===val,'GATEWAY_EXISTING_ENV_REQUIRED');
+  for(const [k,val] of Object.entries({P22_ENVIRONMENT:'staging',P22_IAM_R1:'enabled',P22_BACKUP:'disabled'}))check(map.get(k)?.value===val&&map.get(k).isSecret===false,'GATEWAY_EXISTING_ENV_REQUIRED');
   for(const [k,val] of Object.entries({P22_STAGING_SYNTHETIC:'enabled',P22_STAGING_GOOGLE:'enabled',P22_DRIVE_BOOTSTRAP:'enabled',P22_ADMIN_IAM_WRITES:'enabled',P22_MIGRATION_MODE:'window'}))check(map.get(k)?.value!==val&&(!map.has(k)||map.get(k).isSecret===false),'GATEWAY_LEGACY_ENV_CONFLICT');
   check(!map.get('P22_E0_PROFILE')?.value&&(!map.has('P22_E0_PROFILE')||map.get('P22_E0_PROFILE').isSecret===false),'GATEWAY_LEGACY_ENV_CONFLICT');
   // Presence only; existing host independently validates actual credentials.
-  for(const k of ['P22_GAS7_READER_CREDENTIAL_JSON','P22_GAS7_WORKLOAD_CREDENTIAL_JSON','P22_IAM_R1_SESSION_KEY','P22_IAM_R1_RATE_KEY','P22_DRIVE_VAULT_KEY'])check(map.has(k)&&map.get(k).isSecret===true,'GATEWAY_EXISTING_CUSTODY_REQUIRED');
+  for(const k of ['P22_GAS7_READER_CREDENTIAL_JSON','P22_GAS7_WORKLOAD_CREDENTIAL_JSON','P22_IAM_R1_SESSION_KEY','P22_IAM_R1_RATE_KEY','P22_DRIVE_VAULT_KEY','P22_DRIVE_CLIENT_SECRET'])check(map.has(k)&&map.get(k).isSecret===true,'GATEWAY_EXISTING_CUSTODY_REQUIRED');
+  // Drive media is essential to the product; backup-only destinations/keys
+  // are intentionally not required or opened in stage 1.
+  const textValue=k=>{const z=map.get(k);check(z&&z.isSecret===false&&typeof z.value==='string'&&z.value.length>0,'GATEWAY_EXISTING_MEDIA_CONFIG_REQUIRED');return z.value};
+  const webAudience=textValue('P22_GOOGLE_WEB_AUDIENCE'),clientId=textValue('P22_DRIVE_CLIENT_ID');textValue('P22_DRIVE_PROBE_FOLDER_ID');
+  check(webAudience===approval.googleWebAudience&&/^48133443133-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId)&&clientId!==webAudience,'GATEWAY_EXISTING_MEDIA_CONFIG_REQUIRED');
   const owners=map.get('P22_GOOGLE_OWNER_SUBJECTS');check(owners!==undefined,'GATEWAY_EXISTING_CUSTODY_REQUIRED');
   if(owners.value!==null){let list;try{list=JSON.parse(owners.value)}catch{fail('GATEWAY_OWNER_ENV_CONFLICT')}
    check(Array.isArray(list)&&list.length===1&&list[0]===approval.ownerSubject,'GATEWAY_OWNER_ENV_CONFLICT');}
@@ -127,7 +132,7 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
   async readReady(){
    const s=await status();if(s.state!=='INSTALLED'||!s.currentDelivery||s.normalPlaneActive!==true)return {state:'PENDING'};
    const v=await readyRequest(approval.provider.origin+'/readyz');if(v?.status===503&&v.body?.status==='not_ready')return {state:'PENDING'};
-   check(v?.status===200&&v.body?.status==='ready','GATEWAY_READINESS_UNCONFIRMED');
+   check(v?.status===200&&v.body?.status==='ready'&&v.body?.backup==='DEFERRED','GATEWAY_READINESS_UNCONFIRMED');
    const after=await status();check(after.state==='INSTALLED'&&after.normalPlaneActive===true&&after.currentAuthorityDigest===s.currentAuthorityDigest&&digest(after.currentDelivery)===digest(s.currentDelivery),'GATEWAY_READINESS_CHANGED');
    return {state:'COMPLETE',ready:true,commitSha:p.sourceSha,authorityDigest:s.currentAuthorityDigest,activationComplete:true,authorizedChecks:true,physicalDeviceChecks:false};
   }
