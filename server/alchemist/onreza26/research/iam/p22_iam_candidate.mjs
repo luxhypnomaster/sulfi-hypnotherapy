@@ -96,7 +96,6 @@ export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,do
   try{await check();return admitted&&!busy;}catch{admitted=false;return false;}
  }
  const http=async(req,res)=>{
-  if(backupDeferred&&req.url==='/_iam/r1/p22/admin/release-prepare'){res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end('{"error":"P22_STAGE2_DEFERRED"}');return;}
   if(!admitted||busy){res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end('{"error":"IAM_R1_NOT_ADMITTED"}');return;}
   return strict(req,res);
  };
@@ -142,7 +141,7 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
  if(releaseBinding!==null&&[releaseBinding.releaseDraft,releaseBinding.publishReleaseArchive,releaseBinding.readStartupBackup].some(f=>typeof f!=='function'))err('IAM_RELEASE_BINDING_REQUIRED');
  const strict=createStrictIamHandler({...runtime,clock,repository,
   rolePublication:null,mvpAuthority:authority,staffAdmission,
-  applicationConfig:{...applicationConfig,...(releaseBinding&&!backupDeferred?{releasePrepare}:{releasePrepare:null})},enabled:true,adminEnabled:true});
+  applicationConfig:{...applicationConfig,...(releaseBinding&&!backupDeferred?{releasePrepare}:backupDeferred?{releasePrepare:null}:{})},enabled:true,adminEnabled:true});
  const policy=new AndroidBuildPolicy(runtime.buildPolicy);
  const catalog=new RenewableCatalogRepository(repository,{ownerSubjects:runtime.ownerSubjects,
   assertCurrentBuildPolicy:policy.assertCurrent.bind(policy),clock,
@@ -236,6 +235,7 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
   return normalPlane.readiness();
  }
  const http=async(req,res)=>{
+  if(backupDeferred&&req.url==='/_iam/r1/p22/admin/release-prepare'){res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end('{"error":"P22_STAGE2_DEFERRED"}');return;}
   if(!admitted||busy){res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});
    res.end('{"error":"IAM_R1_NOT_ADMITTED"}');return;}
   return strict(req,res);
