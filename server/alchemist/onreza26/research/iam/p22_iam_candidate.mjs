@@ -17,7 +17,7 @@ import {createNormalPlane} from './normal_plane.mjs';
 import {isOrdinaryP22Request} from './p22_application.mjs';
 import {createPendingEnrollment} from './pending_enrollment.mjs';
 import {assertVirginTarget,assertVirginAuthority,prepareNativeFirstStart,assertGreenfieldTriggers,greenfieldReceipt,readGreenfieldReceipt,validateFirstActivationProof,readFirstActivation,reserveFirstActivation,completeFirstActivation,continueFirstActivation} from './greenfield_target.mjs';
-import {createStagingBackupConfig} from '../../adapters/backup_runtime.mjs';
+import {createStagingBackupConfig,createStagingMediaConfig} from '../../adapters/backup_runtime.mjs';
 import {parseOwnerSubjects} from '../../adapters/google_identity.mjs';
 import {secret} from '../../core/security.mjs';
 import {digest} from '../../core/contracts.mjs';
@@ -96,6 +96,7 @@ export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,do
   try{await check();return admitted&&!busy;}catch{admitted=false;return false;}
  }
  const http=async(req,res)=>{
+  if(backupDeferred&&req.url==='/_iam/r1/p22/admin/release-prepare'){res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end('{"error":"P22_STAGE2_DEFERRED"}');return;}
   if(!admitted||busy){res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end('{"error":"IAM_R1_NOT_ADMITTED"}');return;}
   return strict(req,res);
  };
@@ -123,13 +124,13 @@ export function createP22IamCandidate({mode,pool,expectedDatabase,scope,epoch,do
 // SQL-evidence gateway or PENDING/READY register. Preserve actual SQL
 // recovery quarantine, exact R1 proof and existing private backup machinery.
 export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,
- verifyStartup,runtime,applicationConfig,backupConfig,releaseBinding=null,normalPlane,privateControl,firstStartOperationId=null,staffAdmission=null,firstActivation=null}){
+ verifyStartup,runtime,applicationConfig,backupConfig,backupDeferred=false,releaseBinding=null,normalPlane,privateControl,firstStartOperationId=null,staffAdmission=null,firstActivation=null}){
  if(!pool||typeof pool.connect!=='function'||!id(expectedDatabase)||!id(scope)||!id(epoch)||
   !runtime||!Array.isArray(runtime.ownerSubjects)||!runtime.ownerSubjects.length||
-  !applicationConfig||!backupConfig||!privateControl||typeof normalPlane?.readiness!=='function'||
+  !applicationConfig||!privateControl||typeof normalPlane?.readiness!=='function'||
+  typeof backupDeferred!=='boolean'||(backupDeferred?(backupConfig!==null||verifyStartup!==null||!id(firstStartOperationId)||typeof releaseBinding?.readStartupBackup!=='function'):(!backupConfig||[verifyStartup,backupConfig.publishArchive,backupConfig.verifyArchive].some(f=>typeof f!=='function')))||
   [authority?.withCurrent,authority?.currentHead,authority?.assertGrant,authority?.admitEnrollment,
-   authority?.enrollmentDevice,authority?.offerEnrollment,
-   verifyStartup,backupConfig.publishArchive,backupConfig.verifyArchive].some(f=>typeof f!=='function'))
+   authority?.enrollmentDevice,authority?.offerEnrollment].some(f=>typeof f!=='function'))
   err('IAM_MVP_CANDIDATE_CONFIG');
  const clock=runtime.clock??(()=>Math.floor(Date.now()/1000));
  const actual=new PostgresRepository(pool,{expectedDatabase,clock});
@@ -141,7 +142,7 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
  if(releaseBinding!==null&&[releaseBinding.releaseDraft,releaseBinding.publishReleaseArchive,releaseBinding.readStartupBackup].some(f=>typeof f!=='function'))err('IAM_RELEASE_BINDING_REQUIRED');
  const strict=createStrictIamHandler({...runtime,clock,repository,
   rolePublication:null,mvpAuthority:authority,staffAdmission,
-  applicationConfig:{...applicationConfig,...(releaseBinding?{releasePrepare}: {})},enabled:true,adminEnabled:true});
+  applicationConfig:{...applicationConfig,...(releaseBinding&&!backupDeferred?{releasePrepare}:{releasePrepare:null})},enabled:true,adminEnabled:true});
  const policy=new AndroidBuildPolicy(runtime.buildPolicy);
  const catalog=new RenewableCatalogRepository(repository,{ownerSubjects:runtime.ownerSubjects,
   assertCurrentBuildPolicy:policy.assertCurrent.bind(policy),clock,
@@ -154,12 +155,13 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
   if(actor.product!=='MASTER'||!['OWNER','ADMIN'].includes(actor.role))err('BACKUP_DENIED');
   return actor;
  }
- const backup=new BackupService({...backupConfig,repository:actual,products:null,r1:{
+ const backup=backupDeferred?null:new BackupService({...backupConfig,repository:actual,products:null,r1:{
   mode:'CONTROLLED',scope,epoch,ownerSubjects:runtime.ownerSubjects,
   publishArchive:backupConfig.publishArchive,verifyArchive:backupConfig.verifyArchive,
   authorize:(claims,c)=>c?authorizeIn(c,claims):repository.transaction(db=>authorizeIn(db,claims))
  }});
  async function releasePrepare(claims,q){
+  if(backupDeferred)err('P22_STAGE2_DEFERRED');
   if(!releaseBinding||!admitted||busy)err('IAM_R1_NOT_ADMITTED');
   const claim=await releaseBinding.releaseDraft(q);
   const evidence=await backup.releaseArchive(claims,{claim,operationId:q.operationId,commitSha:q.commitSha});
@@ -188,7 +190,9 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
    },{readOnly:true,applyFailureInjection:false});
   }
   if(prepare)err('IAM_GREENFIELD_ADMISSION_REQUIRED');
-  // Future update/recovery still uses actual backup and read-only startup.
+  // A stage-1 process can only qualify its actual greenfield installation.
+  // Updates/recovery retain their real archive requirement, never fake PASS.
+  if(backupDeferred)err('P22_STAGE2_DEFERRED');
   return actual.transaction(async c=>{
    await verifySchemaTarget(c,expectedDatabase);await assertR1Inventory(c);
    const state=(await c.query("SELECT revision,recovery_status FROM p22_stage26.iam_security_state WHERE scope='global'")).rows;
@@ -237,6 +241,7 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
   return strict(req,res);
  };
  const backupOperation=async({bearer,action,body})=>{
+  if(backupDeferred)err('P22_STAGE2_DEFERRED');
   if(!admitted||busy)err('IAM_R1_BACKUP_NOT_ADMITTED');
   if(!['create','verify','restore-test','list'].includes(action))err('IAM_R1_BACKUP_ACTION_NOT_ADMITTED');
   const claims=codec.verify(bearer);
@@ -244,7 +249,7 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
  };
  // No live restore, migration, scheduler, public backup route or legacy
  // authority write. Reconciliation of quarantined recovery needs actual D1-P.
- return Object.freeze({http,readiness,admit,backupOperation,
+ return Object.freeze({http,readiness,admit,backupOperation,backupMode:backupDeferred?'DEFERRED':'ENABLED',
   activateFirstStart:async signal=>{
    if(!admitted||busy||firstActivation===null)return 'SKIP';
    // Read-only prerequisites may be polled; mutation errors terminate this
@@ -266,9 +271,10 @@ export function createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authori
 // no credentials or arbitrary module/URL are accepted from HTTP.
 export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfig,
  runtime,verifyStartup,publishArchive,verifyArchive,budget}){
+ const backupDeferred=env.P22_BACKUP==='disabled';
  if(env.P22_ENVIRONMENT!=='staging'||!authorityConfig||!runtime||
-  !env.P22_GOOGLE_WEB_AUDIENCE||
-  [verifyStartup,publishArchive,verifyArchive].some(f=>typeof f!=='function'))err('IAM_MVP_HOST_CONFIG');
+  !env.P22_GOOGLE_WEB_AUDIENCE||(!backupDeferred&&env.P22_BACKUP!=='enabled')||
+  (backupDeferred?[verifyStartup,publishArchive,verifyArchive].some(f=>f!==null):[verifyStartup,publishArchive,verifyArchive].some(f=>typeof f!=='function')))err('IAM_MVP_HOST_CONFIG');
  const {scope,epoch}=authorityConfig;
  const ownerSubjects=[...parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS)];
  if(ownerSubjects.length!==1||authorityConfig.documentId!=='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4')err('IAM_MVP_AUTHORITY_CONFIG');
@@ -372,7 +378,7 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
   return receipt;
  }
  const firstStart=env.P22_GREENFIELD_FIRST_START??null,firstCommit=env.P22_GREENFIELD_COMMIT_SHA??null;
- if(firstCommit!==null&&(!/^[a-f0-9]{40}$/.test(firstCommit)||!id(firstStart)))err('IAM_FIRST_ACTIVATION_CONFIG');
+ if((backupDeferred||firstCommit!==null)&&(!/^[a-f0-9]{40}$/.test(firstCommit)||!id(firstStart)))err('IAM_FIRST_ACTIVATION_CONFIG');
  const activationExpected={database:expectedDatabase,scope,epoch,targetRef:authorityConfig.effect.targetRef,
   startupOperationId:firstStart,commitSha:firstCommit,principal:authorityConfig.effect.principal};
  async function initialize(operationId,activation=null){
@@ -446,8 +452,8 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
   },
   open:normalPlane.open,reconcileOpen:normalPlane.reconcileOpen,readiness:normalPlane.readiness
  });
- const config=createStagingBackupConfig(env,{pool,budget});
- if(env.P22_BACKUP_PRIVATE_FOLDER_ID!=='1WwvrZWNmldIB6zQG67cVxdxH4B-_-_gc')err('IAM_MVP_BACKUP_DESTINATION');
+ const config=backupDeferred?createStagingMediaConfig(env,{pool}):createStagingBackupConfig(env,{pool,budget});
+ if(!backupDeferred&&env.P22_BACKUP_PRIVATE_FOLDER_ID!=='1WwvrZWNmldIB6zQG67cVxdxH4B-_-_gc')err('IAM_MVP_BACKUP_DESTINATION');
  const mediaKey=secret(env.P22_DRIVE_VAULT_KEY);
  const legacySessionKey=null; // greenfield: no historical token key is required
  const applicationConfig={store:config.sourceStore,mediaKey,
@@ -457,6 +463,6 @@ export function createHostedMvpRuntime(env,{pool,expectedDatabase,authorityConfi
  return createP22MvpCandidate({pool,expectedDatabase,scope,epoch,authority,verifyStartup,
   runtime:{...runtime,environment:env.P22_ENVIRONMENT,googleAudience:env.P22_GOOGLE_WEB_AUDIENCE,
    ownerSubjects,legacySessionKey,allowNew:true},
-  applicationConfig,backupConfig:{...config,publishArchive,verifyArchive},releaseBinding:effect,normalPlane,privateControl,
+  applicationConfig,backupDeferred,backupConfig:backupDeferred?null:{...config,publishArchive,verifyArchive},releaseBinding:effect,normalPlane,privateControl,
   firstStartOperationId:firstStart,staffAdmission,firstActivation});
 }

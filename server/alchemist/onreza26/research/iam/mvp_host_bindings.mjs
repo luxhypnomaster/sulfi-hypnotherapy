@@ -29,6 +29,8 @@ function validRef(r){
   Number.isSafeInteger(r.bytes)&&r.bytes>0&&r.bytes<=64*1024*1024&&sha(r.manifestHash);
 }
 export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
+ const deferred=env.P22_BACKUP==='disabled';
+ if(!deferred&&env.P22_BACKUP!=='enabled')fail('IAM_MVP_BACKUP_MODE_REQUIRED');
  const p=json(env,'P22_MVP_PROFILE_JSON');
  if(!exact(p,['version','database','scope','epoch','audience','endpoint','targetRef',
   'readerSubject','machineSubject','machineAudience','buildPolicy','ratePolicies','javaPath','classpath'])||
@@ -36,7 +38,7 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
   !id(p.targetRef)||!id(p.readerSubject)||!id(p.machineSubject)||p.readerSubject===p.machineSubject||
   typeof p.machineAudience!=='string'||!p.machineAudience||p.machineAudience.length>512||
   typeof p.endpoint!=='string'||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(p.endpoint)||
-  !isAbsolute(p.javaPath??'')||!isAbsolute(p.classpath??'')||env.P22_BACKUP_PRIVATE_FOLDER_ID!==folderId)
+  !isAbsolute(p.javaPath??'')||!isAbsolute(p.classpath??'')||!deferred&&env.P22_BACKUP_PRIVATE_FOLDER_ID!==folderId)
   fail('IAM_MVP_PROTECTED_CONFIG_REQUIRED');
  const ownerSubjects=[...parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS)];
  if(ownerSubjects.length!==1||ownerSubjects.includes(p.readerSubject)||ownerSubjects.includes(p.machineSubject))
@@ -78,9 +80,9 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
    fail('IAM_MVP_WORKLOAD_IDENTITY_DENIED');
   return token;
  }
- const config=createStagingBackupConfig(env,{pool});
+ const config=deferred?null:createStagingBackupConfig(env,{pool});
  const sessionKey=secret(env.P22_IAM_R1_SESSION_KEY),rateKey=secret(env.P22_IAM_R1_RATE_KEY);
- const keys=[sessionKey,rateKey,config.key,config.ledger.key,secret(env.P22_DRIVE_VAULT_KEY)];
+ const keys=[sessionKey,rateKey,secret(env.P22_DRIVE_VAULT_KEY),...(deferred?[]:[config.key,config.ledger.key])];
  if(keys.some((k,i)=>keys.slice(0,i).some(other=>other.equals(k))))fail('IAM_MVP_DISTINCT_KEYS_REQUIRED');
  // Same private destination, encrypted object format, ACL and byte-range
  // checks as D1-P. No write permission for the GAS7 reader.
@@ -145,5 +147,5 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
     // Trust actual transport peer, never unverified forwarded headers. A
     // shared ingress proxy conservatively shares its rate bucket.
     if(!isIP(peer??''))fail('IAM_TRUSTED_PEER_REQUIRED');return peer;
-   }},verifyStartup,publishArchive,verifyArchive};
+   }},verifyStartup:deferred?null:verifyStartup,publishArchive:deferred?null:publishArchive,verifyArchive:deferred?null:verifyArchive};
 }
