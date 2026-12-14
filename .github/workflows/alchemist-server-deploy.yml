@@ -74,6 +74,7 @@ jobs:
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
           GAS7_GATEWAY_APPROVAL: ${{ secrets.GAS7_GATEWAY_APPROVAL }}
+          GAS7_MVP_DEPLOY_APPROVAL: ${{ secrets.GAS7_MVP_DEPLOY_APPROVAL }}
           GAS7_ONREZA_READER_TOKEN: ${{ secrets.GAS7_ONREZA_READER_TOKEN }}
           P22_ONREZA_CONFIG_TOKEN: ${{ secrets.P22_ONREZA_CONFIG_TOKEN }}
           GATEWAY_GITHUB_TOKEN: ${{ github.token }}

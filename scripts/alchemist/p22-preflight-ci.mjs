@@ -1,3 +1,5 @@
+import {runtime,verifyRuntime} from './p22-execution-material.mjs';
+import {readSealedProfile} from './p22-sealed-profile.mjs';
 import {readFileSync,writeFileSync,mkdirSync,rmSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -9,7 +11,6 @@ import {sourceFingerprint,readInitialConfig} from '../../server/alchemist/coordi
 import {createReadTransport,diagnose} from './p22-preflight.mjs';
 const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const wait=n=>new Promise(r=>setTimeout(r,1000*n));
-const v11={sourceSha:'2b3554440d9092e90db0b96ab14d31a244af7bfb',version:11,fingerprint:'38fef4b31170cd6f7b72cd30c8fd5b42cf6bf4215fa656807c6e7cd9136685c4'};
 const registryId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4';
 const env=Object.fromEntries(['CLASPRC_JSON','GAS7_MVP_DEPLOY_APPROVAL','GAS7_GATEWAY_APPROVAL','GAS7_ONREZA_READER_TOKEN','P22_ONREZA_CONFIG_TOKEN','GOOGLE_WEB_CLIENT_ID'].map(k=>[k,process.env[k]]));
 for(const k of Object.keys(env))delete process.env[k];
@@ -32,7 +33,7 @@ async function inspectGoogle(){
   const get=async(url,params)=> (await client.request({method:'GET',url,params,retry:false})).data;
   try{
    verifyPinnedTarget(target,await get(api),identity.email);
-   const v=await get(api+'/content',{versionNumber:v11.version}),c=readInitialConfig(v.files);
+   const v=await get(api+'/content',{versionNumber:runtime.version}),c=readInitialConfig(v.files);
    const deployments=[];let pageToken,complete=false;const seen=new Set();
    for(let i=0;i<10;i++){
     const d=await get(api+'/deployments',{pageSize:50,...(pageToken?{pageToken}:{})});
@@ -40,12 +41,14 @@ async function inspectGoogle(){
     deployments.push(...d.deployments);pageToken=d.nextPageToken;
     if(!pageToken){complete=true;break}if(seen.has(pageToken))break;seen.add(pageToken);
    }
-   const live=deployments.filter(d=>d.deploymentConfig?.versionNumber===v11.version&&d.entryPoints?.some(e=>e.entryPointType==='WEB_APP'&&e.webApp?.entryPointConfig?.executeAs==='USER_DEPLOYING'&&e.webApp?.entryPointConfig?.access==='ANYONE_ANONYMOUS'));
+   const live=deployments.filter(d=>d.deploymentConfig?.versionNumber===runtime.version&&d.entryPoints?.some(e=>e.entryPointType==='WEB_APP'&&e.webApp?.entryPointConfig?.executeAs==='USER_DEPLOYING'&&e.webApp?.entryPointConfig?.access==='ANYONE_ANONYMOUS'));
    let old;try{old=JSON.parse(env.GAS7_MVP_DEPLOY_APPROVAL||'null')}catch{}
    const selected=old?.deploymentId?live.filter(d=>d.deploymentId===old.deploymentId):live;
    // Without a prior approved deployment ID, report matching immutable
    // version and unambiguous deployed web app, not an arbitrary endpoint.
-   out.activeRuntime=complete&&selected.length===1&&sourceFingerprint(v.files)===v11.fingerprint&&c?.sourceSha===v11.sourceSha&&c.ownerSubject===identity.sub?'V11_MATCH':'CONFLICT';
+   const head=await get(api+'/content');
+   try{verifyRuntime({version:selected[0]?.deploymentConfig?.versionNumber,sourceSha:c?.sourceSha,fingerprint:sourceFingerprint(v.files),headFingerprint:sourceFingerprint(head.files),provisioningDigest:c?.gas7ProvisioningDigest});out.activeRuntime=complete&&selected.length===1&&c.ownerSubject===identity.sub?'V12_MATCH':'CONFLICT'}catch{out.activeRuntime='CONFLICT'}
+   if(out.activeRuntime==='V12_MATCH'){try{out.sealedProvider=(await readSealedProfile({client,identity,initialConfig:c,approvalRaw:env.GAS7_MVP_DEPLOY_APPROVAL,readerToken:env.GAS7_ONREZA_READER_TOKEN})).provider}catch{/* explicitly unverified */}}
   }catch{out.activeRuntime='UNAVAILABLE'}
   try{const a=await readScriptAcl(client,target.scriptId,identity.email);out.scriptAcl=a.privateVerified===true&&a.ownerOnly===true?'MATCH':'CONFLICT'}catch{out.scriptAcl='UNAVAILABLE'}
   try{

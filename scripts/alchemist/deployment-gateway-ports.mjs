@@ -1,3 +1,4 @@
+import {rootDirectory} from './p22-execution-material.mjs';
 import {protectedGatewayError} from './deployment-gateway.mjs';
 // Trusted runner bindings for existing provider and GAS7 APIs.
 export function createOnrezaGatewayPorts({approval,request,protectedStatus,digest,clock=()=>Date.now()}){
@@ -5,7 +6,7 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
  const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
  const equal=(a,b)=>digest(a)===digest(b),uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v),hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
  const keys=['P22_MVP_PROFILE_JSON','P22_STAGE26_DATABASE_URL','P22_GREENFIELD_COMMIT_SHA','P22_GREENFIELD_FIRST_START'];
- check(exact(b,['projectId','environmentId','serviceId','sourceId','gitUrl','rootDirectory','sourceRef','origin'])&&[b.projectId,b.environmentId,b.serviceId,b.sourceId].every(uuid)&&b.projectId==='01a21334-6ca1-7504-b994-a3b2a35445d4'&&b.environmentId==='01a21334-6ca0-760d-ad58-0ae8114257f7'&&b.serviceId==='01a21334-6ca1-752c-ad19-2ace271bde70'&&['https://github.com/luxhypnomaster/sulfi-hypnotherapy','https://github.com/luxhypnomaster/sulfi-hypnotherapy.git'].includes(b.gitUrl)&&[p.releaseRef,p.releaseRef.slice(11)].includes(b.sourceRef)&&typeof b.rootDirectory==='string'&&b.origin==='https://protocol22-staging-protokol22.onreza.app','GATEWAY_PROVIDER_PIN_INVALID');
+ check(exact(b,['projectId','environmentId','serviceId','sourceId','gitUrl','rootDirectory','sourceRef','origin'])&&[b.projectId,b.environmentId,b.serviceId,b.sourceId].every(uuid)&&b.projectId==='01a21334-6ca1-7504-b994-a3b2a35445d4'&&b.environmentId==='01a21334-6ca0-760d-ad58-0ae8114257f7'&&b.serviceId==='01a21334-6ca1-752c-ad19-2ace271bde70'&&['https://github.com/luxhypnomaster/sulfi-hypnotherapy','https://github.com/luxhypnomaster/sulfi-hypnotherapy.git'].includes(b.gitUrl)&&[p.releaseRef,p.releaseRef.slice(11)].includes(b.sourceRef)&&rootDirectory(b.rootDirectory)&&b.origin==='https://protocol22-staging-protokol22.onreza.app','GATEWAY_PROVIDER_PIN_INVALID');
  check(exact(db,['databaseId','attachmentId','providerBranchId','connectionMode','uriDigest'])&&[db.databaseId,db.attachmentId].every(uuid)&&typeof db.providerBranchId==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(db.providerBranchId)&&db.connectionMode==='direct'&&hex(db.uriDigest),'GATEWAY_DATABASE_BINDING_INVALID');
  const path='/v1/projects/'+b.projectId+'/services/'+b.serviceId+'/config',query=path+'?environmentId='+b.environmentId;
  const note='deploy-gateway:'+p.operationId+':'+p.planDigest;let resolved=null;

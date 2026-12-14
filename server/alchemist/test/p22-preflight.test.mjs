@@ -48,7 +48,7 @@ async function preflightCases(api){
    return {status:200,text:async()=>JSON.stringify(value)};
   }
   const read=api.createReadTransport({fetcher,credentials:{reader:env.GAS7_ONREZA_READER_TOKEN,config:env.P22_ONREZA_CONFIG_TOKEN}});
-  return {env,calls,run:()=>api.diagnose({env,read,hash:()=>h(2),googleRead:async()=>({owner:'MATCH',ownerSubject:marker,activeRuntime:'V11_MATCH',scriptAcl:googlePartial?'UNAVAILABLE':'MATCH',registry:'MATCH'})})};
+  return {env,calls,run:()=>api.diagnose({env,read,hash:()=>h(2),googleRead:async()=>({owner:'MATCH',ownerSubject:marker,activeRuntime:'V12_MATCH',scriptAcl:googlePartial?'UNAVAILABLE':'MATCH',registry:'MATCH'})})};
  }
  const tests=[],test=(name,fn)=>tests.push({name,fn});
  test('full diagnostics without complete approval, no deployment authority',async()=>{const f=fixture(),v=await f.run();equal(v.material.approval,'MISSING');equal(v.checks.reader_previous.state,'PASS');equal(v.checks.config_previous.state,'PASS');equal(v.checks.config_database.connectionIdentity,'MATCH');equal(v.checks.config_database.isolation,'NOT_ATTESTED');equal(v.checks.config_database.sqlConnectivity,'NOT_RUN');equal(v.checks.config_grants.envWrite,true);equal(v.checks.reader_grants.envWrite,false);equal(v.decision,'HOLD');equal(v.checks.config_configuration.required.P22_STAGE26_DATABASE_URL,'MASKED');equal(v.checks.config_configuration.required.P22_MVP_PROFILE_JSON,'MISSING');assert(f.calls.every(c=>c.method==='GET'&&!c.hasBody));assert(!JSON.stringify(v).includes(marker)&&!JSON.stringify(v).includes(reader)&&!JSON.stringify(v).includes(config)&&!JSON.stringify(v).includes('fixture-db'));});
