@@ -78,6 +78,11 @@ try{
   if(![200,503].includes(r.status))fail('GATEWAY_READY_HTTP_UNKNOWN');
   const raw=await r.text();check(raw.length<=4096,'GATEWAY_READY_RESPONSE_INVALID');return {status:r.status,body:JSON.parse(raw)};
  };
+ const candidateRoot='https://api.github.com/repos/luxhypnomaster/sulfi-hypnotherapy';
+ const sourcePin=await gitRequest('GET',candidateRoot+'/contents/SOURCE_PIN.json?ref='+p.sourceSha);
+ check(sourcePin?.encoding==='base64'&&typeof sourcePin.content==='string','GATEWAY_P22_SOURCE_PIN_UNKNOWN');
+ const pin=JSON.parse(Buffer.from(sourcePin.content,'base64').toString('utf8'));
+ check(pin.sourceSHA===p.appSha&&pin.runtimeFiles&&typeof pin.runtimeFiles==='object'&&!Array.isArray(pin.runtimeFiles)&&Object.keys(pin.runtimeFiles).length>0,'GATEWAY_P22_SOURCE_PIN_CONFLICT');
  const approved={...a,gas7Broker};
  const result=await createProtectedRunner({approval:approved,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest,digest,runP22FirstInstall,wait,readAttempts:90,resumeHolder}).run();
  const evidence=join(temp,'alchemist-evidence');mkdirSync(evidence,{recursive:true,mode:0o700});

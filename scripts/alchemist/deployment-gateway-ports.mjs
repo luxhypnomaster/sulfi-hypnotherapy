@@ -68,13 +68,30 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
  const fail=c=>{throw Error(c)},check=(x,c)=>{if(!x)fail(c)},p=approval.plan,{planDigest,...material}=p;
  check(p.planDigest===digest(material)&&p.profileDigest===digest(approval.profile)&&p.server==='P22'&&p.mode==='FIRST_INSTALL','GATEWAY_PLAN_DIGEST_CONFLICT');
  const basic={targetRef:p.targetRef,planDigest:p.planDigest,holder};
+ function qualifyEvidence(){
+  const q=approval.preflightQualification,e=q?.evidence;
+  check(e&&q?.version===1&&q.evidenceDigest===digest(e)&&e.kind==='OWNER_CUSTODY_P22_PREFLIGHT_V1'&&e.planDigest===p.planDigest&&
+   digest(e.provider)===digest(approval.provider)&&digest(e.previous)===digest(p.previous)&&digest(e.databaseBinding)===digest(approval.databaseBinding)&&
+   e.drainEvidenceRef===p.drainEvidenceRef&&e.promotionEvidenceRef===p.promotionEvidenceRef&&e.cutoverEvidenceRef===p.cutoverEvidenceRef&&
+   e.deliveryEvidenceRef===p.deliveryEvidenceRef&&e.installationAuthorizationRef===p.installationAuthorizationRef&&
+   e.priorWriterFenced===true&&e.isolatedDatabaseAuthorized===true&&e.exclusiveServingWriter===true&&e.nativeAutoRetained===true&&
+   Number.isSafeInteger(e.observedAt)&&e.observedAt<=clock()&&Number.isSafeInteger(e.validUntil)&&e.validUntil>clock()&&e.validUntil<=p.validUntil,
+   'GATEWAY_PROTECTED_PREFLIGHT_EVIDENCE_REQUIRED');
+ }
  const status=async()=>{const s=await gas7.control('gas7.gatewayStatus',basic);check(s?.planDigest===p.planDigest&&s.identityDigest===p.identityDigest&&['PREPARING','INSTALLED'].includes(s.state),'GATEWAY_PROTECTED_STATE_UNKNOWN');return s};
  const env=createOnrezaGatewayPorts({approval,request:providerRequest,protectedStatus:status,digest,clock});
  const journal={
   async withExclusive(target,fn){
    check(target===p.targetRef,'GATEWAY_LEASE_DENIED');
    const v=await gas7.control('gas7.gatewayOpen',{targetRef:target,plan:p,profile:approval.profile,holder,resumeHolder});check(v?.state==='OPEN'&&v.planDigest===p.planDigest,'GATEWAY_LEASE_DENIED');
-   try{return await fn()}finally{const r=await gas7.control('gas7.gatewayClose',basic);check(r?.state==='CLOSED','GATEWAY_LEASE_CLOSE_UNKNOWN')}
+   try{
+    const s=await status();
+    if(s.state!=='INSTALLED'){
+     qualifyEvidence();
+     if(!s.journal?.stages?.CONFIGURE){const values=await env.readEnvironment();if(Object.values(values).some(v=>v===null))await env.assertNoIndependentAuto();}
+    }
+    return await fn();
+   }finally{const r=await gas7.control('gas7.gatewayClose',basic);check(r?.state==='CLOSED','GATEWAY_LEASE_CLOSE_UNKNOWN')}
   },
   async read(k){check(k.planDigest===p.planDigest,'GATEWAY_CHECKPOINT_CONFLICT');return (await status()).journal},
   async compareAndSet(k,expected,next){check(k.planDigest===p.planDigest,'GATEWAY_CHECKPOINT_CONFLICT');const r=await gas7.control('gas7.gatewayCheckpoint',{...basic,expected,next});return r?.state==='SAVED'&&digest(r.journal)===digest(next)}
@@ -88,7 +105,7 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
  const custody={async inspect(){
   const s=await status();
   if(s.state==='INSTALLED')return {...p,authorized:true,credentialsVerified:true,providerBindingVerified:true,identityDigest:s.identityDigest,currentAuthorityDigest:s.currentAuthorityDigest,installedOperationId:s.installedOperationId,durableReceipt:s.receipt};
-  await env.resolveMaterial();
+  qualifyEvidence();await env.resolveMaterial();
   check(s.currentAuthorityDigest===p.authorityDigest,'GATEWAY_AUTHORITY_CONFLICT');
   // Explicit protected evidence references, actual prior provider and floor
   // checked in GAS7. Hosted workload identity verified by P22 startup.
