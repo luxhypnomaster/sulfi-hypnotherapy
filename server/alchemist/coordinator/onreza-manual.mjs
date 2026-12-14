@@ -2,6 +2,54 @@
 // Pinned API: ONREZA/nrz-cli 8b998cba38c3690d53511026e1a90f2148946e00 api/openapi.json.
 // Trusted private configuration; the caller must persist the exact intent/claim
 // and use the real IAM OWNER verifier and effect fence. Never accept these from JSON.
+// Inventory-only compatibility. The 32-hex value is opaque history, NEVER
+// a commit pin. Do not reuse this predicate in delivery/receipt validators.
+export function onrezaHistoricalCancelled(row){
+  return row?.status==='CANCELLED'&&row.isActive===false&&row.isPreview===false&&
+    typeof row.commitSha==='string'&&/^[0-9a-f]{32}$/.test(row.commitSha);
+}
+export function onrezaHistoricalUnreferenced({row,detail,scope,serving,releases,pinned=[],operations=[]}){
+  const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
+  if(!onrezaHistoricalCancelled(row)||!onrezaHistoricalCancelled(detail)||!uuid(row.id)||
+    detail.id!==row.id||detail.commitSha!==row.commitSha||
+    ![scope.projectId,scope.environmentId,scope.serviceId].every(uuid)||
+    detail.projectId!==scope.projectId||detail.environmentId!==scope.environmentId||detail.serviceId!==scope.serviceId||
+    ['projectId','environmentId','serviceId'].some(k=>Object.prototype.hasOwnProperty.call(row,k)&&row[k]!==detail[k])||
+    !(detail.correlationId===null||uuid(detail.correlationId))||
+    operations.some(x=>x!=null&&!uuid(x))||
+    detail.correlationId!==null&&operations.includes(detail.correlationId))return false;
+  // Serving schema includes member metadata (not just the top-level observed
+  // deployment). Reject any exact reference to the opaque row/id in that tree.
+  const refs=new Set([row.id,row.commitSha]);
+  function contains(v){
+    if(typeof v==='string')return refs.has(v);
+    if(Array.isArray(v))return v.some(contains);
+    if(v&&typeof v==='object')return Object.values(v).some(contains);
+    return false;
+  }
+  if(!serving||serving.environmentId!==scope.environmentId||!serving.desired||!serving.observed||
+    !Object.prototype.hasOwnProperty.call(serving.observed,'members')||
+    contains(serving)||contains(pinned)||
+    detail.correlationId!==null&&(detail.correlationId===serving.desired.operationId||
+      detail.correlationId===serving.desired.pendingReason?.operationId))return false;
+  // The documented limit=100 response must be complete on BOTH release and
+  // composition cursors. No silent truncation or ignoring retained history.
+  if(!Array.isArray(releases?.releases)||releases.releases.length>100||
+    !Array.isArray(releases.compositions)||releases.compositions.length>100||
+    releases.nextCursor!==null||releases.nextCompositionCursor!==null)return false;
+  const ids=new Set();
+  for(const r of releases.releases){
+    if(!uuid(r?.releaseId)||!uuid(r.deploymentId)||ids.has(r.releaseId))return false;
+    ids.add(r.releaseId);
+  }
+  for(const c of releases.compositions){
+    if(!uuid(c?.compositionId)||ids.has(c.compositionId)||!Array.isArray(c.components)||c.components.length>1000)return false;
+    ids.add(c.compositionId);
+    if(c.components.some(x=>!uuid(x?.serviceId)||!uuid(x.deploymentId)||!uuid(x.runtimeReleaseId)))return false;
+  }
+  return !contains(releases);
+}
+
 export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,admitEffect,clock=()=>Date.now()}){
   const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
   const uuid7=x=>uuid(x)&&x[14]==='7'&&/[89ab]/.test(x[19]);
@@ -33,17 +81,18 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     try{return {status,value:JSON.parse(raw)};}catch{fail('ONREZA_RESPONSE_UNKNOWN');}
   }
   const envPath='/v1/environments/'+p.environmentId;
-  function serving(){
+  function servingSnapshot(){
     const v=call('get',envPath+'/serving',undefined,'read').value,d=v?.desired,o=v?.observed;
     if(v?.environmentId!==p.environmentId||!d||!o||!gen(d.generation)||
        typeof d.phase!=='string'||typeof d.activeEverywhere!=='boolean'||typeof o.known!=='boolean'||
        !(d.operationId===null||uuid(d.operationId))||!(d.releaseId===null||uuid(d.releaseId))||
        !(o.releaseId===null||uuid(o.releaseId))||!(o.deploymentId===null||uuid(o.deploymentId)))fail('ONREZA_SERVING_UNKNOWN');
-    return {observedAt:clock(),generation:d.generation,operationId:d.operationId,
+    return {raw:v,view:{observedAt:clock(),generation:d.generation,operationId:d.operationId,
       desiredReleaseId:d.releaseId,observedReleaseId:o.releaseId,deploymentId:o.deploymentId,
       phase:d.phase,known:o.known,activeEverywhere:d.activeEverywhere,
-      converged:o.known&&d.activeEverywhere&&uuid(d.releaseId)&&d.releaseId===o.releaseId};
+      converged:o.known&&d.activeEverywhere&&uuid(d.releaseId)&&d.releaseId===o.releaseId}};
   }
+  function serving(){return servingSnapshot().view}
   function checkService(single){
     const v=call('get','/v1/projects/'+p.projectId+'/services',undefined,'read').value;
     if(!Array.isArray(v?.services))fail('ONREZA_SERVICE_UNKNOWN');
@@ -59,10 +108,10 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
   // is UNKNOWN, never permission to send. This is not a webhook lock.
   const building=new Set(['PENDING','QUEUED','BUILDING','UPLOADING','INGESTING','SMOKE_TESTING']);
   const settled=new Set(['SKIPPED','LIVE','STOPPED','FAILED','CANCELLED']);
-  function assertDeliveryIdle({commitSha=null,environmentWide=false,expectedGeneration}){
+  function assertDeliveryIdle({commitSha=null,environmentWide=false,expectedGeneration,operationId=null,startupOperationId=null,previousDeploymentId=null}){
     if(commitSha!==null&&!sha(commitSha)||!gen(expectedGeneration))fail('ONREZA_DELIVERY_UNKNOWN');
     checkService(environmentWide);
-    const before=serving();
+    const initial=servingSnapshot(),before=initial.view;
     if(!before.known||before.generation!==expectedGeneration)fail('ONREZA_DELIVERY_UNKNOWN');
     if(!before.converged){
       // A nonconverged desired release is not proof of failure. Only an
@@ -75,7 +124,9 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
         !['FAILED','CANCELLED'].includes(deploymentRead(matches[0].deploymentId).status))fail('ONREZA_DELIVERY_UNKNOWN');
     }
     const seen=new Set(),limit=100;
-    let offset=0,total=null;
+    let offset=0,total=null,historyReleases=null;const history=[];
+    const pins=[p.approvedCommitSha,p.recoveryDeploymentId,p.recoveryReleaseId,p.recoveryCommitSha,previousDeploymentId,commitSha];
+    const ops=[operationId,startupOperationId];
     for(let page=0;page<10;page++){
       const v=call('get','/v1/deployments/project/'+p.projectId+'?limit='+limit+'&offset='+offset+'&isPreview=false',undefined,'read').value;
       if(!Array.isArray(v?.deployments)||!Number.isSafeInteger(v.total)||v.total<0||
@@ -85,9 +136,15 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
       total=v.total;
       for(const row of v.deployments){
         if(!uuid(row?.id)||seen.has(row.id)||row.isPreview!==false||
-          !sha(row.commitSha)||typeof row.isActive!=='boolean'||
+          (!sha(row.commitSha)&&!onrezaHistoricalCancelled(row))||typeof row.isActive!=='boolean'||
           !building.has(row.status)&&!settled.has(row.status))fail('ONREZA_DELIVERY_UNKNOWN');
         seen.add(row.id);
+        if(!sha(row.commitSha)){
+          const detail=call('get','/v1/deployments/'+row.id,undefined,'read').value;
+          if(historyReleases===null)historyReleases=call('get',envPath+'/releases?limit=100',undefined,'read').value;
+          if(!onrezaHistoricalUnreferenced({row,detail,scope:p,serving:initial.raw,releases:historyReleases,pinned:pins,operations:ops}))fail('ONREZA_DELIVERY_UNKNOWN');
+          history.push({row,detail});continue;
+        }
         const pending=building.has(row.status),sameLive=commitSha!==null&&
           row.commitSha===commitSha&&row.status==='LIVE'&&row.isActive;
         if(!pending&&!sameLive)continue;
@@ -105,7 +162,17 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
       offset+=v.deployments.length;
       if(offset===total)break;
     }
-    const after=serving();
+    const final=servingSnapshot(),after=final.view;
+    if(history.length){
+      const releases=call('get',envPath+'/releases?limit=100',undefined,'read').value;
+      if(JSON.stringify(releases)!==JSON.stringify(historyReleases))fail('ONREZA_DELIVERY_UNKNOWN');
+      for(const {row,detail} of history){
+        const d=call('get','/v1/deployments/'+row.id,undefined,'read').value;
+        if(d?.correlationId!==detail.correlationId||!onrezaHistoricalUnreferenced({row,detail:d,scope:p,serving:final.raw,releases,pinned:pins,operations:ops}))fail('ONREZA_DELIVERY_UNKNOWN');
+      }
+      const stable=servingSnapshot();
+      if(JSON.stringify(stable.raw)!==JSON.stringify(final.raw))fail('ONREZA_DELIVERY_UNKNOWN');
+    }
     if(total!==offset||JSON.stringify({...before,observedAt:0})!==JSON.stringify({...after,observedAt:0}))
       fail('ONREZA_DELIVERY_UNKNOWN');
     return after;
@@ -156,7 +223,7 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     if(update&&(s.generation!==approvedUpdate.previous.generation||
        s.deploymentId!==approvedUpdate.previous.deploymentId||servingCommit(s)!==approvedUpdate.previous.commitSha||
        commitSha===approvedUpdate.previous.commitSha))fail('ONREZA_UPDATE_PREDECESSOR_CHANGED');
-    const idle=assertDeliveryIdle({commitSha:update?commitSha:null,environmentWide:restore,expectedGeneration:s.generation});
+    const idle=assertDeliveryIdle({commitSha:update?commitSha:null,environmentWide:restore,expectedGeneration:s.generation,operationId:requestId,previousDeploymentId:approvedUpdate?.previous?.deploymentId??null});
     if(restore&&idle.converged&&idle.observedReleaseId===releaseId)fail('ONREZA_DELIVERY_ALREADY_LIVE');
     return Object.freeze({action,requestId,projectId:p.projectId,environmentId:p.environmentId,
       serviceId:p.serviceId,expectedGeneration:s.generation,commitSha,releaseId});
@@ -188,7 +255,7 @@ export function createOnrezaManualControl({UrlFetchApp,profile,readCredential,ad
     // A delayed external webhook still requires qualified coordination;
     // a list snapshot by itself is not evidence that such a race is impossible.
     const idle=assertDeliveryIdle({commitSha:update?intent.commitSha:null,environmentWide:restore,
-      expectedGeneration:intent.expectedGeneration});
+      expectedGeneration:intent.expectedGeneration,operationId:intent.requestId});
     if(restore&&idle.converged&&idle.observedReleaseId===intent.releaseId)fail('ONREZA_DELIVERY_ALREADY_LIVE');
     // Exactly one native POST. No retry after any ambiguous result.
     let r;

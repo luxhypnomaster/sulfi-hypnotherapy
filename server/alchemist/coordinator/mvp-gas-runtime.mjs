@@ -385,7 +385,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     const old=deliveryInspector.inspectDelivery(pin.previous.deploymentId,pin.previous.commitSha);
     if(!confirmServing(old,pin.previous))fail('DEPLOY_PREVIOUS_RELEASE_CHANGED');
     deliveryInspector.inspectRetainedRelease(pin.previous);
-    deliveryInspector.assertDeliveryIdle({commitSha:pin.commitSha,expectedGeneration:pin.previous.generation});
+    deliveryInspector.assertDeliveryIdle({commitSha:pin.commitSha,expectedGeneration:pin.previous.generation,operationId:pin.operationId,startupOperationId:pin.startupOperationId??null,previousDeploymentId:pin.previous.deploymentId});
   }
   function preparationStatus(q,credential){
     return authority.withCurrent(current=>{
@@ -428,7 +428,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       if(!confirmServing(old,pin.previous))fail('DEPLOY_PREVIOUS_RELEASE_CHANGED');
       // For the primary automatic route this claim is obtained BEFORE the
       // approved ref promotion that triggers the provider. No provider POST.
-      deliveryInspector.assertDeliveryIdle({commitSha:pin.commitSha,expectedGeneration:pin.previous.generation});
+      deliveryInspector.assertDeliveryIdle({commitSha:pin.commitSha,expectedGeneration:pin.previous.generation,operationId:pin.operationId,startupOperationId:pin.startupOperationId??null,previousDeploymentId:pin.previous.deploymentId});
       return effect.claim(current,{operationId:pin.operationId,kind:'DEPLOY',principal:pin.principal,binding:q.binding});
     });
   }

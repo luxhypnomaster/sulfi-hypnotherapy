@@ -1,3 +1,4 @@
+import {onrezaHistoricalCancelled,onrezaHistoricalUnreferenced} from '../../server/alchemist/coordinator/onreza-manual.mjs';
 import {runtime,rootDirectory,verifyProvider} from './p22-execution-material.mjs';
 // P22-PREFLIGHT: fixed target, GET-only diagnostics, no deployment authority.
 function preflightModule(){
@@ -26,7 +27,7 @@ function preflightModule(){
  const releasePath='/v1/environments/'+target.environmentId+'/releases';
  const listPath='/v1/kaiki/databases/?projectId='+target.projectId;
  function approvedPath(path){
-  if([configPath,servicesPath,projectPath,servingPath,releasePath,listPath,'/v1/workspaces/?limit=100'].includes(path))return true;
+  if([configPath,servicesPath,projectPath,servingPath,releasePath,releasePath+'?limit=100',listPath,'/v1/workspaces/?limit=100'].includes(path))return true;
   if(path.startsWith('/v1/deployments/project/'+target.projectId+'?limit=100&offset=')&&/^[0-9]{1,4}&isPreview=false$/.test(path.split('offset=')[1]))return true;
   const d=path.match(/^\/v1\/deployments\/([^/]+)$/);if(d)return uuid(d[1]);
   const b=path.match(/^\/v1\/kaiki\/databases\/([^/]+)(?:\/branches\/([A-Za-z0-9_-]{1,180})\/connection)?$/);return !!b&&uuid(b[1]);
@@ -61,14 +62,21 @@ function preflightModule(){
  function exactDeployment(d,id){
   assert(d?.id===id&&d.projectId===target.projectId&&d.environmentId===target.environmentId&&d.serviceId===target.serviceId&&d.isPreview===false&&sha(d.commitSha)&&typeof d.isActive==='boolean'&&typeof d.status==='string','DEPLOYMENT_SCOPE_CONFLICT');return d;
  }
- async function idle(read,kind,before){
+ async function idle(read,kind,before,initial,approval){
   const building=new Set(['PENDING','QUEUED','BUILDING','UPLOADING','INGESTING','SMOKE_TESTING']),settled=new Set(['SKIPPED','LIVE','STOPPED','FAILED','CANCELLED']);
-  let offset=0,total=null;const seen=new Set();
+  let offset=0,total=null,historyReleases=null;const seen=new Set(),history=[];
+  const pins=[target.previous,target.p22Sha,target.appSha,approval?.plan?.previous,approval?.preflightQualification?.evidence?.previous];
+  const ops=[approval?.plan?.operationId??approval?.intent?.operationId??null,approval?.plan?.startupOperationId??approval?.intent?.startupOperationId??null];
   for(let page=0;page<10;page++){
    const v=await read(kind,'/v1/deployments/project/'+target.projectId+'?limit=100&offset='+offset+'&isPreview=false');
    assert(Array.isArray(v?.deployments)&&Number.isSafeInteger(v.total)&&v.total>=0&&v.total<=1000&&(total===null||v.total===total)&&v.deployments.length<=100&&offset+v.deployments.length<=v.total&&(offset===v.total||v.deployments.length>0),'INVENTORY_INCOMPLETE');total=v.total;
    for(const r of v.deployments){
-    assert(uuid(r?.id)&&!seen.has(r.id)&&r.isPreview===false&&sha(r.commitSha)&&typeof r.isActive==='boolean'&&(building.has(r.status)||settled.has(r.status)),'INVENTORY_UNKNOWN');seen.add(r.id);
+    assert(uuid(r?.id)&&!seen.has(r.id)&&r.isPreview===false&&(sha(r.commitSha)||onrezaHistoricalCancelled(r))&&typeof r.isActive==='boolean'&&(building.has(r.status)||settled.has(r.status)),'INVENTORY_UNKNOWN');seen.add(r.id);
+    if(!sha(r.commitSha)){
+     const detail=await read(kind,'/v1/deployments/'+r.id);
+     if(historyReleases===null)historyReleases=await read(kind,releasePath+'?limit=100');
+     assert(onrezaHistoricalUnreferenced({row:r,detail,scope:target,serving:initial,releases:historyReleases,pinned:pins,operations:ops}),'INVENTORY_UNKNOWN');history.push({row:r,detail});continue;
+    }
     if(!building.has(r.status)&&!(r.commitSha===target.p22Sha&&r.status==='LIVE'&&r.isActive))continue;
     const d=await read(kind,'/v1/deployments/'+r.id);
     assert(d?.id===r.id&&d.projectId===target.projectId&&uuid(d.environmentId)&&uuid(d.serviceId)&&d.isPreview===false&&d.commitSha===r.commitSha&&d.status===r.status&&d.isActive===r.isActive,'INVENTORY_CHANGED');
@@ -76,7 +84,13 @@ function preflightModule(){
    }
    offset+=v.deployments.length;if(offset===total)break;
   }
-  assert(total===offset&&same(before,servingCheck(await read(kind,servingPath))),'SERVING_CHANGED_DURING_READ');
+  const final=await read(kind,servingPath);
+  assert(total===offset&&same(before,servingCheck(final)),'SERVING_CHANGED_DURING_READ');
+  if(history.length){
+   const releases=await read(kind,releasePath+'?limit=100');assert(same(releases,historyReleases),'INVENTORY_CHANGED');
+   for(const {row,detail} of history){const d=await read(kind,'/v1/deployments/'+row.id);assert(d?.correlationId===detail.correlationId&&onrezaHistoricalUnreferenced({row,detail:d,scope:target,serving:final,releases,pinned:pins,operations:ops}),'INVENTORY_CHANGED');}
+   assert(same(final,await read(kind,servingPath)),'SERVING_CHANGED_DURING_READ');
+  }
  }
  function configCheck(v,sourceId,approval,ownerSubject){
   const c=v?.context,e=c?.environment;assert(c?.productId===target.projectId&&c.serviceId===target.serviceId&&uuid(c.sourceId)&&(!sourceId||sourceId===c.sourceId)&&e?.productEnvironmentId===target.environmentId&&e.productId===target.projectId&&gen(c.workspaceBindingGeneration)&&gen(e.workspaceBindingGeneration)&&Array.isArray(v.effective)&&Array.isArray(v.variables),'CONFIG_SCOPE_CONFLICT');
@@ -144,7 +158,7 @@ function preflightModule(){
    await run(kind+'_service',async()=>{const s=serviceCheck(await read(kind,servicesPath),sealedProvider);if(sourceId!==null)assert(s.sourceId===sourceId,'SERVICE_SOURCE_CONFLICT');sourceId=s.sourceId;if(a?.provider?.sourceId!==undefined)assert(a.provider.sourceId===sourceId,'SERVICE_APPROVAL_CONFLICT');kindSource=s.sourceId;return {source:'MATCH',root:'REPOSITORY_ROOT',sealedBinding:sealedProvider?'MATCH':'UNVERIFIED'}});
    await run(kind+'_auto',async()=>{const v=await read(kind,projectPath);assert((v?.id===target.projectId||v?.productId===target.projectId)&&uuid(v.workspaceId)&&v.autoDeployEnabled===true,'AUTO_OR_PROJECT_CONFLICT');if(workspaceId!==null)assert(workspaceId===v.workspaceId,'WORKSPACE_CONFLICT');workspaceId=v.workspaceId;return {nativeAuto:'ENABLED'}});
    await run(kind+'_grants',async()=>{const v=await read(kind,'/v1/workspaces/?limit=100');assert(workspaceId&&Array.isArray(v?.workspaces)&&v.hasMore===false,'GRANT_METADATA_UNKNOWN');const rows=v.workspaces.filter(x=>x.id===workspaceId);assert(rows.length===1&&Array.isArray(rows[0].permissions)&&rows[0].permissions.every(x=>typeof x==='string'),'GRANT_METADATA_UNKNOWN');const p=rows[0].permissions;return {scopeMetadata:'AVAILABLE',projectsRead:p.includes('projects.read'),deploymentsRead:p.includes('deployments.read'),envRead:p.includes('env.read'),envWrite:p.includes('env.write'),serviceWriteProbe:'NOT_RUN'}});
-   await run(kind+'_previous',async()=>{const s=servingCheck(await read(kind,servingPath));assert(s.converged&&s.generation===target.previous.generation&&s.deploymentId===target.previous.deploymentId&&s.releaseId===target.previous.releaseId,'PREVIOUS_SERVING_CONFLICT');const d=exactDeployment(await read(kind,'/v1/deployments/'+s.deploymentId),s.deploymentId);assert(d.status==='LIVE'&&d.isActive&&d.commitSha===target.previous.commitSha,'PREVIOUS_DEPLOYMENT_CONFLICT');const r=await read(kind,releasePath),rows=r?.releases?.filter(x=>x.releaseId===s.releaseId);assert(rows?.length===1&&rows[0].deploymentId===s.deploymentId&&['SHA256','BLAKE3'].includes(rows[0].contentDigest?.algorithm)&&/^[a-f0-9]{64}$/.test(rows[0].contentDigest?.value||''),'RETAINED_RELEASE_UNKNOWN');await idle(read,kind,s);return {previousLive:'MATCH',retainedRelease:'MATCH',inventory:'IDLE_SNAPSHOT',exclusiveWriter:'NOT_ATTESTED'}});
+   await run(kind+'_previous',async()=>{const initial=await read(kind,servingPath),s=servingCheck(initial);assert(s.converged&&s.generation===target.previous.generation&&s.deploymentId===target.previous.deploymentId&&s.releaseId===target.previous.releaseId,'PREVIOUS_SERVING_CONFLICT');const d=exactDeployment(await read(kind,'/v1/deployments/'+s.deploymentId),s.deploymentId);assert(d.status==='LIVE'&&d.isActive&&d.commitSha===target.previous.commitSha,'PREVIOUS_DEPLOYMENT_CONFLICT');const r=await read(kind,releasePath),rows=r?.releases?.filter(x=>x.releaseId===s.releaseId);assert(rows?.length===1&&rows[0].deploymentId===s.deploymentId&&['SHA256','BLAKE3'].includes(rows[0].contentDigest?.algorithm)&&/^[a-f0-9]{64}$/.test(rows[0].contentDigest?.value||''),'RETAINED_RELEASE_UNKNOWN');await idle(read,kind,s,initial,a);return {previousLive:'MATCH',retainedRelease:'MATCH',inventory:'IDLE_SNAPSHOT',exclusiveWriter:'NOT_ATTESTED'}});
    await run(kind+'_configuration',async()=>{assert(kindSource!==null,'SOURCE_NOT_VERIFIED');return configCheck(await read(kind,configPath),kindSource,a,ownerSubject)});
    await run(kind+'_database',async()=>{assert(kindSource!==null,'SOURCE_NOT_VERIFIED');return database(read,kind,a,hash)});
   }
