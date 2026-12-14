@@ -33,7 +33,11 @@ function gatewayModule(){
   if(p.mode!=='FIRST_INSTALL')check(['backupDigest','drainEvidenceRef','rollbackEvidenceRef'].every(k=>s[k]===p[k]),'GATEWAY_BACKUP_CONFLICT');
   if(p.mode==='RECOVERY'||p.server==='P22'&&p.mode==='REDEPLOY')check(s.recoveryEvidenceRef===p.recoveryEvidenceRef&&s.recoveryAuthorized===true,'GATEWAY_RECOVERY_CONFLICT');
   if(p.server==='P22')check(s.providerBindingVerified===true&&s.appSha===p.appSha&&s.releaseRef===p.releaseRef&&eq(s.previous,p.previous),'GATEWAY_PROVIDER_CONFLICT');
-  if(p.server==='P22'&&p.mode==='FIRST_INSTALL')check(s.previousWriterFenced===true&&s.databaseVerified===true&&s.virginAuthority===true&&s.startupOperationId===p.startupOperationId&&(s.installedOperationId===null||s.installedOperationId===p.operationId),'GATEWAY_GREENFIELD_QUALIFICATION_REQUIRED');
+  if(p.server==='P22'&&p.mode==='FIRST_INSTALL'){
+   const r=s.durableReceipt;
+   if(r!==undefined&&r!==null)check(r.planDigest===p.planDigest&&r.outcome==='PASS'&&validClaim(p,r.claim)&&r.authorityDigest===p.authorityDigest&&r.startup?.operationId===p.startupOperationId&&r.startup?.parentOperationId===p.operationId&&r.startup?.receiptId===p.startupOperationId&&r.startup?.outcome==='SETTLED'&&r.delivery?.commitSha===p.sourceSha&&s.installedOperationId===p.operationId,'GATEWAY_DURABLE_RECEIPT_CONFLICT');
+   else check(s.previousWriterFenced===true&&s.databaseVerified===true&&s.virginAuthority===true&&s.startupOperationId===p.startupOperationId&&(s.installedOperationId===null||s.installedOperationId===p.operationId),'GATEWAY_GREENFIELD_QUALIFICATION_REQUIRED');
+  }
   return s;
  }
  function greenfieldAdmission(p){
@@ -117,7 +121,7 @@ function gatewayModule(){
   }
   async function delivery(p){const e=await provider.readDelivery(p);if(e?.state==='PENDING')return {state:'PENDING'};check(e?.state==='COMPLETE','GATEWAY_DELIVERY_UNKNOWN');return {state:'COMPLETE',e,settlement:greenfieldSettlement(p,e)};}
   return Object.freeze({stages:firstStages,mutating:firstWrites,qualify:q,
-   async read(stage,p){const s=await q(p);switch(stage){
+   async read(stage,p){const s=await q(p);if(s.durableReceipt&&stage!=='READY')return 'COMPLETE';switch(stage){
     case 'CONFIGURE':return configuration.read(p);
     case 'ADMISSION':return records.admission(p);
     case 'CLAIM':return (await claimStatus(p,s)).state;
@@ -125,10 +129,10 @@ function gatewayModule(){
     case 'DELIVERY':return (await delivery(p)).state;
     case 'SETTLEMENT':{const d=await delivery(p);return d.state==='COMPLETE'?records.settlement(p,d.e):d.state;}
     case 'FINISH':{const c=await claimStatus(p,s),d=await delivery(p);if(d.state!=='COMPLETE')return d.state;check(c.state==='COMPLETE','GATEWAY_CLAIM_REQUIRED');if(c.terminal){check(c.receiptId===d.settlement.receiptId&&s.installedOperationId===p.operationId,'GATEWAY_FINISH_CONFLICT');return 'COMPLETE';}return 'MISSING';}
-    case 'READY':{const v=await provider.readReady(p);if(v?.state==='PENDING')return 'PENDING';check(v?.state==='COMPLETE'&&v.ready===true&&v.commitSha===p.sourceSha&&v.authorityDigest===p.authorityDigest&&v.activationComplete===true&&v.authorizedChecks===true&&v.physicalDeviceChecks===false,'GATEWAY_READINESS_UNCONFIRMED');return 'COMPLETE';}
+    case 'READY':{const v=await provider.readReady(p);if(v?.state==='PENDING')return 'PENDING';check(v?.state==='COMPLETE'&&v.ready===true&&v.commitSha===p.sourceSha&&v.authorityDigest===(s.durableReceipt?s.currentAuthorityDigest:p.authorityDigest)&&v.activationComplete===true&&v.authorizedChecks===true&&v.physicalDeviceChecks===false,'GATEWAY_READINESS_UNCONFIRMED');return 'COMPLETE';}
     default:fail('GATEWAY_STAGE_INVALID');
    }},
-   async effect(stage,p){const s=await q(p);switch(stage){
+   async effect(stage,p){const s=await q(p);check(!s.durableReceipt,'GATEWAY_ALREADY_INSTALLED');switch(stage){
     case 'CONFIGURE':return configuration.write(p);
     case 'ADMISSION':return records.putAdmission(p);
     case 'CLAIM':{check(s.effectIdle===true&&s.installedOperationId===null&&s.previousLive===true&&s.providerIdle===true&&p.validUntil>clock()&&await records.admission(p)==='COMPLETE'&&await git.readRef(p)===p.previous.commitSha,'GATEWAY_CLAIM_PRECONDITION');check(validClaim(p,await gas.claim(p)),'GATEWAY_CLAIM_RECEIPT_UNKNOWN');return;}

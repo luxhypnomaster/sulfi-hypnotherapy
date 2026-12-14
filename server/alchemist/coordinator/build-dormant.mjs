@@ -102,6 +102,7 @@ export function buildMvpOverlay(sourceSha){
       ["import {createSnapshotStore} from './storage.mjs';","const {createSnapshotStore}=Gas7Storage;"],
       ["import {createOnrezaManualControl} from './onreza-manual.mjs';","const {createOnrezaManualControl}=Gas7OnrezaManual;"]
     ],['createMvpManualRuntime'])
+    +moduleSource('deploy-gateway-control.mjs','Gas7GatewayControl',[],['createGatewayControl'])
     +moduleSource('mvp-gas-runtime.mjs','Gas7MvpRuntime',[
       ["import {createGas7AuthorityStore} from './drive-authority.mjs';","const {createGas7AuthorityStore}=Gas7DriveAuthority;"],
       ["import {createPassiveGasRuntime} from './passive-gas-runtime.mjs';","const {createPassiveGasRuntime}=Gas7PassiveRuntime;"],
@@ -113,7 +114,8 @@ export function buildMvpOverlay(sourceSha){
       ["import {createGas7EffectState} from './gas7-effect-protocol.mjs';","const {createGas7EffectState}=Gas7EffectProtocol;"],
       ["import {createGas7MasterProof,createGas7ProofPrimitives} from './gas7-master-proof.mjs';","const {createGas7MasterProof,createGas7ProofPrimitives}=Gas7MasterProof;"],
       ["import {createGas7EnrollmentOffers} from './gas7-enrollment-offers.mjs';","const {createGas7EnrollmentOffers}=Gas7EnrollmentOffers;"],
-      ["import {createOnrezaManualControl} from './onreza-manual.mjs';","const {createOnrezaManualControl}=Gas7OnrezaManual;"]
+      ["import {createOnrezaManualControl} from './onreza-manual.mjs';","const {createOnrezaManualControl}=Gas7OnrezaManual;"],
+      ["import {createGatewayControl} from './deploy-gateway-control.mjs';","const {createGatewayControl}=Gas7GatewayControl;"]
     ],['createMvpGasRuntime']);
   const bridge='var GAS7_MVP_SOURCE = '+JSON.stringify(sourceSha)+';\n'+
     'function gas7MvpRuntime_(){var port=Gas7Storage.createGasStorePort({LockService:LockService,PropertiesService:PropertiesService,Utilities:Utilities});var primitives=Gas7MasterProof.createGas7ProofPrimitives(Object.assign({Utilities:Utilities,nonceSeed:port.get("gas7.mvp.nonceSeed.v1")},AlchemistRsa.gas7ProofCrypto()));var b=Gas7MvpBindings.createGas7PrivateBindings({storePort:port,ScriptApp:ScriptApp,Drive:Drive,sourceSha:GAS7_MVP_SOURCE,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity,initialConfig:typeof AlchemistInitialConfig==="undefined"?null:AlchemistInitialConfig,primitives:primitives});return Gas7MvpRuntime.createMvpGasRuntime(Object.assign({},b,{Drive:Drive,UrlFetchApp:UrlFetchApp,ScriptApp:ScriptApp,storePort:port,proofPrimitives:primitives,verifyGoogle:AlchemistJwt.verifyR1Identity,verifyMachineIdentity:AlchemistJwt.verifyMachineIdentity}));}\n'+

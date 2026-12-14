@@ -11,13 +11,14 @@ import {createGas7EffectState} from './gas7-effect-protocol.mjs';
 import {createGas7MasterProof,createGas7ProofPrimitives} from './gas7-master-proof.mjs';
 import {createGas7EnrollmentOffers} from './gas7-enrollment-offers.mjs';
 import {createOnrezaManualControl} from './onreza-manual.mjs';
+import {createGatewayControl} from './deploy-gateway-control.mjs';
 const documentId='1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4';
 const parentId='0ABrLaZRM6rT6Uk9PVA';
 const fail=code=>{throw Error(code);};
 const unavailable=()=>({ok:false,status:503,error:{code:'GAS7_BINDING_REQUIRED'}});
 export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profile,
   admitBootstrap,proofPrimitives,verifyGoogle,verifyMachineIdentity,
-  readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings,
+  readProviderCredential,admitProviderRead,readVerifiedBackupStatus,authorizeDeploy,authorizeGatewayOwner,validateGatewayAdmission,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,manualBindings,sourceSha,
   nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,admitStartupClaim,
   assertGreenfieldInstalled,markGreenfieldDelivery,readGreenfieldActivation,clock=()=>Date.now()}){
   const ownerOnly=profile?.mode==='MVP_OWNER_ONLY';
@@ -367,6 +368,18 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       s.desiredReleaseId===want.releaseId&&s.generation===want.generation&&d.status==='LIVE'&&
       d.commitSha===want.commitSha&&(!want.operationId||s.operationId===want.operationId);
   }
+  const gateway=typeof authorizeGatewayOwner==='function'&&typeof validateGatewayAdmission==='function'?createGatewayControl({
+    storePort,profile,sourceSha,authorizeOwner:authorizeGatewayOwner,validateAdmission:validateGatewayAdmission,
+    validatePrevious,inspectDelivery:(id,commit)=>{
+      if(id!==null)return deliveryInspector.inspectDelivery(id,commit);
+      const s=deliveryInspector.serving();if(!s.converged||!s.deploymentId)return {serving:s,deployment:null};
+      // Exact target/source checks remain in existing inspector. Read current
+      // candidate via the pinned admission, not a caller-selected provider target.
+      const raw=storePort.get('gas7.mvp.deployAdmission.v1');if(raw===null)return {serving:s,deployment:null};
+      const p=JSON.parse(raw);
+      if(s.deploymentId===p.previous.deploymentId)return {serving:s,deployment:null};
+      return deliveryInspector.inspectDelivery(s.deploymentId,p.commitSha);
+    },confirmServing,effect,clock}):null;
   const preparationPath='request:/_iam/r1/p22/admin/release-prepare';
   function validatePrevious(pin){
     const old=deliveryInspector.inspectDelivery(pin.previous.deploymentId,pin.previous.commitSha);
@@ -427,6 +440,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       // Exact already-persisted terminal receipt is a readback, not a new effect.
       const last=effect.read().last;
       if(last&&canonical(last)===canonical({claim:c,outcome:q.outcome,receiptId:q.receiptId})){
+        if(pin.deliveryMode==='GREENFIELD_AUTO')gateway?.persistReceipt(last);
         if(['ONREZA_AUTO','GREENFIELD_AUTO'].includes(pin.deliveryMode))retireNativePreparation?.(c.operationId);
         return last;
       }
@@ -451,6 +465,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
            typeof markGreenfieldDelivery!=='function'||markGreenfieldDelivery(pin,effect.read().startupLast)!==true)fail('GREENFIELD_DEPLOY_HOLD');
       }
       const terminal=effect.finish(current,c,{outcome:q.outcome,receiptId:q.receiptId});
+      if(pin.deliveryMode==='GREENFIELD_AUTO')gateway?.persistReceipt(terminal);
       if(['ONREZA_AUTO','GREENFIELD_AUTO'].includes(pin.deliveryMode))retireNativePreparation?.(c.operationId);
       return terminal;
     });
@@ -458,7 +473,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
   function activationProof(current,principal){
     if(typeof readGreenfieldActivation!=='function'||typeof assertReleaseWritesAllowed!=='function')fail('GREENFIELD_DELIVERY_REQUIRED');
     const m=readGreenfieldActivation(current),state=effect.read(),last=state.last;
-    if(!m||state.active!==null||state.startup!==null||state.startupLast!==null||
+    if(!m||gateway&&!gateway.activationAllowed(m.operationId)||state.active!==null||state.startup!==null||state.startupLast!==null||
       last?.outcome!=='PASS'||last.claim.kind!=='DEPLOY'||last.claim.operationId!==m.operationId||
       last.claim.binding!=='deploy:'+m.commitSha||last.claim.targetRef!==profile.targetRef||
       last.claim.floor.scope!==m.scope||last.claim.floor.epoch!==m.epoch||
@@ -505,7 +520,10 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
     const q=request.parameters,proof={credential:request.credential,stepUp:null};
     try{
       let result;
-      if(request.operation==='gas7.bootstrap'&&exact(q,['targetRef','record']))
+      if(['gas7.gatewayOpen','gas7.gatewayStatus','gas7.gatewayCheckpoint','gas7.gatewayAdmission','gas7.gatewaySettlement','gas7.gatewayClose'].includes(request.operation)){
+        if(!gateway)return unavailable();
+        result=authority.withCurrent(current=>gateway.dispatch(request.operation,q,current,request.credential));
+      }else if(request.operation==='gas7.bootstrap'&&exact(q,['targetRef','record']))
         result=authority.initialize(q.record,{credential:request.credential});
       else if(request.operation==='gas7.queueInitialize'&&exact(q,['targetRef'])){
         if(!manual)return unavailable();
@@ -584,6 +602,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       return {ok:true,status:200,result};
     }catch(e){
       if(e?.message==='COMMON_EFFECT_BUSY')return {ok:false,status:409,error:{code:'COMMON_EFFECT_BUSY'}};
+      if(['gas7.gatewayOpen','gas7.gatewayStatus','gas7.gatewayCheckpoint','gas7.gatewayAdmission','gas7.gatewaySettlement','gas7.gatewayClose'].includes(request.operation)&&/^GATEWAY_[A-Z_]{1,80}$/.test(e?.message||''))return {ok:false,status:409,error:{code:e.message}};
       if(['AUTHORITY_VERSION_CONFLICT','AUTHORITY_CONFLICT','AUTHORITY_STATE_CONFLICT','IDEMPOTENCY_CONFLICT'].includes(e?.message))
         return {ok:false,status:409,error:{code:'GAS7_STATE_CONFLICT'}};
       return ['MANUAL_OWNER_REQUIRED','MANUAL_OWNER_CHANGED','MANUAL_ACTION_DENIED','MANUAL_TARGET_DENIED','NATIVE_INTENT_INVALID','MANUAL_JOB_NOT_FOUND',

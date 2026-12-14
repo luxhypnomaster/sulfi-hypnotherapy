@@ -430,18 +430,25 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   }
   return {mode:'PROTECTED',operationId:null,receipt:b};
  }
- function authorizeDeploy({credential,current,operationId,binding,phase}){
+ function authorizeGatewayOwner({credential,current}){
   if(!initialConfig||initialConfig.ownerSubject!==owner||!initialConfig.ciAudience||
     verifyMachineIdentity(credential,owner,initialConfig.ciAudience)!==owner)fail('DEPLOY_IDENTITY_DENIED');
   const account=current.record.authority.accounts.find(x=>x.subject===owner&&x.role==='OWNER');
-  if(!account||account.blocked)fail('DEPLOY_IDENTITY_DENIED');
+  if(!account||account.blocked)fail('DEPLOY_IDENTITY_DENIED');return account;
+ }
+ function validateGatewayAdmission(current,credential,v){
+  authorizeGatewayOwner({credential,current});
+  return deployPin({current,operationId:v.operationId,binding:'deploy:'+v.commitSha,phase:'CLAIM',native:false,candidate:v});
+ }
+ function authorizeDeploy({credential,current,operationId,binding,phase}){
+  authorizeGatewayOwner({credential,current});
   const v=deployPin({current,operationId,binding,phase,native:false});
   return {...v,principal:owner};
  }
  // The existing protected admission slot is shared. Native approval is not
  // a CI bearer and cannot be consumed by the ordinary GitHub delivery route.
- function deployPin({current,operationId,binding,phase,native}){
-  const v=property('gas7.mvp.deployAdmission.v1'),old=v?.previous;
+ function deployPin({current,operationId,binding,phase,native,candidate}){
+  const v=candidate===undefined?property('gas7.mvp.deployAdmission.v1'):candidate,old=v?.previous;
   const keys=['version','sourceSha','targetRef','scope','epoch','operationId','commitSha','authorityDigest','previous','backupReceiptDigest','drainEvidenceRef','deliveryEvidenceRef'];
   // Initial installation: real target/provider/drain evidence and explicit
   // authorization of isolated DDL, NOT a pre-install claim of virgin SQL.
@@ -527,7 +534,7 @@ export function createGas7PrivateBindings({storePort,ScriptApp,Drive,sourceSha,v
   return {verified:true,jobId:job.id,fence:job.fence,providerReceipt:v.providerReceipt,correlationRef:v.correlationRef};
  }
  return Object.freeze({sourceSha,profile:p,admitBootstrap,readProviderCredential,admitProviderRead,readVerifiedBackupStatus,
-   authorizeDeploy,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,
+   authorizeDeploy,authorizeGatewayOwner,validateGatewayAdmission,authorizeNativeUpdate,readDeploySettlement,readLostManualReceipt,
    nativePreparation,exactPreparation,commitNativePreparation,readNativePreparationReceipt,assertReleaseWritesAllowed,retireNativePreparation,startupBackup,admitStartupClaim,
    assertGreenfieldInstalled,markGreenfieldDelivery,readGreenfieldActivation,manualBindings:c.providerRead&&c.providerWrite?{readManualCredential:kind=>providerKey(kind)?.token??null}:null});
 }
