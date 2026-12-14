@@ -8,6 +8,7 @@ on:
         options:
           - gas7
           - p22-first-install
+          - p22-preflight
         default: gas7
 permissions:
   contents: read
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   deploy:
     # Repository secret only. No environments/PR/fork/feature code receives it.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'luxhypnomaster/sulfi-hypnotherapy' && inputs.route != 'p22-first-install'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'luxhypnomaster/sulfi-hypnotherapy' && (inputs.route == 'gas7' || inputs.route == '')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -89,3 +90,39 @@ jobs:
       - name: Remove transient OAuth credential
         if: always()
         run: rm -f "$RUNNER_TEMP/alchemist.clasprc.json"
+
+  p22-preflight:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'luxhypnomaster/sulfi-hypnotherapy' && inputs.route == 'p22-preflight'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: node --test server/alchemist/test/*.test.mjs
+      - run: npm install --prefix "$RUNNER_TEMP/clasp-tool" --ignore-scripts --no-audit --no-fund @google/clasp@3.4.1
+      - name: P22 read-only diagnostics (no deployment)
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          GAS7_MVP_DEPLOY_APPROVAL: ${{ secrets.GAS7_MVP_DEPLOY_APPROVAL }}
+          GAS7_GATEWAY_APPROVAL: ${{ secrets.GAS7_GATEWAY_APPROVAL }}
+          GAS7_ONREZA_READER_TOKEN: ${{ secrets.GAS7_ONREZA_READER_TOKEN }}
+          P22_ONREZA_CONFIG_TOKEN: ${{ secrets.P22_ONREZA_CONFIG_TOKEN }}
+          GOOGLE_WEB_CLIENT_ID: ${{ vars.SULFI_GOOGLE_WEB_CLIENT_ID }}
+        run: node scripts/alchemist/p22-preflight-ci.mjs
+      - name: Preserve redacted diagnostic report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: p22-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alchemist-preflight/P22_PREFLIGHT.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove transient OAuth credential
+        if: always()
+        run: rm -f "$RUNNER_TEMP/alchemist-preflight.clasprc.json"
