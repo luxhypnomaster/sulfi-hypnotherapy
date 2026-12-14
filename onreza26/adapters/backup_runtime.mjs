@@ -12,6 +12,22 @@ export function backupConfig(env) {
  return {key,ledger};
 }
 
+// Ordinary product media uses the existing vault, not archive or ledger keys.
+// Keep the full backup adapter unchanged for stage 2.
+export function createStagingMediaConfig(env,{pool}) {
+ if(env.P22_ENVIRONMENT!=='staging')fail('STAGING_MEDIA_CONFIG');
+ const key=secret(env.P22_DRIVE_VAULT_KEY),folderId=env.P22_DRIVE_PROBE_FOLDER_ID,
+  clientId=env.P22_DRIVE_CLIENT_ID,clientSecret=env.P22_DRIVE_CLIENT_SECRET;
+ if(!folderId||!/^48133443133-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId??'')||
+    clientId===env.P22_GOOGLE_WEB_AUDIENCE||!clientSecret)fail('STAGING_MEDIA_CONFIG');
+ const vault=driveOAuthVault({pool,key,clientId,folderId});
+ let pending;
+ const sourceStore=()=>pending??=vaultDriveCredential(vault,{clientId,clientSecret})
+  .then(credentials=>new DriveBinaryStore({folderId,...credentials}))
+  .catch(error=>{pending=undefined;throw error;});
+ return {sourceStore};
+}
+
 // Shared configuration for legacy backup and the exclusive R1 composition.
 // Storage methods retain the existing DriveBinaryStore folder/ACL checks.
 export function createStagingBackupConfig(env,{pool,budget}) {

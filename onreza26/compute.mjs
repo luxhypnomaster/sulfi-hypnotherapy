@@ -46,9 +46,10 @@ export function handler({iamR1=null,repository,identityKey,sessionKey,verifyGoog
    if(req.url==='/healthz'||req.url==='/readyz'){
     if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});
     if(req.url==='/healthz')return reply(200,{status:'ok',profile:'iam-r1-candidate'});
-    try{const ready=await iamR1.readiness();return reply(ready===true?200:503,{status:ready===true?'ready':'not_ready'});}
+    try{const ready=await iamR1.readiness();return reply(ready===true?200:503,{status:ready===true?'ready':'not_ready',...(iamR1.backupMode==='DEFERRED'?{backup:'DEFERRED'}:{})});}
     catch{return reply(503,{status:'not_ready'});}
    }
+   if(iamR1.backupMode==='DEFERRED'&&req.url?.startsWith(backupPrefix))return reply(503,{error:'P22_STAGE2_DEFERRED'});
    if(typeof req.url!=='string'||!req.url.startsWith('/_iam/r1/'))return reply(404,{error:'NOT_FOUND'});
    return iamR1.http(req,res);
   };
