@@ -379,7 +379,7 @@ export function createMvpGasRuntime({Drive,UrlFetchApp,ScriptApp,storePort,profi
       const p=JSON.parse(raw);
       if(s.deploymentId===p.previous.deploymentId)return {serving:s,deployment:null};
       return deliveryInspector.inspectDelivery(s.deploymentId,p.commitSha);
-    },confirmServing,effect,clock}):null;
+    },confirmServing,effect,retireAdmission:retireNativePreparation,clock}):null;
   const preparationPath='request:/_iam/r1/p22/admin/release-prepare';
   function validatePrevious(pin){
     const old=deliveryInspector.inspectDelivery(pin.previous.deploymentId,pin.previous.commitSha);

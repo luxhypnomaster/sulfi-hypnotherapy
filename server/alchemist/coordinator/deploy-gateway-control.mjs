@@ -1,5 +1,5 @@
 // Private DEPLOY-GATEWAY-01 control; caller holds existing authority lock.
-export function createGatewayControl({storePort,profile,sourceSha,authorizeOwner,validateAdmission,validatePrevious,inspectDelivery,confirmServing,effect,clock=()=>Date.now()}){
+export function createGatewayControl({storePort,profile,sourceSha,authorizeOwner,validateAdmission,validatePrevious,inspectDelivery,confirmServing,effect,retireAdmission,clock=()=>Date.now()}){
  const fail=c=>{throw Error(c)},require=(v,c='GATEWAY_STATE_CONFLICT')=>{if(!v)fail(c)};
  const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
  const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
@@ -44,7 +44,7 @@ export function createGatewayControl({storePort,profile,sourceSha,authorizeOwner
   if(s.receipt===null)return null;
   const r=s.receipt,p=s.plan;
   require(exact(r,['planDigest','claim','outcome','receiptId','delivery','startup','authorityDigest'])&&r.planDigest===p.planDigest&&claimMatches(p,r.claim)&&r.outcome==='PASS'&&id(r.receiptId)&&r.authorityDigest===p.authorityDigest&&r.startup?.operationId===p.startupOperationId&&r.startup?.parentOperationId===p.operationId&&r.startup?.authorityDigest===p.authorityDigest&&r.startup?.outcome==='SETTLED'&&r.startup?.receiptId===p.startupOperationId&&markerMatches(p,read(markerKey)),'GATEWAY_RECEIPT_CONFLICT');
-  const t=read(settlementKey);require(t?.receiptId===r.receiptId&&t.operationId===p.operationId&&t.outcome==='PASS'&&same(t.delivery,r.delivery),'GATEWAY_RECEIPT_CONFLICT');return r;
+  const t=read(settlementKey);if(t?.operationId===p.operationId)require(t.receiptId===r.receiptId&&t.outcome==='PASS'&&same(t.delivery,r.delivery),'GATEWAY_RECEIPT_CONFLICT');return r;
  }
  function observedDelivery(p){
   const v=inspectDelivery(null,null),d=v?.deployment,s=v?.serving;
@@ -74,11 +74,11 @@ export function createGatewayControl({storePort,profile,sourceSha,authorizeOwner
  }
  function activationAllowed(operationId){const s=load();return !s||s.plan.operationId!==operationId||checkedReceipt(s)!==null}
  function reconcileReceipt(s){
-  if(s.receipt!==null)return checkedReceipt(s);
+  if(s.receipt!==null){const r=checkedReceipt(s),a=read(admissionKey);if(a?.operationId===s.plan.operationId&&a.validUntil>clock())retireAdmission(s.plan.operationId);return r;}
   const last=effect.read().last;
   if(claimMatches(s.plan,last?.claim)&&last.outcome==='PASS'){
    // No replay of DEPLOY, only missing durable receipt from exact last/marker.
-   persistReceipt(last);return checkedReceipt(load());
+   persistReceipt(last);const r=checkedReceipt(load());retireAdmission(s.plan.operationId);return r;
   }return null;
  }
  function journalTransition(old,next,p){
@@ -118,12 +118,16 @@ export function createGatewayControl({storePort,profile,sourceSha,authorizeOwner
   if(op==='gas7.gatewayStatus'){
    require(exact(q,basic));
    const st=effect.read(),a=read(admissionKey),t=read(settlementKey),m=read(markerKey);
-   if(a!==null)require(same(a,admission(p))||r!==null&&Number.isSafeInteger(a.validUntil)&&same({...a,validUntil:p.validUntil},admission(p)));
+   if(a!==null&&(r===null||a.operationId===p.operationId))require(same(a,admission(p))||r!==null&&Number.isSafeInteger(a.validUntil)&&same({...a,validUntil:p.validUntil},admission(p)));
    if(m!==null)require(markerMatches(p,m));
    if(r!==null){
     // Retire missing-only admission after exact durable recovery, if finish's
     // final retirement acknowledgement was lost. No common effect replay.
-    return {state:'INSTALLED',planDigest:p.planDigest,identityDigest:identity,currentAuthorityDigest:current.digest,receipt:r,journal:s.journal,admissionPresent:true,settlementPresent:true,installedOperationId:p.operationId};
+    let currentDelivery=null;
+    try{const actual=inspectDelivery(r.delivery.deploymentId,p.sourceSha);if(confirmServing(actual,r.delivery))currentDelivery=r.delivery;}catch{/* historical receipt is not a current deployment claim */}
+    const normal=st.active;
+    const normalPlaneActive=normal?.kind==='P22'&&normal.binding==='normal-plane'&&normal.targetRef===p.targetRef&&normal.principal===profile.effectMachineSubject&&normal.floor?.digest===current.digest;
+    return {state:'INSTALLED',planDigest:p.planDigest,identityDigest:identity,currentAuthorityDigest:current.digest,receipt:r,journal:s.journal,admissionPresent:true,settlementPresent:true,installedOperationId:p.operationId,currentDelivery,normalPlaneActive};
    }
    if(st.active!==null)require(claimMatches(p,st.active),'GATEWAY_EFFECT_CONFLICT');
    let previousLive=false,providerIdle=false,delivery=null,startup=null;

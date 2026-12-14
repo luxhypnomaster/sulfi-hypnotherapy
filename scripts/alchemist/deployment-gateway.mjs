@@ -91,9 +91,9 @@ function gatewayModule(){
    const credential=await ownerToken();check(typeof credential==='string'&&credential.length>0&&credential.length<=32768,'GATEWAY_OWNER_TOKEN_REQUIRED');
    let r=await request(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:1,operation,parameters,credential}),redirect:'manual',signal:AbortSignal.timeout(300000)});
    for(let i=0;[302,303].includes(r.status);i++){const u=new URL(r.headers.get('location'));check(i<3&&u.protocol==='https:'&&u.hostname==='script.googleusercontent.com'&&!u.port&&!u.username&&!u.password,'GATEWAY_GAS7_REDIRECT_DENIED');r=await request(u.href,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(300000)});}
-   check(r.status===200&&r.headers.get('content-type')?.includes('application/json'),'GATEWAY_GAS7_RESPONSE_UNKNOWN');const v=await r.json();check(v?.ok===true&&v.status===200,'GATEWAY_GAS7_OPERATION_NOT_CONFIRMED');return v.result;
-  }catch{fail('GATEWAY_GAS7_OPERATION_NOT_CONFIRMED')}}
-  return Object.freeze({claim:p=>call('gas7.effectClaim',{targetRef:p.targetRef,operationId:p.operationId,binding:'deploy:'+p.sourceSha}),status:p=>call('gas7.effectStatus',{targetRef:p.targetRef,operationId:p.operationId}),finish:(p,claim,receiptId)=>call('gas7.effectFinish',{targetRef:p.targetRef,claim,outcome:'PASS',receiptId})});
+   check(r.status===200&&r.headers.get('content-type')?.includes('application/json'),'GATEWAY_GAS7_RESPONSE_UNKNOWN');const v=await r.json();if(v?.ok!==true||v.status!==200){if(/^GATEWAY_[A-Z_]{1,80}$/.test(v?.error?.code||''))fail(v.error.code);fail('GATEWAY_GAS7_OPERATION_NOT_CONFIRMED')}return v.result;
+  }catch(e){if(e instanceof GatewayError)throw e;fail('GATEWAY_GAS7_OPERATION_NOT_CONFIRMED')}}
+  return Object.freeze({claim:p=>call('gas7.effectClaim',{targetRef:p.targetRef,operationId:p.operationId,binding:'deploy:'+p.sourceSha}),status:p=>call('gas7.effectStatus',{targetRef:p.targetRef,operationId:p.operationId}),finish:(p,claim,receiptId)=>call('gas7.effectFinish',{targetRef:p.targetRef,claim,outcome:'PASS',receiptId}),control:(op,q)=>{check(['gas7.gatewayOpen','gas7.gatewayStatus','gas7.gatewayCheckpoint','gas7.gatewayAdmission','gas7.gatewaySettlement','gas7.gatewayClose'].includes(op),'GATEWAY_OPERATION_DENIED');return call(op,q)}});
  }
  // Exact GitHub source route; only an existing authorized exclusive writer
  // may supply request(). No force, no provider deploy POST. The existing
