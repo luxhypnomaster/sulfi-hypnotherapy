@@ -1,5 +1,5 @@
-import {rootDirectory} from './p22-execution-material.mjs';
-import {protectedGatewayError} from './deployment-gateway.mjs';
+import {rootDirectory,validateConfigurationQualification} from './p22-execution-material.mjs';
+import {protectedGatewayError,createMissingConfiguration} from './deployment-gateway.mjs';
 // Trusted runner bindings for existing provider and GAS7 APIs.
 export function createOnrezaGatewayPorts({approval,request,protectedStatus,digest,clock=()=>Date.now()}){
  const fail=c=>{throw protectedGatewayError(c)},check=(x,c)=>{if(!x)fail(c)},p=approval.plan,x=approval.profile,b=approval.provider,db=approval.databaseBinding;
@@ -9,7 +9,8 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
  check(exact(b,['projectId','environmentId','serviceId','sourceId','gitUrl','rootDirectory','sourceRef','origin'])&&[b.projectId,b.environmentId,b.serviceId,b.sourceId].every(uuid)&&b.projectId==='01a21334-6ca1-7504-b994-a3b2a35445d4'&&b.environmentId==='01a21334-6ca0-760d-ad58-0ae8114257f7'&&b.serviceId==='01a21334-6ca1-752c-ad19-2ace271bde70'&&['https://github.com/luxhypnomaster/sulfi-hypnotherapy','https://github.com/luxhypnomaster/sulfi-hypnotherapy.git'].includes(b.gitUrl)&&[p.releaseRef,p.releaseRef.slice(11)].includes(b.sourceRef)&&rootDirectory(b.rootDirectory)&&b.origin==='https://protocol22-staging-protokol22.onreza.app','GATEWAY_PROVIDER_PIN_INVALID');
  check(exact(db,['databaseId','attachmentId','providerBranchId','connectionMode','uriDigest'])&&[db.databaseId,db.attachmentId].every(uuid)&&typeof db.providerBranchId==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(db.providerBranchId)&&db.connectionMode==='direct'&&hex(db.uriDigest),'GATEWAY_DATABASE_BINDING_INVALID');
  const path='/v1/projects/'+b.projectId+'/services/'+b.serviceId+'/config',query=path+'?environmentId='+b.environmentId;
- const note='deploy-gateway:'+p.operationId+':'+p.planDigest;let resolved=null;
+ check(p.server==='P22'&&p.mode==='FIRST_INSTALL','GATEWAY_GREENFIELD_PLAN_INVALID');
+ let resolved=null;
  async function service(){
   const v=await request('GET','/v1/projects/'+b.projectId+'/services'),a=v?.services?.filter(s=>s.serviceId===b.serviceId);
   check(a?.length===1&&a[0].sourceType==='GIT'&&a[0].deletionRequestedAt===null&&['sourceId','gitUrl','rootDirectory','sourceRef'].every(k=>a[0][k]===b[k]),'GATEWAY_PROVIDER_SOURCE_CONFLICT');
@@ -40,10 +41,10 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
  function snapshot(c){
   const rows=[...c.map.values()].map(z=>({id:z.id,key:z.key,isSecret:z.isSecret,environmentId:z.environmentId,inherited:z.inherited,updatedAt:z.updatedAt,note:z.note,value:z.isSecret?null:z.value})).sort((a,b)=>a.key.localeCompare(b.key));return digest({context:c.c,rows});
  }
- function stagingProof(c,before=false){
-  const e=approval.configurationQualification;
-  check(exact(e,['kind','evidenceRef','evidenceDigest','planDigest','provider','previous','snapshotDigest','observedAt','validUntil','semantics'])&&e.kind==='PROVIDER_QUALIFIED_CONFIG_STAGING_V1'&&typeof e.evidenceRef==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(e.evidenceRef)&&hex(e.evidenceDigest)&&e.planDigest===p.planDigest&&e.evidenceDigest===digest(Object.fromEntries(Object.entries(e).filter(([k])=>k!=='evidenceDigest')))&&equal(e.provider,b)&&equal(e.previous,p.previous)&&hex(e.snapshotDigest)&&Number.isSafeInteger(e.observedAt)&&e.observedAt<=clock()&&Number.isSafeInteger(e.validUntil)&&e.validUntil>clock()&&e.validUntil<=p.validUntil&&equal(e.semantics,['EXCLUSIVE_CONFIG_WRITER','MISSING_ONLY_BATCH','NO_INDEPENDENT_AUTO','ATOMIC_SECRET_AND_NOTE_READBACK']),'GATEWAY_CONFIG_STAGING_EVIDENCE_REQUIRED');
-  if(before)check(snapshot(c)===e.snapshotDigest,'GATEWAY_CONFIG_SNAPSHOT_CONFLICT');return e;
+ function stagingProof(c){
+  let e;try{e=validateConfigurationQualification(approval,approval.configurationQualification,digest,clock())}catch{fail('GATEWAY_CONFIG_STAGING_EVIDENCE_REQUIRED')}
+  check(snapshot(c)===e.snapshotDigest,'GATEWAY_CONFIG_SNAPSHOT_CONFLICT');
+  check(e.verifiedOwnerSubjectsDigest===digest([approval.ownerSubject]),'GATEWAY_OWNER_ENV_CONFLICT');return e;
  }
  async function resolveMaterial(){
   if(resolved!==null)return resolved;
@@ -57,24 +58,24 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
   resolved={verified:true,planDigest:p.planDigest,database:p.database,profileDigest:p.profileDigest,profile:x,databaseUrl:url};return resolved;
  }
  async function readEnvironment(){
-  const mat=await resolveMaterial(),c=await config(),out={};
-  for(const k of keys){const z=c.map.get(k);if(!z){out[k]=null;continue}
+  // Recheck actual attachment/Direct URI before accepting prepared config.
+  resolved=null;const mat=await resolveMaterial(),c=await config(),out={};
+  const e=stagingProof(c);
+  for(const k of keys){const z=c.map.get(k);check(z,'GATEWAY_CONFIG_NOT_PREPARED');
    check(z.environmentId===b.environmentId&&z.inherited===false,'GATEWAY_CONFIG_SCOPE_CONFLICT');
-   if(k==='P22_STAGE26_DATABASE_URL'){check(z.isSecret===true,'GATEWAY_DATABASE_SECRET_REQUIRED');if(z.value===null){stagingProof(c);check(z.note===note,'GATEWAY_MASKED_SECRET_UNVERIFIABLE');out[k]=mat.databaseUrl}else out[k]=z.value}
-   else{check(z.isSecret===false&&typeof z.value==='string','GATEWAY_CONFIG_VALUE_UNKNOWN');out[k]=z.value}
+   if(k==='P22_STAGE26_DATABASE_URL'){
+    check(z.isSecret===true,'GATEWAY_DATABASE_SECRET_REQUIRED');
+    // The existing protected custodian verified the *actual* scoped value
+    // against this URI digest and final metadata snapshot. A masked note
+    // is never read as a value. No plaintext secret is emitted.
+    check(e.verifiedDatabaseUriDigest===digest(mat.databaseUrl)&&(z.value===null||typeof z.value==='string'&&digest(z.value)===e.verifiedDatabaseUriDigest),'GATEWAY_DATABASE_CONNECTION_CONFLICT');
+    out[k]=mat.databaseUrl;
+   }else{check(z.isSecret===false&&typeof z.value==='string','GATEWAY_CONFIG_VALUE_UNKNOWN');out[k]=z.value}
   }return out;
  }
- async function safePrevious(){const s=await protectedStatus();check(s.state==='PREPARING'&&s.effectIdle===true&&s.previousLive===true&&s.providerIdle===true,'GATEWAY_CONFIG_PREVIOUS_NOT_IDLE')}
- async function assertNoIndependentAuto(){stagingProof(await config(),true);await safePrevious();return true}
- async function writeMissingAtomically(_p,values,missing){
-  resolved=null;const material=await resolveMaterial();
-  if(Object.hasOwn(values,'P22_STAGE26_DATABASE_URL'))check(values.P22_STAGE26_DATABASE_URL===material.databaseUrl,'GATEWAY_DATABASE_CONNECTION_CONFLICT');
-  const c=await config();stagingProof(c,true);
-  check(missing.length&&missing.every(k=>keys.includes(k)&&!c.map.has(k)&&Object.hasOwn(values,k)&&typeof values[k]==='string'&&values[k].length<=4096)&&Object.keys(values).length===missing.length,'GATEWAY_CONFIG_WRITE_CONFLICT');await safePrevious();
-  const body={environmentId:b.environmentId,replaceScope:false,changeCategory:false,confirmed:false,variables:missing.map(k=>({key:k,value:values[k],isSecret:k==='P22_STAGE26_DATABASE_URL',note}))};
-  context(await request('PUT',path,body));await safePrevious();
- }
- return Object.freeze({resolveMaterial,readEnvironment,writeMissingAtomically,assertNoIndependentAuto,service,snapshotDigest:async()=>snapshot(await config())});
+ // Retain the generic lifecycle port interface but forbid CI config writes.
+ // Native scoped preparation and protected readback precede the CI dispatch.
+ return Object.freeze({resolveMaterial,readEnvironment,writeMissingAtomically:async()=>fail('GATEWAY_CONFIG_NOT_PREPARED'),assertNoIndependentAuto:async()=>{await readEnvironment();return true},service,snapshotDigest:async()=>snapshot(await config())});
 }
 export function createProtectedRunner({approval,holder,gas7,github,providerRequest,readyRequest,digest,runP22FirstInstall,clock=()=>Date.now(),wait,readAttempts=90,resumeHolder=null}){
  const fail=c=>{throw protectedGatewayError(c)},check=(x,c)=>{if(!x)fail(c)},p=approval.plan,{planDigest,...material}=p;
@@ -92,6 +93,8 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
  }
  const status=async()=>{const s=await gas7.control('gas7.gatewayStatus',basic);check(s?.planDigest===p.planDigest&&s.identityDigest===p.identityDigest&&['PREPARING','INSTALLED'].includes(s.state),'GATEWAY_PROTECTED_STATE_UNKNOWN');return s};
  const env=createOnrezaGatewayPorts({approval,request:providerRequest,protectedStatus:status,digest,clock});
+ const configRead=createMissingConfiguration(env);
+ const verifyPrepared=async()=>check(await configRead.read(p)==='COMPLETE','GATEWAY_CONFIG_NOT_PREPARED');
  const journal={
   async withExclusive(target,fn){
    check(target===p.targetRef,'GATEWAY_LEASE_DENIED');
@@ -100,7 +103,7 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
     const s=await status();
     if(s.state!=='INSTALLED'){
      qualifyEvidence();
-     if(!s.journal?.stages?.CONFIGURE){const values=await env.readEnvironment();if(Object.values(values).some(v=>v===null))await env.assertNoIndependentAuto();}
+     if(!s.journal?.stages?.CONFIGURE)await verifyPrepared();
     }
     return await fn();
    }finally{const r=await gas7.control('gas7.gatewayClose',basic);check(r?.state==='CLOSED','GATEWAY_LEASE_CLOSE_UNKNOWN')}
@@ -110,7 +113,7 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
  };
  const records={
   async admission(){return (await status()).admissionPresent?'COMPLETE':'MISSING'},
-  async putAdmission(){check((await gas7.control('gas7.gatewayAdmission',basic))?.state==='ADMITTED','GATEWAY_ADMISSION_UNKNOWN')},
+  async putAdmission(){await verifyPrepared();check((await gas7.control('gas7.gatewayAdmission',basic))?.state==='ADMITTED','GATEWAY_ADMISSION_UNKNOWN')},
   async settlement(){return (await status()).settlementPresent?'COMPLETE':'MISSING'},
   async putSettlement(_p,e){const r=await gas7.control('gas7.gatewaySettlement',basic);check(r?.state==='SETTLED'&&r.receiptId===e.receiptId,'GATEWAY_SETTLEMENT_UNKNOWN')}
  };
@@ -137,5 +140,14 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
    return {state:'COMPLETE',ready:true,commitSha:p.sourceSha,authorityDigest:s.currentAuthorityDigest,activationComplete:true,authorizedChecks:true,physicalDeviceChecks:false};
   }
  };
- return Object.freeze({run:()=>runP22FirstInstall({plan:p,custody,environment:env,records,gas7:approval.gas7Broker,github,provider,journal,wait,readAttempts,clock})});
+ // Under the existing lease, check staged values and prior serving again
+ // at the only promotion effect; all later stages use native receipts.
+ const guardedGitHub={request:async(method,url,body)=>{
+  if(method==='PATCH'){
+   await verifyPrepared();const s=await status();
+   check(s.state==='PREPARING'&&s.previousLive===true&&s.providerIdle===true&&s.activeClaim?.operationId===p.operationId&&s.activeClaim?.binding==='deploy:'+p.sourceSha,'GATEWAY_PROMOTION_DENIED');
+  }
+  return github.request(method,url,body);
+ }};
+ return Object.freeze({run:()=>runP22FirstInstall({plan:p,custody,environment:env,records,gas7:approval.gas7Broker,github:guardedGitHub,provider,journal,wait,readAttempts,clock})});
 }

@@ -84,8 +84,8 @@ try{
  const gas7Broker={endpoint:x.endpoint,ownerToken:async()=>{const v=await verifiedDeployIdentity(client,saved);check(v.identity.sub===identity.sub,'GATEWAY_OWNER_IDENTITY_CHANGED');return v.token}};
  const gas7=createGas7Broker(gas7Broker);
  const providerRequest=(method,path,body)=>{
-  check(/^\/v1\//.test(path)&&['GET','PUT'].includes(method),'GATEWAY_PROVIDER_TARGET_DENIED');
-  const key=method==='PUT'||path.startsWith('/v1/kaiki/')||path.includes('/config')?nrz:reader;
+  check(/^\/v1\//.test(path)&&method==='GET'&&body===undefined,'GATEWAY_PROVIDER_TARGET_DENIED');
+  const key=path.startsWith('/v1/kaiki/')||path.includes('/config')?nrz:reader;
   return requestJson(method,'https://api.onreza.ru'+path,{headers:{'X-API-Key':key},body});
  };
  // Check actual effective token metadata and source before entering the
@@ -112,8 +112,8 @@ try{
  // re-entry semantics are unchanged. Read only; no simulated permit.
  if(materialMode){
   const ports=createOnrezaGatewayPorts({approval:approved,request:providerRequest,digest,protectedStatus:async()=>fail('GATEWAY_PREFLIGHT_READ_ONLY')});
-  const configuration=createMissingConfiguration(ports),state=await configuration.read(p);
-  if(state==='MISSING')check(await ports.snapshotDigest()===a.configurationQualification.snapshotDigest,'GATEWAY_CONFIG_SNAPSHOT_CONFLICT');
+  const configuration=createMissingConfiguration(ports);
+  check(await configuration.read(p)==='COMPLETE','GATEWAY_CONFIG_NOT_PREPARED');
  }
  const result=await createProtectedRunner({approval:approved,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest,digest,runP22FirstInstall,wait,readAttempts:90,resumeHolder}).run();
  const evidence=join(temp,'alchemist-evidence');mkdirSync(evidence,{recursive:true,mode:0o700});

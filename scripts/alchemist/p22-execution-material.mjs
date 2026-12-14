@@ -55,14 +55,22 @@ function executionMaterial(){
   const material={version:1,server:'P22',mode:'FIRST_INSTALL',operationId:intent.operationId,targetRef:s.targetRef,scope:a.scope,epoch:a.epoch,sourceSha:p22.sourceSha,runtimeSha:runtime.sourceSha,appSha:p22.appSha,authorityDigest:registry.digest,identityDigest:digest({uid:o.uid,subject:o.subject}),profileDigest:digest(profile),auto:true,previous:{...p22.previous},deliveryMode:'GREENFIELD_AUTO',releaseRef:p22.releaseRef,database:profile.database,startupOperationId:intent.startupOperationId,...Object.fromEntries(refs.map(k=>[k,intent[k]])),validUntil:intent.validUntil,backupDigest:null};
   return {version:1,installerSha,plan:{...material,planDigest:digest(material)},profile,provider,databaseBinding,gas7,resumeHolder:null};
  }
+ // A final, already staged provider snapshot, measured in the existing
+ // protected OWNER custody. The secret digest must come from actual scoped
+ // value readback, not from a note, the expected URI, or masked metadata.
+ function validateConfigurationQualification(draft,c,digest,now=Date.now()){
+  const p=draft.plan,same=(a,b)=>digest(a)===digest(b);
+  check(p?.server==='P22'&&p.mode==='FIRST_INSTALL'&&exact(c,['kind','evidenceRef','evidenceDigest','planDigest','provider','previous','snapshotDigest','verifiedDatabaseUriDigest','verifiedOwnerSubjectsDigest','observedAt','validUntil','semantics'])&&c.kind==='PROVIDER_QUALIFIED_CONFIG_STAGING_V2'&&c.planDigest===p.planDigest&&id(c.evidenceRef)&&sha(c.snapshotDigest)&&sha(c.evidenceDigest)&&c.evidenceDigest===digest(Object.fromEntries(Object.entries(c).filter(([k])=>k!=='evidenceDigest')))&&same(c.provider,draft.provider)&&same(c.previous,p.previous)&&sha(c.verifiedDatabaseUriDigest)&&c.verifiedDatabaseUriDigest===draft.databaseBinding?.uriDigest&&sha(c.verifiedOwnerSubjectsDigest)&&same(c.semantics,['EXCLUSIVE_CONFIG_WRITER','SCOPED_STAGED_CONFIG','NO_INDEPENDENT_AUTO','PROTECTED_VALUE_READBACK'])&&Number.isSafeInteger(c.observedAt)&&c.observedAt<=now&&Number.isSafeInteger(c.validUntil)&&c.validUntil>now&&c.validUntil<=p.validUntil,'GATEWAY_CONFIG_STAGING_EVIDENCE_REQUIRED');
+  return c;
+ }
  function finalize(draft,preflightQualification,configurationQualification,digest,now=Date.now()){
   const p=draft.plan,e=preflightQualification?.evidence,c=configurationQualification;
   const refs=['drainEvidenceRef','deliveryEvidenceRef','promotionEvidenceRef','cutoverEvidenceRef','installationAuthorizationRef'];
   const same=(x,y)=>digest(x)===digest(y);
   check(e&&preflightQualification.version===1&&preflightQualification.evidenceDigest===digest(e)&&e.kind==='OWNER_CUSTODY_P22_PREFLIGHT_V1'&&e.planDigest===p.planDigest&&same(e.provider,draft.provider)&&same(e.previous,p.previous)&&same(e.databaseBinding,draft.databaseBinding)&&refs.every(k=>e[k]===p[k])&&e.priorWriterFenced===true&&e.isolatedDatabaseAuthorized===true&&e.exclusiveServingWriter===true&&e.nativeAutoRetained===true&&Number.isSafeInteger(e.observedAt)&&e.observedAt<=now&&Number.isSafeInteger(e.validUntil)&&e.validUntil>now&&e.validUntil<=p.validUntil,'GATEWAY_PROTECTED_PREFLIGHT_EVIDENCE_REQUIRED');
-  check(c&&c.kind==='PROVIDER_QUALIFIED_CONFIG_STAGING_V1'&&c.planDigest===p.planDigest&&id(c.evidenceRef)&&sha(c.snapshotDigest)&&sha(c.evidenceDigest)&&c.evidenceDigest===digest(Object.fromEntries(Object.entries(c).filter(([k])=>k!=='evidenceDigest')))&&same(c.provider,draft.provider)&&same(c.previous,p.previous)&&same(c.semantics,['EXCLUSIVE_CONFIG_WRITER','MISSING_ONLY_BATCH','NO_INDEPENDENT_AUTO','ATOMIC_SECRET_AND_NOTE_READBACK'])&&Number.isSafeInteger(c.observedAt)&&c.observedAt<=now&&Number.isSafeInteger(c.validUntil)&&c.validUntil>now&&c.validUntil<=p.validUntil,'GATEWAY_CONFIG_STAGING_EVIDENCE_REQUIRED');
+  validateConfigurationQualification(draft,c,digest,now);
   return {...draft,preflightQualification,configurationQualification:c};
  }
- return {runtime,p22,rootDirectory,providerFromSealed,verifyProvider,verifyRuntime,configCredential,configGrants,assemble,finalize};
+ return {runtime,p22,rootDirectory,providerFromSealed,verifyProvider,verifyRuntime,configCredential,configGrants,assemble,validateConfigurationQualification,finalize};
 }
-export const {runtime,p22,rootDirectory,providerFromSealed,verifyProvider,verifyRuntime,configCredential,configGrants,assemble,finalize}=executionMaterial();
+export const {runtime,p22,rootDirectory,providerFromSealed,verifyProvider,verifyRuntime,configCredential,configGrants,assemble,validateConfigurationQualification,finalize}=executionMaterial();

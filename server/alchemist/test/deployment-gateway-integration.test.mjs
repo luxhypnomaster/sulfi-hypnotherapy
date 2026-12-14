@@ -11,7 +11,7 @@ async function integrationCases(api,hash){
  const reject=async(fn,code)=>{let e;try{await fn()}catch(x){e=x}assert(e&&(!code||e.message===code),'expected '+code+' got '+e?.message)};
  const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
  const digest=v=>hash(canon(v)),uuid=n=>'00000000-0000-7000-8000-'+String(n).padStart(12,'0'),h=n=>String(n).repeat(64),g=n=>String(n).repeat(40);
- async function fixture({missingProof=false,missingPreflight=false,loseReceipt=false,wrongDatabase=false,backupMode='disabled',missingAuthKey=false,badMedia=false,missingDeferredMarker=false}={}){
+ async function fixture({missingProof=false,missingPreflight=false,loseReceipt=false,wrongDatabase=false,backupMode='disabled',missingAuthKey=false,badMedia=false,missingDeferredMarker=false,partialConfig=false,wrongProtectedDigest=false,wrongOwnerDigest=false,staleConfig=false,wrongVisibleUrl=false,wrongConfigScope=false,changeBeforePromotion=false}={}){
   const owner='fixture-owner',uid='fixture-owner-uid',source=g(2),app=g(3),commit=g(1),scope='fixture-scope',epoch='fixture-epoch',targetRef='protocol22-staging',now=1000;
   const provider={projectId:'01a21334-6ca1-7504-b994-a3b2a35445d4',environmentId:'01a21334-6ca0-760d-ad58-0ae8114257f7',serviceId:'01a21334-6ca1-752c-ad19-2ace271bde70',sourceId:uuid(4),gitUrl:'https://github.com/luxhypnomaster/sulfi-hypnotherapy',rootDirectory:'.',sourceRef:'refs/heads/deploy/task26-hobby-context',origin:'https://protocol22-staging-protokol22.onreza.app'};
   const previous={deploymentId:uuid(5),releaseId:uuid(6),generation:'98',commitSha:g(4)};
@@ -73,12 +73,13 @@ async function integrationCases(api,hash){
   }};
   const gas7=api.createGas7Broker(gas7Broker),url='postgresql://fixture:SECRET_DO_NOT_LOG@fixture.invalid/fixture-db';
   const db={databaseId:uuid(11),attachmentId:uuid(12),providerBranchId:'fixture-branch',connectionMode:'direct',uriDigest:digest(url)};
-  const rows=new Map(),add=(k,v,isSecret=false,note=null)=>rows.set(k,{id:'fixture-'+k,key:k,value:isSecret?null:v,isSecret,environmentId:provider.environmentId,inherited:false,updatedAt:'fixture-time',note});
+  const rows=new Map(),protectedValues=new Map(),add=(k,v,isSecret=false,note=null)=>{if(isSecret)protectedValues.set(k,v);rows.set(k,{id:'fixture-'+k,key:k,value:isSecret?null:v,isSecret,environmentId:provider.environmentId,inherited:false,updatedAt:'fixture-time',note})};
   for(const [k,v] of Object.entries({P22_ENVIRONMENT:'staging',P22_IAM_R1:'enabled',P22_BACKUP:backupMode,P22_GOOGLE_WEB_AUDIENCE:badMedia?'foreign-web':profile.googleAudience,P22_DRIVE_CLIENT_ID:'48133443133-fixture.apps.googleusercontent.com',P22_DRIVE_PROBE_FOLDER_ID:'fixture-media'}))add(k,v);
   for(const k of ['P22_GAS7_READER_CREDENTIAL_JSON','P22_GAS7_WORKLOAD_CREDENTIAL_JSON','P22_GOOGLE_OWNER_SUBJECTS','P22_IAM_R1_SESSION_KEY','P22_IAM_R1_RATE_KEY','P22_DRIVE_VAULT_KEY','P22_DRIVE_CLIENT_SECRET'])if(!missingAuthKey||k!=='P22_IAM_R1_SESSION_KEY')add(k,'secret',true);
+  add('P22_MVP_PROFILE_JSON',JSON.stringify(x));add('P22_GREENFIELD_COMMIT_SHA',p.sourceSha);if(!partialConfig)add('P22_GREENFIELD_FIRST_START',p.startupOperationId);add('P22_STAGE26_DATABASE_URL',wrongProtectedDigest?'postgresql://fixture:WRONG@fixture.invalid/fixture-db':url,true,'not-a-value-proof');protectedValues.set('P22_GOOGLE_OWNER_SUBJECTS',JSON.stringify(wrongOwnerDigest?['foreign']:[owner]));if(wrongVisibleUrl)rows.get('P22_STAGE26_DATABASE_URL').value='postgresql://fixture:WRONG@fixture.invalid/fixture-db';if(wrongConfigScope)rows.get('P22_STAGE26_DATABASE_URL').inherited=true;
   const cctx={productId:provider.projectId,serviceId:provider.serviceId,sourceId:provider.sourceId,workspaceBindingGeneration:'1',environment:{productId:provider.projectId,productEnvironmentId:provider.environmentId,workspaceBindingGeneration:'1'}};
   const providerRequest=async(method,path,body)=>{
-   if(method==='PUT'){puts++;assert(path.endsWith('/config')&&body.variables.length===4&&!body.replaceScope&&!body.changeCategory);for(const v of body.variables){assert(!rows.has(v.key));add(v.key,v.value,v.isSecret,v.note)}return {context:cctx,message:'saved'}}
+   if(method==='PUT'){puts++;throw Error('CI_CONFIG_WRITE_FORBIDDEN')}
    if(path.endsWith('/services'))return {services:[{...provider,sourceType:'GIT',deletionRequestedAt:null}]};
    if(path.includes('/config?'))return {context:cctx,effective:[...rows.values()],variables:[...rows.values()]};
    if(path.endsWith('/connection'))return {db_name:x.database,connection_targets:{direct:{connection_uri:url,mode:'direct'}}};
@@ -90,25 +91,26 @@ async function integrationCases(api,hash){
     const parent=effect.read().active;b.admitStartupClaim(current,parent,p.startupOperationId);
     const child=effect.claim(current,{operationId:p.startupOperationId,kind:'P22',principal:profile.effectMachineSubject,binding:'startup'});effect.finish(current,child,{outcome:'SETTLED',receiptId:p.startupOperationId});return {};
    }
-   if(path.includes('/compare/'))return {status:'ahead',ahead_by:2,behind_by:0,merge_base_commit:{sha:previous.commitSha}};
+   if(path.includes('/compare/')){if(changeBeforePromotion)rows.get('P22_STAGE26_DATABASE_URL').updatedAt='changed-before-promotion';return {status:'ahead',ahead_by:2,behind_by:0,merge_base_commit:{sha:previous.commitSha}}}
    return {ref:p.releaseRef,object:{sha:ref}};
   };
   const approval={plan:p,profile:x,provider,databaseBinding:db,gas7Broker,ownerSubject:owner,googleWebAudience:profile.googleAudience,configurationQualification:null};
   const evidence={kind:'OWNER_CUSTODY_P22_PREFLIGHT_V1',planDigest:p.planDigest,provider,previous,databaseBinding:db,drainEvidenceRef:p.drainEvidenceRef,promotionEvidenceRef:p.promotionEvidenceRef,cutoverEvidenceRef:p.cutoverEvidenceRef,deliveryEvidenceRef:p.deliveryEvidenceRef,installationAuthorizationRef:p.installationAuthorizationRef,priorWriterFenced:true,isolatedDatabaseAuthorized:true,exclusiveServingWriter:true,nativeAutoRetained:true,observedAt:now,validUntil:8000};
   approval.preflightQualification=missingPreflight?null:{version:1,evidence,evidenceDigest:digest(evidence)};
   const port=api.createOnrezaGatewayPorts({approval,request:providerRequest,protectedStatus:async()=>({}),digest,clock:()=>now});
-  if(!missingProof){const qualification={kind:'PROVIDER_QUALIFIED_CONFIG_STAGING_V1',evidenceRef:'fixture-qualification',planDigest:p.planDigest,provider,previous,snapshotDigest:await port.snapshotDigest(),observedAt:now,validUntil:8000,semantics:['EXCLUSIVE_CONFIG_WRITER','MISSING_ONLY_BATCH','NO_INDEPENDENT_AUTO','ATOMIC_SECRET_AND_NOTE_READBACK']};approval.configurationQualification={...qualification,evidenceDigest:digest(qualification)}}
+  if(!missingProof){const qualification={kind:'PROVIDER_QUALIFIED_CONFIG_STAGING_V2',evidenceRef:'fixture-qualification',planDigest:p.planDigest,provider,previous,snapshotDigest:await port.snapshotDigest(),verifiedDatabaseUriDigest:digest(protectedValues.get('P22_STAGE26_DATABASE_URL')),verifiedOwnerSubjectsDigest:digest(JSON.parse(protectedValues.get('P22_GOOGLE_OWNER_SUBJECTS'))),observedAt:now,validUntil:8000,semantics:['EXCLUSIVE_CONFIG_WRITER','SCOPED_STAGED_CONFIG','NO_INDEPENDENT_AUTO','PROTECTED_VALUE_READBACK']};approval.configurationQualification={...qualification,evidenceDigest:digest(qualification)}}
+  if(staleConfig)rows.get('P22_STAGE26_DATABASE_URL').updatedAt='changed-after-readback';
   const run=(holder='123',resumeHolder=null)=>api.createProtectedRunner({approval,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest:async()=>activated?{status:200,body:{status:'ready',...(missingDeferredMarker?{}:{backup:'DEFERRED'})}}:{status:503,body:{status:'not_ready'}},digest,runP22FirstInstall:api.runP22FirstInstall,clock:()=>now,readAttempts:3,wait:async()=>{},resumeHolder}).run();
   return {run,map,counts:()=>({puts,patches,claims,finishes}),ctl,current,effect,p,x,approval,lost:()=>lost,activated:()=>activated};
  }
  const tests=[],test=(name,fn)=>tests.push({name,fn});
  test('real composed runner, private GAS7 bindings and actual effect state; repeat after nonvirgin registry',async()=>{
   const f=await fixture();equal((await f.run()).state,'READY');assert(f.activated()&&f.current.record.sequence===2);equal(f.effect.read().last.claim.operationId,'activate-fixture');equal(f.effect.read().startupLast,null);
-  equal((await f.run('124')).state,'READY');equal(f.counts(),{puts:1,patches:1,claims:1,finishes:1});
+  equal((await f.run('124')).state,'READY');equal(f.counts(),{puts:0,patches:1,claims:1,finishes:1});
   assert(!f.map.get('gas7.mvp.gateway.v1').includes('SECRET_DO_NOT_LOG'));
  });
  test('lost receipt write after DEPLOY finish recovered from exact last and installed marker before activation',async()=>{
-  const f=await fixture({loseReceipt:true});equal((await f.run()).state,'READY');assert(f.lost()&&f.activated());equal((await f.run('124')).state,'READY');equal(f.counts(),{puts:1,patches:1,claims:1,finishes:1});
+  const f=await fixture({loseReceipt:true});equal((await f.run()).state,'READY');assert(f.lost()&&f.activated());equal((await f.run('124')).state,'READY');equal(f.counts(),{puts:0,patches:1,claims:1,finishes:1});
  });
  test('no provider staging qualification: stop before ATTEMPTED and no config write',async()=>{
   const f=await fixture({missingProof:true});await reject(()=>f.run(),'GATEWAY_CONFIG_STAGING_EVIDENCE_REQUIRED');equal(f.counts(),{puts:0,patches:0,claims:0,finishes:0});equal(JSON.parse(f.map.get('gas7.mvp.gateway.v1')).journal,null);
@@ -124,8 +126,14 @@ async function integrationCases(api,hash){
    const f=await fixture({...opts,missingProof:true});await reject(()=>f.run(),code);equal(f.counts(),{puts:0,patches:0,claims:0,finishes:0});
   }
  });
+ test('incomplete staged config, stale snapshot, wrong actual secret, owner or scope never promote',async()=>{
+  for(const [opts,code] of [[{partialConfig:true},'GATEWAY_CONFIG_NOT_PREPARED'],[{wrongProtectedDigest:true},'GATEWAY_CONFIG_STAGING_EVIDENCE_REQUIRED'],[{wrongOwnerDigest:true},'GATEWAY_OWNER_ENV_CONFLICT'],[{staleConfig:true},'GATEWAY_CONFIG_SNAPSHOT_CONFLICT'],[{wrongVisibleUrl:true},'GATEWAY_DATABASE_CONNECTION_CONFLICT'],[{wrongConfigScope:true},'GATEWAY_CONFIG_SCOPE_CONFLICT']]){
+   const f=await fixture(opts);await reject(()=>f.run(),code);equal(f.counts(),{puts:0,patches:0,claims:0,finishes:0});
+  }
+ });
+ test('change after claim and comparison stops promotion without replay',async()=>{const f=await fixture({changeBeforePromotion:true});await reject(()=>f.run());equal(f.counts(),{puts:0,patches:0,claims:1,finishes:0});});
  test('ready response must explicitly confirm backup is deferred',async()=>{
-  const f=await fixture({missingDeferredMarker:true});await reject(()=>f.run(),'GATEWAY_READINESS_UNCONFIRMED');equal(f.counts(),{puts:1,patches:1,claims:1,finishes:1});
+  const f=await fixture({missingDeferredMarker:true});await reject(()=>f.run(),'GATEWAY_READINESS_UNCONFIRMED');equal(f.counts(),{puts:0,patches:1,claims:1,finishes:1});
  });
  test('actual CI OWNER binding denies wrong token and plan digest',async()=>{
   const f=await fixture(),q={targetRef:f.p.targetRef,plan:f.p,profile:f.x,holder:'123',resumeHolder:null};
