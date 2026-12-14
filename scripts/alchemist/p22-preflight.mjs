@@ -13,7 +13,7 @@ function preflightModule(){
  const fail=c=>{throw new DiagnosticError(c)};
  const credentialNames=['CLASPRC_JSON','GAS7_MVP_DEPLOY_APPROVAL','GAS7_GATEWAY_APPROVAL','GAS7_ONREZA_READER_TOKEN','P22_ONREZA_CONFIG_TOKEN','GOOGLE_WEB_CLIENT_ID'];
  const four=['P22_MVP_PROFILE_JSON','P22_STAGE26_DATABASE_URL','P22_GREENFIELD_COMMIT_SHA','P22_GREENFIELD_FIRST_START'];
- const secrets=['P22_GAS7_READER_CREDENTIAL_JSON','P22_GAS7_WORKLOAD_CREDENTIAL_JSON','P22_IAM_R1_SESSION_KEY','P22_IAM_R1_RATE_KEY','P22_DRIVE_VAULT_KEY'];
+ const secrets=['P22_GAS7_READER_CREDENTIAL_JSON','P22_GAS7_WORKLOAD_CREDENTIAL_JSON','P22_IAM_R1_SESSION_KEY','P22_IAM_R1_RATE_KEY','P22_DRIVE_VAULT_KEY','P22_BACKUP_ENCRYPTION_KEY','P22_BACKUP_LEDGER_KEY','P22_DRIVE_CLIENT_SECRET'];
  const flags={P22_ENVIRONMENT:'staging',P22_IAM_R1:'enabled',P22_BACKUP:'enabled'};
  const blockedFlags={P22_STAGING_SYNTHETIC:'enabled',P22_STAGING_GOOGLE:'enabled',P22_DRIVE_BOOTSTRAP:'enabled',P22_ADMIN_IAM_WRITES:'enabled',P22_MIGRATION_MODE:'window'};
  const profileKeys=['version','database','scope','epoch','audience','endpoint','targetRef','readerSubject','machineSubject','machineAudience','buildPolicy','ratePolicies','javaPath','classpath'];
@@ -80,7 +80,7 @@ function preflightModule(){
  function configCheck(v,sourceId,approval,ownerSubject){
   const c=v?.context,e=c?.environment;assert(c?.productId===target.projectId&&c.serviceId===target.serviceId&&uuid(c.sourceId)&&(!sourceId||sourceId===c.sourceId)&&e?.productEnvironmentId===target.environmentId&&e.productId===target.projectId&&gen(c.workspaceBindingGeneration)&&gen(e.workspaceBindingGeneration)&&Array.isArray(v.effective)&&Array.isArray(v.variables),'CONFIG_SCOPE_CONFLICT');
   const map=new Map();for(const z of v.effective){assert(typeof z?.key==='string'&&!map.has(z.key)&&typeof z.isSecret==='boolean','CONFIG_AMBIGUOUS');map.set(z.key,z)}
-  const out={required:{},existingSecrets:{},runtimeFlags:{},legacyFlags:{},owner:'UNKNOWN',profileMissing:[],profileMatchesApproval:'UNKNOWN'};
+  const out={required:{},existingSecrets:{},runtimeFlags:{},legacyFlags:{},owner:'UNKNOWN',profileMissing:[],profileMatchesApproval:'UNKNOWN',backupConfiguration:{}};
   for(const k of four){
    const z=map.get(k);let state='MISSING';
    if(z){state=z.environmentId!==target.environmentId||z.inherited!==false?'SCOPE_CONFLICT':z.value===null?z.isSecret?'MASKED':'UNKNOWN':typeof z.value==='string'&&z.value.length?'PRESENT':'INVALID';
@@ -99,10 +99,14 @@ function preflightModule(){
   for(const [k,value] of Object.entries(flags)){const z=map.get(k);out.runtimeFlags[k]=!z?'MISSING':z.isSecret?'UNKNOWN':z.value===value?'MATCH':'CONFLICT'}
   for(const [k,value] of Object.entries(blockedFlags)){const z=map.get(k);out.legacyFlags[k]=!z?'ABSENT':z.isSecret?'UNKNOWN':z.value===value?'CONFLICT':'CLEAR'}
   const e0=map.get('P22_E0_PROFILE');out.legacyFlags.P22_E0_PROFILE=!e0?'ABSENT':e0.isSecret?'UNKNOWN':e0.value?'CONFLICT':'CLEAR';
+  for(const k of ['P22_BACKUP_LEDGER_DIR','P22_DRIVE_PROBE_FOLDER_ID','P22_DRIVE_CLIENT_ID','P22_BACKUP_PRIVATE_FOLDER_ID','P22_GOOGLE_WEB_AUDIENCE']){
+   const z=map.get(k);out.backupConfiguration[k]=!z?'MISSING':z.value===null?'MASKED':typeof z.value==='string'&&z.value.length?'PRESENT':'INVALID';
+   if(k==='P22_BACKUP_PRIVATE_FOLDER_ID'&&z?.value!==null&&z?.value!==undefined&&z.value!=='1WwvrZWNmldIB6zQG67cVxdxH4B-_-_gc')out.backupConfiguration[k]='VALUE_CONFLICT';
+  }
   const o=map.get('P22_GOOGLE_OWNER_SUBJECTS');if(!o)out.owner='MISSING';else if(o.value===null)out.owner=o.isSecret?'MASKED':'UNKNOWN';else{let a;try{a=JSON.parse(o.value)}catch{}out.owner=!Array.isArray(a)||a.length!==1?'CONFLICT':ownerSubject?a[0]===ownerSubject?'MATCH':'CONFLICT':'PRESENT_UNVERIFIED'}
   return out;
  }
- async function database(read,kind,approval){
+ async function database(read,kind,approval,hash){
   const v=await read(kind,listPath);assert(Array.isArray(v?.data)&&v.data.length<=1000,'DATABASE_LIST_UNKNOWN');
   const matches=[];for(const d of v.data){
    assert(uuid(d?.id)&&Array.isArray(d.projectAttachments),'DATABASE_LIST_UNKNOWN');
@@ -118,15 +122,17 @@ function preflightModule(){
   assert(c?.db_name===actual.dbName&&u?.mode==='direct'&&typeof u.connection_uri==='string'&&/^postgres(?:ql)?:\/\//.test(u.connection_uri),'DATABASE_CONNECTION_CONFLICT');
   let uri;try{uri=new URL(u.connection_uri)}catch{fail('DATABASE_CONNECTION_CONFLICT')}
   assert(['postgres:','postgresql:'].includes(uri.protocol)&&decodeURIComponent(uri.pathname.slice(1))===actual.dbName&&uri.hostname&&uri.username,'DATABASE_CONNECTION_CONFLICT');
+  if(expected)assert(typeof hash==='function'&&/^[a-f0-9]{64}$/.test(expected.uriDigest||'')&&hash(u.connection_uri)===expected.uriDigest,'DATABASE_APPROVAL_CONFLICT');
   if(approval?.plan?.database!==undefined)assert(approval.plan.database===actual.dbName,'DATABASE_APPROVAL_CONFLICT');
   // Caller receives only facts, never identifiers, URI, passwords, digests.
   return {attachment:'MATCH',connectionIdentity:'MATCH',connectionMode:'DIRECT',approvedBinding:expected?'MATCH':'MISSING',isolation:'NOT_ATTESTED',sqlConnectivity:'NOT_RUN'};
  }
  async function diagnose({env,read,googleRead=async()=>({owner:'NOT_RUN',activeRuntime:'NOT_RUN'}),hash}){
-  const a=parseOptional(env.GAS7_GATEWAY_APPROVAL),result={version:1,mode:'P22-PREFLIGHT',readOnly:true,credentials:Object.fromEntries(credentialNames.map(k=>[k,present(env[k])])),material:material(env.GAS7_GATEWAY_APPROVAL),checks:{},providerSemantics:{stagedUntilNextDeployment:'DOCUMENTED_NOT_LIVE_TESTED',missingOnlyAtomicBatch:'NOT_ATTESTED',exclusiveWriter:'NOT_ATTESTED',maskedSecretNoteBinding:'NOT_ATTESTED',safeWriteQualification:'NOT_ATTESTED'},decision:'HOLD'};
+  const a=parseOptional(env.GAS7_GATEWAY_APPROVAL),old=parseOptional(env.GAS7_MVP_DEPLOY_APPROVAL),oldPlan=old?.provisioning?.plan,result={version:1,mode:'P22-PREFLIGHT',readOnly:true,credentials:Object.fromEntries(credentialNames.map(k=>[k,present(env[k])])),material:material(env.GAS7_GATEWAY_APPROVAL),checks:{},existingGas7Material:{approval:present(env.GAS7_MVP_DEPLOY_APPROVAL)?old?'PRESENT':'INVALID':'MISSING',provisioningPlan:!!oldPlan,profile:!!oldPlan?.profile,providerReadMetadata:!!oldPlan?.providerRead,ownerUid:!!oldPlan?.ownerUid,registryScope:!!oldPlan?.profile?.authority?.scope,registryEpoch:!!oldPlan?.profile?.authority?.epoch},providerSemantics:{stagedUntilNextDeployment:'DOCUMENTED_NOT_LIVE_TESTED',missingOnlyAtomicBatch:'NOT_ATTESTED',exclusiveWriter:'NOT_ATTESTED',maskedSecretNoteBinding:'NOT_ATTESTED',safeWriteQualification:'NOT_ATTESTED'},decision:'HOLD'};
   const run=async(name,fn)=>{try{result.checks[name]={state:'PASS',...await fn()};return true}catch(e){result.checks[name]={state:'BLOCKED',code:safeError(e)};return false}};
   let ownerSubject=null;
-  await run('google',async()=>{const v=await googleRead();ownerSubject=typeof v?.ownerSubject==='string'?v.ownerSubject:null;return {owner:v?.owner==='MATCH'?'MATCH':'UNKNOWN',activeRuntime:v?.activeRuntime==='V11_MATCH'?'V11_MATCH':'UNKNOWN',scriptAcl:v?.scriptAcl==='MATCH'?'MATCH':'UNKNOWN',registry:v?.registry==='MATCH'?'MATCH':'UNKNOWN',protectedFloor:'NOT_ATTESTED',scriptProperties:'NOT_ACCESSIBLE_VIA_READ_API'}});
+  await run('google',async()=>{const v=await googleRead();ownerSubject=typeof v?.ownerSubject==='string'?v.ownerSubject:null;return {owner:['MATCH','UNAVAILABLE','DENIED','UNKNOWN'].includes(v?.owner)?v.owner:'UNKNOWN',activeRuntime:['V11_MATCH','CONFLICT','UNAVAILABLE','UNKNOWN'].includes(v?.activeRuntime)?v.activeRuntime:'UNKNOWN',scriptAcl:['MATCH','CONFLICT','UNAVAILABLE','UNKNOWN'].includes(v?.scriptAcl)?v.scriptAcl:'UNKNOWN',registry:['MATCH','CONFLICT','UNAVAILABLE','UNKNOWN'].includes(v?.registry)?v.registry:'UNKNOWN',protectedFloor:'NOT_ATTESTED',scriptProperties:'NOT_ACCESSIBLE_VIA_READ_API'}});
+  const g=result.checks.google;if(g.state==='PASS'&&[g.owner,g.activeRuntime,g.scriptAcl,g.registry].some(v=>!['MATCH','V11_MATCH'].includes(v)))g.state='PARTIAL';
   const distinct=token(env.GAS7_ONREZA_READER_TOKEN)&&token(env.P22_ONREZA_CONFIG_TOKEN)&&env.GAS7_ONREZA_READER_TOKEN!==env.P22_ONREZA_CONFIG_TOKEN;
   result.credentials.distinctProviderCredentials=distinct;
   let workspaceId=null,sourceId=null;
@@ -138,10 +144,15 @@ function preflightModule(){
    await run(kind+'_grants',async()=>{const v=await read(kind,'/v1/workspaces/?limit=100');assert(workspaceId&&Array.isArray(v?.workspaces)&&v.hasMore===false,'GRANT_METADATA_UNKNOWN');const rows=v.workspaces.filter(x=>x.id===workspaceId);assert(rows.length===1&&Array.isArray(rows[0].permissions)&&rows[0].permissions.every(x=>typeof x==='string'),'GRANT_METADATA_UNKNOWN');const p=rows[0].permissions;return {scopeMetadata:'AVAILABLE',projectsRead:p.includes('projects.read'),deploymentsRead:p.includes('deployments.read'),envRead:p.includes('env.read'),envWrite:p.includes('env.write'),serviceWriteProbe:'NOT_RUN'}});
    await run(kind+'_previous',async()=>{const s=servingCheck(await read(kind,servingPath));assert(s.converged&&s.generation===target.previous.generation&&s.deploymentId===target.previous.deploymentId&&s.releaseId===target.previous.releaseId,'PREVIOUS_SERVING_CONFLICT');const d=exactDeployment(await read(kind,'/v1/deployments/'+s.deploymentId),s.deploymentId);assert(d.status==='LIVE'&&d.isActive&&d.commitSha===target.previous.commitSha,'PREVIOUS_DEPLOYMENT_CONFLICT');const r=await read(kind,releasePath),rows=r?.releases?.filter(x=>x.releaseId===s.releaseId);assert(rows?.length===1&&rows[0].deploymentId===s.deploymentId&&['SHA256','BLAKE3'].includes(rows[0].contentDigest?.algorithm)&&/^[a-f0-9]{64}$/.test(rows[0].contentDigest?.value||''),'RETAINED_RELEASE_UNKNOWN');await idle(read,kind,s);return {previousLive:'MATCH',retainedRelease:'MATCH',inventory:'IDLE_SNAPSHOT',exclusiveWriter:'NOT_ATTESTED'}});
    await run(kind+'_configuration',async()=>{assert(sourceId!==null,'SOURCE_NOT_VERIFIED');return configCheck(await read(kind,configPath),sourceId,a,ownerSubject)});
-   await run(kind+'_database',async()=>{assert(sourceId!==null,'SOURCE_NOT_VERIFIED');return database(read,kind,a)});
+   await run(kind+'_database',async()=>{assert(sourceId!==null,'SOURCE_NOT_VERIFIED');return database(read,kind,a,hash)});
   }
+  if(!available.includes('reader'))result.checks.reader_credential={state:'BLOCKED',code:present(env.GAS7_ONREZA_READER_TOKEN)?'CREDENTIAL_FORMAT_INVALID':'GAS7_ONREZA_READER_TOKEN_MISSING'};
   if(!available.includes('config'))result.checks.config_credential={state:'BLOCKED',code:present(env.P22_ONREZA_CONFIG_TOKEN)?'CREDENTIAL_FORMAT_INVALID':'P22_ONREZA_CONFIG_TOKEN_MISSING'};
   else if(!distinct)result.checks.config_credential={state:'BLOCKED',code:'DISTINCT_CONFIG_CREDENTIAL_NOT_VERIFIED'};
+  for(const kind of kinds){
+   const g=result.checks[kind+'_grants'];if(g?.state==='PASS'&&!g.envRead)g.state='PARTIAL';
+   const c=result.checks[kind+'_configuration'];if(c?.state==='PASS'&&([...Object.values(c.required),...Object.values(c.existingSecrets),...Object.values(c.runtimeFlags),...Object.values(c.legacyFlags),...Object.values(c.backupConfiguration),c.owner].some(v=>!['MATCH','PRESENT','MASKED','CLEAR','ABSENT'].includes(v))))c.state='PARTIAL';
+  }
   // No diagnostic result is authorization to write. Missing material and
   // unsupported provider semantics remain explicit, even when GETs pass.
   return result;
