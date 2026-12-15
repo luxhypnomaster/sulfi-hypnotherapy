@@ -14,7 +14,7 @@ import {createProtectedRunner,createOnrezaGatewayPorts} from './deployment-gatew
 const fail=c=>{throw Error(c)},check=(x,c)=>{if(!x)fail(c)};
 const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
 const digest=v=>createHash('sha256').update(canon(v)).digest('hex');
-const wait=async n=>new Promise(r=>setTimeout(r,Math.min(5000,1000*n)));
+const wait=async(n,stage)=>{if(stage)console.log('GATEWAY_PENDING='+stage+' attempt='+n);await new Promise(r=>setTimeout(r,Math.min(5000,1000*n)))};
 const isSafeCode=c=>typeof c==='string'&&(/^GATEWAY_[A-Z_]{1,90}$/.test(c)||['COMMON_EFFECT_BUSY','GAS7_OPERATION_DENIED','GAS7_STATE_CONFLICT','GAS7_OPERATION_UNAVAILABLE','GAS7_BINDING_REQUIRED'].includes(c));
 const safeCode=e=>isSafeCode(e?.message)?e.message:'GATEWAY_CI_EXTERNAL_FAILURE';
 let credential;
@@ -129,7 +129,7 @@ try{
   const configuration=createMissingConfiguration(ports);
   check(await configuration.read(p)==='COMPLETE','GATEWAY_CONFIG_NOT_PREPARED');
  }
- const result=await createProtectedRunner({approval:approved,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest,digest,runP22FirstInstall,wait,readAttempts:90,resumeHolder,recoverClaim}).run();
+ const result=await createProtectedRunner({approval:approved,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest,digest,runP22FirstInstall,wait,readAttempts:90,resumeHolder,recoverClaim,progress:s=>console.log('GATEWAY_PROGRESS='+s)}).run();
  const evidence=join(temp,'alchemist-evidence');mkdirSync(evidence,{recursive:true,mode:0o700});
  writeFileSync(join(evidence,'P22_GATEWAY.json'),JSON.stringify(result),{mode:0o600});
  console.log('GATEWAY_READY='+result.sourceSha);

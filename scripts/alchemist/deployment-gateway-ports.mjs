@@ -77,7 +77,7 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
  // Native scoped preparation and protected readback precede the CI dispatch.
  return Object.freeze({resolveMaterial,readEnvironment,writeMissingAtomically:async()=>fail('GATEWAY_CONFIG_NOT_PREPARED'),assertNoIndependentAuto:async()=>{await readEnvironment();return true},service,snapshotDigest:async()=>snapshot(await config())});
 }
-export function createProtectedRunner({approval,holder,gas7,github,providerRequest,readyRequest,digest,runP22FirstInstall,clock=()=>Date.now(),wait,readAttempts=90,resumeHolder=null,recoverClaim=false}){
+export function createProtectedRunner({approval,holder,gas7,github,providerRequest,readyRequest,digest,runP22FirstInstall,clock=()=>Date.now(),wait,readAttempts=90,resumeHolder=null,recoverClaim=false,progress=()=>{}}){
  const fail=c=>{throw protectedGatewayError(c)},check=(x,c)=>{if(!x)fail(c)},p=approval.plan,{planDigest,...material}=p;
  check(p.planDigest===digest(material)&&p.profileDigest===digest(approval.profile)&&p.server==='P22'&&p.mode==='FIRST_INSTALL','GATEWAY_PLAN_DIGEST_CONFLICT');
  const basic={targetRef:p.targetRef,planDigest:p.planDigest,holder};
@@ -91,7 +91,11 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
    Number.isSafeInteger(e.observedAt)&&e.observedAt<=clock()&&Number.isSafeInteger(e.validUntil)&&e.validUntil>clock()&&e.validUntil<=p.validUntil,
    'GATEWAY_PROTECTED_PREFLIGHT_EVIDENCE_REQUIRED');
  }
- const status=async()=>{const s=await gas7.control('gas7.gatewayStatus',basic);check(s?.planDigest===p.planDigest&&s.identityDigest===p.identityDigest&&['PREPARING','INSTALLED'].includes(s.state),'GATEWAY_PROTECTED_STATE_UNKNOWN');return s};
+ let lastProgress=null;
+ const status=async()=>{const s=await gas7.control('gas7.gatewayStatus',basic);check(s?.planDigest===p.planDigest&&s.identityDigest===p.identityDigest&&['PREPARING','INSTALLED'].includes(s.state),'GATEWAY_PROTECTED_STATE_UNKNOWN');
+  const stages=Object.fromEntries(['CONFIGURE','ADMISSION','CLAIM','PROMOTE','DELIVERY','SETTLEMENT','FINISH','READY'].filter(k=>['ATTEMPTED','COMPLETE'].includes(s.journal?.stages?.[k])).map(k=>[k,s.journal.stages[k]]));
+  const safe=JSON.stringify({state:s.state,stages,delivery:!!s.delivery||!!s.currentDelivery,startup:!!s.startup||s.state==='INSTALLED',normalPlaneActive:s.normalPlaneActive===true});
+  if(safe!==lastProgress){lastProgress=safe;progress(safe)}return s};
  const env=createOnrezaGatewayPorts({approval,request:providerRequest,protectedStatus:status,digest,clock});
  const configRead=createMissingConfiguration(env);
  const verifyPrepared=async()=>check(await configRead.read(p)==='COMPLETE','GATEWAY_CONFIG_NOT_PREPARED');
