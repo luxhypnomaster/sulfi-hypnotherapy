@@ -97,7 +97,7 @@ export function createGatewayControl({storePort,profile,sourceSha,authorizeOwner
   checkPlan(old,old.runtimeSha);
   const semantic=v=>Object.fromEntries(Object.entries(v).filter(([k])=>!['runtimeSha','validUntil','planDigest'].includes(k)));
   const now=clock(),duration=72*60*60*1000,fresh=same(s.plan,old);
-  require(q.resumeHolder!==null&&same(semantic(old),semantic(p))&&old.validUntil<=now&&p.validUntil>now&&p.validUntil<=now+duration&&p.validUntil>old.validUntil&&(fresh?p.validUntil>=now+duration-300000:same(s.plan,p)),'GATEWAY_RENEWAL_PLAN_CONFLICT');
+  require(q.resumeHolder!==null&&same(semantic(old),semantic(p))&&old.validUntil<=now&&p.validUntil>now&&p.validUntil<=now+duration&&p.validUntil>old.validUntil&&(fresh||same(s.plan,p)),'GATEWAY_RENEWAL_PLAN_CONFLICT');
   const st=effect.read(),j=s.journal,a=read(admissionKey);
   const ids=[p.operationId,p.startupOperationId];
   require(s.receipt===null&&virgin(current,p)&&st.active===null&&st.startup===null&&st.startupLast===null&&!ids.includes(st.last?.claim?.operationId)&&read(markerKey)===null&&read(settlementKey)===null,'GATEWAY_RENEWAL_EFFECT_CONFLICT');
