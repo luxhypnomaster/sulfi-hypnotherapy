@@ -30,7 +30,7 @@ async function materialCases(api,hash){
   const r=api.runtime,g={sourceSha:'45f6772181c4cfd54fac24181f0092785303ac91',version:14,fingerprint:h(9),scriptId:'fixture-script',deploymentId:'fixture-deployment'};
   const a={mode:'INSTALL',sourceSha:g.sourceSha,scriptId:g.scriptId,deploymentId:g.deploymentId,previousVersion:r.version,previousHeadHash:r.fingerprint,previousVersionHash:r.fingerprint,candidateHash:g.fingerprint,provisioningDigest:r.provisioningDigest};
   const e=api.resolveApprovedRuntime(g,a);assert(api.verifyRuntime({...e,headFingerprint:e.fingerprint},e));
-  for(const delta of [{sourceSha:g.sourceSha.replace(/^3/,'4')},{version:13},{fingerprint:h(8)},{deploymentId:'other'}])reject(()=>api.resolveApprovedRuntime({...g,...delta},a),'GATEWAY_RENEWAL_RUNTIME_PIN_CONFLICT');
+  for(const delta of [{sourceSha:(g.sourceSha[0]==='0'?'1':'0')+g.sourceSha.slice(1)},{version:13},{fingerprint:h(8)},{deploymentId:'other'}])reject(()=>api.resolveApprovedRuntime({...g,...delta},a),'GATEWAY_RENEWAL_RUNTIME_PIN_CONFLICT');
   for(const delta of [{previousVersion:12},{previousHeadHash:h(8)},{previousVersionHash:h(8)},{candidateHash:h(8)},{provisioningDigest:h(8)},{sourceSha:'7'.repeat(40)},{scriptId:'other'}])reject(()=>api.resolveApprovedRuntime(g,{...a,...delta}),'GATEWAY_RENEWAL_RUNTIME_PIN_CONFLICT');
   reject(()=>api.resolveApprovedRuntime(g,a,true),'GATEWAY_RENEWAL_RUNTIME_PIN_CONFLICT');
   for(const delta of [{sourceSha:r.sourceSha},{headFingerprint:h(8)},{fingerprint:h(8)},{provisioningDigest:h(8)},{version:15}])reject(()=>api.verifyRuntime({...e,headFingerprint:e.fingerprint,...delta},e),'GATEWAY_RENEWAL_RUNTIME_PIN_CONFLICT');
