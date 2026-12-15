@@ -1,5 +1,5 @@
 import {readGatewayRegistry} from './p22-registry-read.mjs';
-import {runtime,p22,verifyRuntime,verifyProvider,configCredential,configGrants,assemble,finalize} from './p22-execution-material.mjs';
+import {runtime,p22,verifyRuntime,resolveApprovedRuntime,verifyProvider,configCredential,configGrants,assemble,finalize} from './p22-execution-material.mjs';
 import {readSealedProfile} from './p22-sealed-profile.mjs';
 import {readFileSync,writeFileSync,rmSync,mkdirSync} from 'node:fs';
 import {resolve,join} from 'node:path';
@@ -67,6 +67,7 @@ try{
  let prior;try{prior=JSON.parse(process.env.GAS7_MVP_DEPLOY_APPROVAL||'null')}catch{fail('GATEWAY_EXISTING_PROVISIONING_MATERIAL_MISSING')}
  const g=materialMode?{scriptId:target.scriptId,deploymentId:prior?.deploymentId,version:runtime.version,sourceSha:runtime.sourceSha,fingerprint:runtime.fingerprint,aclReadback:prior?.aclReadback}:a.gas7,api='https://script.googleapis.com/v1/projects/'+target.scriptId;
  check(g.scriptId===target.scriptId&&Number.isSafeInteger(g.version)&&g.version>0&&/^[a-f0-9]{64}$/.test(g.fingerprint)&&typeof g.deploymentId==='string'&&g.deploymentId.length>0,'GATEWAY_GAS7_PIN_INVALID');
+ const expectedRuntime=resolveApprovedRuntime(g,prior,materialMode);
  const project=(await client.request({url:api})).data;verifyPinnedTarget(target,project,identity.email);
  try{const acl=await readScriptAcl(client,target.scriptId,identity.email);check(acl.privateVerified===true&&acl.ownerOnly===true,'GATEWAY_SCRIPT_ACL_DENIED')}
  catch(e){
@@ -79,9 +80,9 @@ try{
  check(sourceFingerprint(head.files)===g.fingerprint&&sourceFingerprint(ver.files)===g.fingerprint,'GATEWAY_GAS7_FINGERPRINT_CONFLICT');
  const initial=ver.files.find(f=>f.name==='InitialConfig'&&f.type==='SERVER_JS'),match=/^var AlchemistInitialConfig=(\{[^\r\n]*\});\s*$/.exec(initial?.source||'');
  check(match,'GATEWAY_GAS7_RUNTIME_CONFLICT');const initialConfig=JSON.parse(match[1]);
- verifyRuntime({version:g.version,sourceSha:initialConfig.sourceSha,fingerprint:sourceFingerprint(ver.files),headFingerprint:sourceFingerprint(head.files),provisioningDigest:initialConfig.gas7ProvisioningDigest});
- check(g.sourceSha===runtime.sourceSha&&g.fingerprint===runtime.fingerprint&&initialConfig.ownerSubject===identity.sub,'GATEWAY_V13_PIN_CONFLICT');
- const sealed=await readSealedProfile({client,identity,initialConfig,approvalRaw:process.env.GAS7_MVP_DEPLOY_APPROVAL,readerToken:reader});delete process.env.GAS7_MVP_DEPLOY_APPROVAL;
+ verifyRuntime({version:g.version,sourceSha:initialConfig.sourceSha,fingerprint:sourceFingerprint(ver.files),headFingerprint:sourceFingerprint(head.files),provisioningDigest:initialConfig.gas7ProvisioningDigest},expectedRuntime);
+ check(g.sourceSha===expectedRuntime.sourceSha&&g.fingerprint===expectedRuntime.fingerprint&&initialConfig.ownerSubject===identity.sub,'GATEWAY_V13_PIN_CONFLICT');
+ const sealed=await readSealedProfile({client,identity,initialConfig,approvalRaw:process.env.GAS7_MVP_DEPLOY_APPROVAL,readerToken:reader,expectedRuntime});delete process.env.GAS7_MVP_DEPLOY_APPROVAL;
  if(materialMode&&a.provider===undefined)a.provider=sealed.provider;
  check(digest(a.provider)===digest(sealed.provider),'GATEWAY_SEALED_PROVIDER_CONFLICT');
  if(materialMode){
@@ -90,7 +91,7 @@ try{
   const draft=assemble({installerSha:a.installerSha,sealedPlan:sealed.plan,identity,registry,gas7:g,provider:a.provider,databaseBinding:a.databaseBinding,profile:a.profile,intent:a.intent,digest});
   a=finalize(draft,a.preflightQualification,a.configurationQualification,digest);p=a.plan;x=a.profile;
  }
- validatePlan(p);check(p.runtimeSha===runtime.sourceSha&&p.sourceSha===p22.sourceSha&&p.appSha===p22.appSha&&p.planDigest===digest(Object.fromEntries(Object.entries(p).filter(([k])=>k!=='planDigest')))&&p.profileDigest===digest(x),'GATEWAY_CI_PIN_CONFLICT');
+ validatePlan(p);check(p.runtimeSha===expectedRuntime.sourceSha&&p.sourceSha===p22.sourceSha&&p.appSha===p22.appSha&&p.planDigest===digest(Object.fromEntries(Object.entries(p).filter(([k])=>k!=='planDigest')))&&p.profileDigest===digest(x),'GATEWAY_CI_PIN_CONFLICT');
  const gas7Broker={endpoint:x.endpoint,ownerToken:async()=>{const v=await verifiedDeployIdentity(client,saved);check(v.identity.sub===identity.sub,'GATEWAY_OWNER_IDENTITY_CHANGED');return v.token}};
  const gas7=createGas7Broker(gas7Broker);
  const providerRequest=(method,path,body)=>{

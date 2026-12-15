@@ -24,8 +24,16 @@ function executionMaterial(){
   check(expected&&rootDirectory(expected.rootDirectory)&&actual.serviceId===expected.serviceId&&actual.sourceId===expected.sourceId&&actual.sourceRef===expected.sourceRef&&actual.gitUrl===expected.gitUrl&&actual.rootDirectory===expected.rootDirectory&&actual.sourceType==='GIT'&&actual.deletionRequestedAt===null,'GATEWAY_SEALED_PROVIDER_CONFLICT');
   return true;
  }
- function verifyRuntime({version,sourceSha,fingerprint,headFingerprint,provisioningDigest}){
-  check(version===runtime.version&&sourceSha===runtime.sourceSha&&fingerprint===runtime.fingerprint&&headFingerprint===runtime.fingerprint&&provisioningDigest===runtime.provisioningDigest,'GATEWAY_V13_PIN_CONFLICT');return true;
+ // Renewal is limited to the exact reviewed server commit and its separately
+ // approved deployment. The legacy material assembler remains pinned to v13.
+ function resolveApprovedRuntime(g,prior,materialMode=false){
+  if(g?.sourceSha===runtime.sourceSha){check(g.version===runtime.version&&g.fingerprint===runtime.fingerprint,'GATEWAY_V13_PIN_CONFLICT');return runtime}
+  const mode=prior?.mode??'INSTALL';
+  check(!materialMode&&g?.sourceSha==='45f6772181c4cfd54fac24181f0092785303ac91'&&Number.isSafeInteger(g.version)&&g.version>runtime.version&&sha(g.fingerprint)&&id(g.scriptId)&&id(g.deploymentId)&&prior?.sourceSha===g.sourceSha&&prior.scriptId===g.scriptId&&prior.deploymentId===g.deploymentId&&prior.previousVersion===runtime.version&&prior.previousHeadHash===runtime.fingerprint&&prior.previousVersionHash===runtime.fingerprint&&prior.candidateHash===g.fingerprint&&prior.provisioningDigest===runtime.provisioningDigest&&(mode==='INSTALL'||(['RESUME','ACTIVATE_EXISTING'].includes(mode)&&prior.resumeVersion===g.version)),'GATEWAY_RENEWAL_RUNTIME_PIN_CONFLICT');
+  return Object.freeze({sourceSha:g.sourceSha,version:g.version,fingerprint:g.fingerprint,provisioningDigest:runtime.provisioningDigest});
+ }
+ function verifyRuntime({version,sourceSha,fingerprint,headFingerprint,provisioningDigest},expected=runtime){
+  check(version===expected.version&&sourceSha===expected.sourceSha&&fingerprint===expected.fingerprint&&headFingerprint===expected.fingerprint&&provisioningDigest===expected.provisioningDigest,expected===runtime?'GATEWAY_V13_PIN_CONFLICT':'GATEWAY_RENEWAL_RUNTIME_PIN_CONFLICT');return true;
  }
  function configCredential(reader,config){
   check(token(reader),'GATEWAY_READER_TOKEN_MISSING_OR_INVALID');
@@ -71,6 +79,6 @@ function executionMaterial(){
   validateConfigurationQualification(draft,c,digest,now);
   return {...draft,preflightQualification,configurationQualification:c};
  }
- return {runtime,p22,rootDirectory,providerFromSealed,verifyProvider,verifyRuntime,configCredential,configGrants,assemble,validateConfigurationQualification,finalize};
+ return {runtime,p22,rootDirectory,providerFromSealed,verifyProvider,verifyRuntime,resolveApprovedRuntime,configCredential,configGrants,assemble,validateConfigurationQualification,finalize};
 }
-export const {runtime,p22,rootDirectory,providerFromSealed,verifyProvider,verifyRuntime,configCredential,configGrants,assemble,validateConfigurationQualification,finalize}=executionMaterial();
+export const {runtime,p22,rootDirectory,providerFromSealed,verifyProvider,verifyRuntime,resolveApprovedRuntime,configCredential,configGrants,assemble,validateConfigurationQualification,finalize}=executionMaterial();
