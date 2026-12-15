@@ -2,7 +2,7 @@ import {onrezaHistoricalCancelled,onrezaHistoricalUnreferenced} from '../../serv
 import {runtime,rootDirectory,verifyProvider} from './p22-execution-material.mjs';
 // P22-PREFLIGHT: fixed target, GET-only diagnostics, no deployment authority.
 function preflightModule(){
- const target=Object.freeze({projectId:'01a21334-6ca1-7504-b994-a3b2a35445d4',environmentId:'01a21334-6ca0-760d-ad58-0ae8114257f7',serviceId:'01a21334-6ca1-752c-ad19-2ace271bde70',branch:'deploy/task26-hobby-context',rootDirectory:'.',gitUrl:'https://github.com/luxhypnomaster/sulfi-hypnotherapy',previous:{deploymentId:'01a23ca8-0bdf-72b8-884b-2b626affd89c',releaseId:'a47f20cd-9a1b-4eb0-af3e-bc0780f2de86',generation:'98',commitSha:'e7715b77fb4003cf61632aeee0221d94288449b6'},p22Sha:'63b3ac21cf2d71d3e3dcdfdbd979169067a8f7ac',appSha:'a41ef01b336f240e22198598e1c11f711761c934'});
+ const target=Object.freeze({projectId:'01a21334-6ca1-7504-b994-a3b2a35445d4',environmentId:'01a21334-6ca0-760d-ad58-0ae8114257f7',serviceId:'01a21334-6ca1-752c-ad19-2ace271bde70',branch:'deploy/task26-hobby-context',rootDirectory:'.',gitUrl:'https://github.com/luxhypnomaster/sulfi-hypnotherapy',previous:{deploymentId:'01a23ca8-0bdf-72b8-884b-2b626affd89c',releaseId:'a47f20cd-9a1b-4eb0-af3e-bc0780f2de86',generation:'98',commitSha:'e7715b77fb4003cf61632aeee0221d94288449b6'},p22Sha:'b961ffccb83b2a76b283a4fb942560730451f44e',appSha:'075aa35e3a3848eddc7159d9ed0b64fd9bc91a68'});
  const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
  const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
  const gen=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(x);
