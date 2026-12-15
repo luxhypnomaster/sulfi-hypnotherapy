@@ -98,7 +98,14 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
  const journal={
   async withExclusive(target,fn){
    check(target===p.targetRef,'GATEWAY_LEASE_DENIED');
-   const v=await gas7.control('gas7.gatewayOpen',{targetRef:target,plan:p,profile:approval.profile,holder,resumeHolder});check(v?.state==='OPEN'&&v.planDigest===p.planDigest,'GATEWAY_LEASE_DENIED');
+   const renewing=Object.hasOwn(approval,'renewalFrom');
+   if(renewing){
+    check(recoverClaim===true&&resumeHolder!==null,'GATEWAY_RENEWAL_AUTHORIZATION_INVALID');
+    qualifyEvidence();await verifyPrepared();
+    const ref=await github.request('GET','https://api.github.com/repos/luxhypnomaster/sulfi-hypnotherapy/git/ref/'+p.releaseRef.slice(5));
+    check(ref?.ref===p.releaseRef&&ref.object?.sha===p.previous.commitSha,'GATEWAY_SERVING_REF_CONFLICT');
+   }
+   const v=await gas7.control('gas7.gatewayOpen',{targetRef:target,plan:p,profile:approval.profile,holder,resumeHolder,...(renewing?{renewalFrom:approval.renewalFrom}:{})});check(v?.state==='OPEN'&&v.planDigest===p.planDigest,'GATEWAY_LEASE_DENIED');
    try{
     const s=await status();
     if(s.state!=='INSTALLED'){

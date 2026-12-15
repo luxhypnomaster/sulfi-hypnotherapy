@@ -52,6 +52,11 @@ try{
   check(String(old.id)===a.resumeHolder&&old.status==='completed'&&old.event==='workflow_dispatch'&&old.head_branch==='main'&&old.path==='.github/workflows/alchemist-server-deploy.yml'&&old.repository?.full_name==='luxhypnomaster/sulfi-hypnotherapy','GATEWAY_PRIOR_RUN_NOT_TERMINAL');resumeHolder=a.resumeHolder;
   if(a.claimRecoveryRunNumber!==undefined){check(old.conclusion==='failure'&&Number.isSafeInteger(old.run_number)&&BigInt(a.claimRecoveryRunNumber)>BigInt(old.run_number),'GATEWAY_CLAIM_RECOVERY_AUTHORIZATION_INVALID');recoverClaim=true;}
  }
+ if(Object.hasOwn(a,'renewalFrom')){
+  check(!materialMode&&recoverClaim===true,'GATEWAY_RENEWAL_AUTHORIZATION_INVALID');
+  const old=validatePlan(a.renewalFrom),semantic=v=>Object.fromEntries(Object.entries(v).filter(([k])=>!['runtimeSha','validUntil','planDigest'].includes(k)));
+  check(old.planDigest===digest(Object.fromEntries(Object.entries(old).filter(([k])=>k!=='planDigest')))&&digest(semantic(old))===digest(semantic(p))&&old.validUntil<=Date.now()&&p.validUntil>old.validUntil,'GATEWAY_RENEWAL_PLAN_CONFLICT');
+ }
  credential=resolve(temp,'alchemist.clasprc.json');writeFileSync(credential,process.env.CLASPRC_JSON,{mode:0o600});delete process.env.CLASPRC_JSON;
  const root=resolve(temp,'clasp-tool/node_modules/@google/clasp/build/src/auth');
  const {FileCredentialStore}=await import(pathToFileURL(join(root,'file_credential_store.js')));

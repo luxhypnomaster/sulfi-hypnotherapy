@@ -24,8 +24,8 @@ export function createGatewayControl({storePort,profile,sourceSha,authorizeOwner
   require(o&&id(o.uid)&&id(o.subject),'GATEWAY_OWNER_DENIED');
   return hash({uid:o.uid,subject:o.subject});
  }
- function checkPlan(p){
-  require(exact(p,planKeys)&&p.version===1&&p.server==='P22'&&p.mode==='FIRST_INSTALL'&&p.auto===true&&p.runtimeSha===sourceSha&&p.targetRef===profile.targetRef&&p.scope===profile.authority.scope&&p.epoch===profile.authority.epoch&&sha(p.sourceSha)&&sha(p.appSha)&&sha(p.authorityDigest,64)&&sha(p.identityDigest,64)&&sha(p.profileDigest,64)&&sha(p.planDigest,64)&&p.deliveryMode==='GREENFIELD_AUTO'&&p.releaseRef==='refs/heads/'+profile.provider.branch&&p.releaseRef==='refs/heads/deploy/task26-hobby-context'&&p.backupDigest===null&&uuid(p.operationId)&&p.operationId[14]==='7'&&/[89ab]/.test(p.operationId[19])&&[p.database,p.startupOperationId,p.drainEvidenceRef,p.deliveryEvidenceRef,p.promotionEvidenceRef,p.cutoverEvidenceRef,p.installationAuthorizationRef].every(id)&&p.startupOperationId!==p.operationId&&Number.isSafeInteger(p.validUntil)&&exact(p.previous,['deploymentId','releaseId','generation','commitSha'])&&uuid(p.previous.deploymentId)&&uuid(p.previous.releaseId)&&gen(p.previous.generation)&&sha(p.previous.commitSha)&&p.previous.commitSha!==p.sourceSha,'GATEWAY_PLAN_INVALID');
+ function checkPlan(p,expectedRuntime=sourceSha){
+  require(exact(p,planKeys)&&p.version===1&&p.server==='P22'&&p.mode==='FIRST_INSTALL'&&p.auto===true&&p.runtimeSha===expectedRuntime&&p.targetRef===profile.targetRef&&p.scope===profile.authority.scope&&p.epoch===profile.authority.epoch&&sha(p.sourceSha)&&sha(p.appSha)&&sha(p.authorityDigest,64)&&sha(p.identityDigest,64)&&sha(p.profileDigest,64)&&sha(p.planDigest,64)&&p.deliveryMode==='GREENFIELD_AUTO'&&p.releaseRef==='refs/heads/'+profile.provider.branch&&p.releaseRef==='refs/heads/deploy/task26-hobby-context'&&p.backupDigest===null&&uuid(p.operationId)&&p.operationId[14]==='7'&&/[89ab]/.test(p.operationId[19])&&[p.database,p.startupOperationId,p.drainEvidenceRef,p.deliveryEvidenceRef,p.promotionEvidenceRef,p.cutoverEvidenceRef,p.installationAuthorizationRef].every(id)&&p.startupOperationId!==p.operationId&&Number.isSafeInteger(p.validUntil)&&exact(p.previous,['deploymentId','releaseId','generation','commitSha'])&&uuid(p.previous.deploymentId)&&uuid(p.previous.releaseId)&&gen(p.previous.generation)&&sha(p.previous.commitSha)&&p.previous.commitSha!==p.sourceSha,'GATEWAY_PLAN_INVALID');
   const {planDigest,...material}=p;require(hash(material)===planDigest,'GATEWAY_PLAN_DIGEST_CONFLICT');return p;
  }
  function checkProfile(p,x){
@@ -89,22 +89,46 @@ export function createGatewayControl({storePort,profile,sourceSha,authorizeOwner
   require(stages.slice(0,i).every(x=>n[x]==='COMPLETE')&&stages.slice(i+1).every(x=>!Object.prototype.hasOwnProperty.call(n,x))&&(!o[k]||o[k]==='ATTEMPTED'&&n[k]==='COMPLETE'));
   if(n[k]==='ATTEMPTED')require(!['DELIVERY','READY'].includes(k));
  }
+ // Explicit same-operation FIRST_INSTALL renewal; caller holds authority lock.
+ // Persist the plan+journal first. An expired old admission cannot claim;
+ // an exact repeated renewal completes the missing second write only.
+ function renew(s,p,old,q,current,credential){
+  require([sourceSha,'f4909c102dc0da4371ba22be852a3971a168bae3'].includes(old?.runtimeSha),'GATEWAY_RENEWAL_RUNTIME_CONFLICT');
+  checkPlan(old,old.runtimeSha);
+  const semantic=v=>Object.fromEntries(Object.entries(v).filter(([k])=>!['runtimeSha','validUntil','planDigest'].includes(k)));
+  const now=clock(),duration=72*60*60*1000,fresh=same(s.plan,old);
+  require(q.resumeHolder!==null&&same(semantic(old),semantic(p))&&old.validUntil<=now&&p.validUntil>now&&p.validUntil<=now+duration&&p.validUntil>old.validUntil&&(fresh?p.validUntil>=now+duration-300000:same(s.plan,p)),'GATEWAY_RENEWAL_PLAN_CONFLICT');
+  const st=effect.read(),j=s.journal,a=read(admissionKey);
+  const ids=[p.operationId,p.startupOperationId];
+  require(s.receipt===null&&virgin(current,p)&&st.active===null&&st.startup===null&&st.startupLast===null&&!ids.includes(st.last?.claim?.operationId)&&read(markerKey)===null&&read(settlementKey)===null,'GATEWAY_RENEWAL_EFFECT_CONFLICT');
+  require(j&&same(j.pin,pin(fresh?old:p))&&(same(j.stages,{CONFIGURE:'COMPLETE',ADMISSION:'COMPLETE'})||same(j.stages,{CONFIGURE:'COMPLETE',ADMISSION:'COMPLETE',CLAIM:'ATTEMPTED'}))&&same(a,admission(old)),'GATEWAY_RENEWAL_CHECKPOINT_CONFLICT');
+  const next=admission(p);
+  validateAdmission(current,credential,next);validatePrevious(next);
+  if(fresh||s.holder!==q.holder)write(key,{...s,plan:p,holder:q.holder,journal:{...j,pin:pin(p)}});
+  write(admissionKey,next);
+  require(same(load().plan,p)&&same(read(admissionKey),next),'GATEWAY_RENEWAL_WRITE_UNKNOWN');
+ }
  function dispatch(op,q,current,credential){
   const identity=ownerDigest(current,credential);
   if(op==='gas7.gatewayOpen'){
-   require(exact(q,['targetRef','plan','profile','holder','resumeHolder'])&&holder(q.holder)&&(q.resumeHolder===null||holder(q.resumeHolder)));
+   const renewing=Object.prototype.hasOwnProperty.call(q,'renewalFrom');
+   require(exact(q,['targetRef','plan','profile','holder','resumeHolder',...(renewing?['renewalFrom']:[])])&&holder(q.holder)&&(q.resumeHolder===null||holder(q.resumeHolder)));
    const p=checkPlan(q.plan);require(q.targetRef===p.targetRef&&p.identityDigest===identity,'GATEWAY_IDENTITY_CONFLICT');checkProfile(p,q.profile);
    let s=load();
    if(s===null){
-    require(q.resumeHolder===null&&virgin(current,p)&&p.validUntil>clock()&&effect.read().active===null&&read(markerKey)===null&&read(admissionKey)===null&&read(settlementKey)===null,'GATEWAY_FIRST_INSTALL_CONFLICT');
+    require(!renewing&&q.resumeHolder===null&&virgin(current,p)&&p.validUntil>clock()&&effect.read().active===null&&read(markerKey)===null&&read(admissionKey)===null&&read(settlementKey)===null,'GATEWAY_FIRST_INSTALL_CONFLICT');
     validateAdmission(current,credential,admission(p));validatePrevious(admission(p));
     s={version:1,plan:p,holder:q.holder,journal:null,receipt:null};write(key,s);
    }else{
-    require(same(s.plan,p),'GATEWAY_PLAN_CONFLICT');
     // A prior run can be replaced only by the explicitly approved same-plan
     // CI recovery after positive terminal GitHub run readback. The server
     // authenticates the same CI OWNER; it never expires a lease by timeout.
     require(s.holder===null||s.holder===q.holder||q.resumeHolder===s.holder,'GATEWAY_LEASE_BUSY');
+    if(renewing&&(!same(s.plan,p)||!same(read(admissionKey),admission(p)))){
+     renew(s,p,q.renewalFrom,q,current,credential);
+     return {state:'OPEN',planDigest:p.planDigest};
+    }
+    require(same(s.plan,p),'GATEWAY_PLAN_CONFLICT');
     const r=reconcileReceipt(s);s=load();
     require(r!==null||virgin(current,p),'GATEWAY_AUTHORITY_CONFLICT');
     if(s.holder!==q.holder)write(key,{...s,holder:q.holder});

@@ -1,0 +1,40 @@
+import test from 'node:test';
+import {createHash} from 'node:crypto';
+import {createGatewayControl} from '../coordinator/deploy-gateway-control.mjs';
+function renewalCases(create,hash){
+ const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
+ const digest=v=>hash(canon(v)),eq=(a,b)=>{if(canon(a)!==canon(b))throw Error('assert unequal')},ok=(v)=>{if(!v)throw Error('assert false')},reject=(fn,code)=>{let e;try{fn()}catch(x){e=x}if(!e||code&&e.message!==code)throw Error('expected '+code+' got '+e?.message)};
+ const key='gas7.mvp.gateway.v1',ak='gas7.mvp.deployAdmission.v1',marker='gas7.mvp.greenfieldDelivery.v1',settlement='gas7.mvp.deploySettlement.v1';
+ const oldRuntime='f4909c102dc0da4371ba22be852a3971a168bae3',newRuntime='6'.repeat(40),uuid=n=>'00000000-0000-7000-8000-'+String(n).padStart(12,'0');
+ function fixture({attempted=true}={}){
+  let now=1000,failAdmission=false,prior=true,writes=0;
+  const map=new Map(),storePort={get:k=>map.get(k)??null,set(k,v){if(failAdmission&&k===ak){failAdmission=false;throw Error('fixture lost admission write')}writes++;map.set(k,v)},sha256:hash};
+  const st={active:null,last:null,startup:null,startupLast:null},scope='fixture-scope',epoch='fixture-epoch',owner='fixture-owner',uid='fixture-owner-uid',targetRef='fixture-target';
+  const current={digest:'a'.repeat(64),record:{sequence:1,previous:'0'.repeat(64),authority:{securityRevision:'0',accounts:[{uid,role:'OWNER',subject:owner,blocked:false}],installations:[],links:[]}}};
+  const profile={targetRef,authority:{scope,epoch,ownerSubject:owner},provider:{branch:'deploy/task26-hobby-context'},r1Audience:'fixture-audience',effectMachineSubject:'fixture-machine',effectMachineAudience:'fixture-machine-audience'};
+  const x={version:1,database:'fixture-db',scope,epoch,audience:profile.r1Audience,endpoint:'https://script.google.com/macros/s/test/exec',targetRef,readerSubject:'fixture-reader',machineSubject:profile.effectMachineSubject,machineAudience:profile.effectMachineAudience,buildPolicy:{},ratePolicies:{},javaPath:'/app/vendor/iam-attestation/jre/bin/java',classpath:'/app/vendor/iam-attestation/lib/*'};
+  const material={version:1,server:'P22',mode:'FIRST_INSTALL',operationId:uuid(1),targetRef,scope,epoch,sourceSha:'1'.repeat(40),runtimeSha:oldRuntime,appSha:'2'.repeat(40),authorityDigest:current.digest,identityDigest:digest({uid,subject:owner}),profileDigest:digest(x),auto:true,previous:{deploymentId:uuid(2),releaseId:uuid(3),generation:'102',commitSha:'3'.repeat(40)},deliveryMode:'GREENFIELD_AUTO',releaseRef:'refs/heads/deploy/task26-hobby-context',database:x.database,startupOperationId:'fixture-startup',drainEvidenceRef:'drain-proof',deliveryEvidenceRef:'delivery-proof',promotionEvidenceRef:'promotion-proof',cutoverEvidenceRef:'cutover-proof',installationAuthorizationRef:'isolation-proof',validUntil:2000,backupDigest:null};
+  const plan=v=>{const {planDigest,...m}=v;return {...m,planDigest:digest(m)}};
+  const old=plan(material);
+  const ctl=sourceSha=>create({storePort,profile,sourceSha,authorizeOwner:({credential})=>{if(credential!=='owner-token')throw Error('OWNER_DENIED');return {uid,subject:owner}},validateAdmission:(_c,_t,a)=>{if(a.sourceSha!==sourceSha||a.validUntil<=now)throw Error('ADMISSION_DENIED')},validatePrevious:a=>{if(!prior||canon(a.previous)!==canon(old.previous))throw Error('PREVIOUS_CHANGED')},inspectDelivery:()=>null,confirmServing:()=>false,effect:{read:()=>st},retireAdmission:()=>{},clock:()=>now});
+  const oldCtl=ctl(oldRuntime),newCtl=ctl(newRuntime),dispatch=(c,op,q,token='owner-token')=>c.dispatch(op,q,current,token);
+  dispatch(oldCtl,'gas7.gatewayOpen',{targetRef,plan:old,profile:x,holder:'123',resumeHolder:null});
+  const basic={targetRef,planDigest:old.planDigest,holder:'123'},pin={version:1,server:'P22',mode:'FIRST_INSTALL',operationId:old.operationId,targetRef,sourceSha:old.sourceSha,planDigest:old.planDigest};
+  let journal=null;
+  function step(k,v){const next={pin,stages:{...journal?.stages,[k]:v}};dispatch(oldCtl,'gas7.gatewayCheckpoint',{...basic,expected:journal,next});journal=next}
+  step('CONFIGURE','ATTEMPTED');step('CONFIGURE','COMPLETE');step('ADMISSION','ATTEMPTED');dispatch(oldCtl,'gas7.gatewayAdmission',basic);step('ADMISSION','COMPLETE');if(attempted)step('CLAIM','ATTEMPTED');
+  now=2001;
+  const p=plan({...old,runtimeSha:newRuntime,validUntil:now+72*60*60*1000});
+  const q={targetRef,plan:p,profile:x,holder:'124',resumeHolder:'123',renewalFrom:old};
+  return {map,st,current,old,p,q,plan,dispatch,oldCtl,newCtl,open:(delta={},token='owner-token')=>dispatch(newCtl,'gas7.gatewayOpen',{...q,...delta},token),setNow:v=>{now=v},failWrite:()=>{failAdmission=true},changePrior:()=>{prior=false},count:()=>writes};
+ }
+ const cases=[
+ ['preserves exact plan semantics and both journal variants, rebinds runtime and expiry',()=>{for(const attempted of [true,false]){const f=fixture({attempted}),before=JSON.parse(f.map.get(key));eq(f.open(),{state:'OPEN',planDigest:f.p.planDigest});const after=JSON.parse(f.map.get(key)),a=JSON.parse(f.map.get(ak));eq(after.journal.stages,before.journal.stages);eq(after.journal.pin.planDigest,f.p.planDigest);eq(after.plan.operationId,f.old.operationId);eq(after.plan.startupOperationId,f.old.startupOperationId);eq(after.plan.authorityDigest,f.old.authorityDigest);eq(a.sourceSha,newRuntime);eq(a.validUntil,f.p.validUntil);eq(f.st.active,null);const n=f.count();f.open();eq(f.count(),n);}}],
+ ['requires explicit prior plan, expired admission, exact identity and lease; rejects changed semantics',()=>{let f=fixture();reject(()=>f.open({},'wrong'),'OWNER_DENIED');reject(()=>f.open({resumeHolder:null}),'GATEWAY_LEASE_BUSY');reject(()=>f.dispatch(f.newCtl,'gas7.gatewayOpen',{targetRef:f.q.targetRef,plan:f.p,profile:f.q.profile,holder:'124',resumeHolder:'123'}),'GATEWAY_PLAN_CONFLICT');for(const delta of [{startupOperationId:'changed'},{validUntil:f.p.validUntil+1},{database:'changed'}]){f=fixture();const p=f.plan({...f.p,...delta});reject(()=>f.open({plan:p}),delta.database?'GATEWAY_PROFILE_CONFLICT':'GATEWAY_RENEWAL_PLAN_CONFLICT');}f=fixture();f.setNow(1999);reject(()=>f.open(),'GATEWAY_RENEWAL_PLAN_CONFLICT');}],
+ ['denies active, same terminal, startup, marker, settlement or changed predecessor without writes',()=>{for(const kind of ['active','last','startup','startupLast','marker','settlement','prior']){const f=fixture();if(kind==='marker')f.map.set(marker,'{}');else if(kind==='settlement')f.map.set(settlement,'{}');else if(kind==='prior')f.changePrior();else f.st[kind]=kind==='last'?{claim:{operationId:f.old.operationId}}:{};const n=f.count();reject(()=>f.open(),kind==='prior'?'PREVIOUS_CHANGED':'GATEWAY_RENEWAL_EFFECT_CONFLICT');eq(f.count(),n);}}],
+ ['interrupted admission write is resumed without resetting plan or progress',()=>{const f=fixture();f.failWrite();reject(()=>f.open(),'fixture lost admission write');const partial=JSON.parse(f.map.get(key));eq(partial.plan,f.p);eq(partial.journal.stages.CLAIM,'ATTEMPTED');eq(JSON.parse(f.map.get(ak)).validUntil,f.old.validUntil);f.setNow(2001+600000);f.open();eq(JSON.parse(f.map.get(ak)).validUntil,f.p.validUntil);eq(JSON.parse(f.map.get(key)),partial);}],
+ ['denies conflicting admission or later journal; no mutation on missing prior state',()=>{for(const k of ['admission','journal','missing']){const f=fixture();if(k==='admission'){const a=JSON.parse(f.map.get(ak));f.map.set(ak,JSON.stringify({...a,startupOperationId:'other'}))}else if(k==='journal'){const s=JSON.parse(f.map.get(key));s.journal.stages.CLAIM='COMPLETE';f.map.set(key,JSON.stringify(s))}else f.map.delete(key);const n=f.count();reject(()=>f.open(),k==='missing'?'GATEWAY_FIRST_INSTALL_CONFLICT':'GATEWAY_RENEWAL_CHECKPOINT_CONFLICT');eq(f.count(),n);}}]
+ ];
+ return cases;
+}
+for(const [name,fn] of renewalCases(createGatewayControl,s=>createHash('sha256').update(s).digest('hex')))test(name,fn);
