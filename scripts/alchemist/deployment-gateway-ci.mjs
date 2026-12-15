@@ -9,7 +9,7 @@ import {verifiedDeployIdentity} from './deploy-identity.mjs';
 import {verifyPinnedTarget} from './deploy-target.mjs';
 import {readScriptAcl} from './script-acl.mjs';
 import {sourceFingerprint} from '../../server/alchemist/coordinator/deploy-dormant.mjs';
-import {createGas7Broker,runP22FirstInstall,validatePlan,createMissingConfiguration} from './deployment-gateway.mjs';
+import {createGas7Broker,runP22FirstInstall,validatePlan,createMissingConfiguration,protectedGatewayError} from './deployment-gateway.mjs';
 import {createProtectedRunner,createOnrezaGatewayPorts} from './deployment-gateway-ports.mjs';
 const fail=c=>{throw Error(c)},check=(x,c)=>{if(!x)fail(c)};
 const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
@@ -23,7 +23,9 @@ async function requestJson(method,url,{headers={},body,attempts=method==='GET'?3
   let r;try{r=await fetch(url,{method,headers:{Accept:'application/json','Cache-Control':'no-cache',...headers,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(20000)})}catch{fail('GATEWAY_HTTP_TRANSPORT_UNKNOWN')}
   if([429,502,503,504].includes(r.status)&&i+1<attempts){await wait(i+1);continue}
   check(r.status>=200&&r.status<300,'GATEWAY_HTTP_REQUEST_NOT_CONFIRMED');
-  const raw=await r.text();check(raw.length<=1048576,'GATEWAY_HTTP_RESPONSE_INVALID');
+  // Compare includes file patches; keep the larger bound confined to exact GitHub compare requests.
+  const limit=method==='GET'&&/^https:\/\/api\.github\.com\/repos\/luxhypnomaster\/sulfi-hypnotherapy\/compare\/[a-f0-9]{40}\.\.\.[a-f0-9]{40}$/.test(url)?16777216:1048576;
+  const raw=await r.text();check(raw.length<=limit,'GATEWAY_HTTP_RESPONSE_INVALID');
   try{return JSON.parse(raw)}catch{fail('GATEWAY_HTTP_RESPONSE_INVALID')}
  }fail('GATEWAY_HTTP_READ_EXHAUSTED');
 }
@@ -38,9 +40,10 @@ try{
  const gh=process.env.GATEWAY_GITHUB_TOKEN,nrz=process.env.P22_ONREZA_CONFIG_TOKEN,reader=process.env.GAS7_ONREZA_READER_TOKEN;
  delete process.env.GATEWAY_GITHUB_TOKEN;delete process.env.P22_ONREZA_CONFIG_TOKEN;delete process.env.GAS7_ONREZA_READER_TOKEN;
  check(typeof gh==='string'&&gh.length>0,'GATEWAY_GIT_CREDENTIAL_REQUIRED');configCredential(reader,nrz);
- const gitRequest=(method,url,body)=>{
-  check(url.startsWith('https://api.github.com/repos/luxhypnomaster/sulfi-hypnotherapy/')&&['GET','PATCH'].includes(method),'GATEWAY_GIT_TARGET_DENIED');
-  return requestJson(method,url,{headers:{Authorization:'Bearer '+gh,'X-GitHub-Api-Version':'2022-11-28'},body});
+ const gitRequest=async(method,url,body)=>{
+  try{check(url.startsWith('https://api.github.com/repos/luxhypnomaster/sulfi-hypnotherapy/')&&['GET','PATCH'].includes(method),'GATEWAY_GIT_TARGET_DENIED');
+   return await requestJson(method,url,{headers:{Authorization:'Bearer '+gh,'X-GitHub-Api-Version':'2022-11-28'},body});
+  }catch(e){throw protectedGatewayError(safeCode(e));}
  };
  let resumeHolder=null,recoverClaim=false;
  // A protected full approval may authorize exactly one first-attempt run

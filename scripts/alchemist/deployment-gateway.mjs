@@ -154,7 +154,7 @@ function gatewayModule(){
  }
  // The journal port MUST provide a durable exclusive target lease and CAS.
  // Only an explicitly authorized resume may retry the missing FIRST_INSTALL
- // CLAIM once in this invocation; never reset the durable ATTEMPTED entry.
+ // CLAIM or a positively missing PROMOTE once in this invocation; retain ATTEMPTED.
  async function runLifecycleInternal({plan,adapter,journal,wait=async()=>{},readAttempts=5,recoverClaim=false}){
   const p=validatePlan(plan),key=pin(p),first=p.server==='P22'&&p.mode==='FIRST_INSTALL',stages=first?firstStages:['EXISTING_INSTALLER','READY'];
   check(Number.isSafeInteger(readAttempts)&&readAttempts>=1&&readAttempts<=120&&typeof wait==='function','GATEWAY_READ_POLICY');
@@ -170,7 +170,7 @@ function gatewayModule(){
    for(const stage of stages){
     let state=await observe(stage);
     if(state==='COMPLETE'){if(current?.stages[stage]!=='COMPLETE')await save(stage,'COMPLETE');continue;}
-    const retry=first&&stage==='CLAIM'&&recoverClaim===true&&state==='MISSING'&&current?.stages.CLAIM==='ATTEMPTED'&&current.stages.CONFIGURE==='COMPLETE'&&current.stages.ADMISSION==='COMPLETE';
+    const retry=first&&recoverClaim===true&&state==='MISSING'&&current?.stages.CONFIGURE==='COMPLETE'&&current.stages.ADMISSION==='COMPLETE'&&((stage==='CLAIM'&&current.stages.CLAIM==='ATTEMPTED')||(stage==='PROMOTE'&&current.stages.CLAIM==='COMPLETE'&&current.stages.PROMOTE==='ATTEMPTED'));
     if(current?.stages[stage]&&!retry)fail('GATEWAY_'+stage+'_UNSETTLED');
     if(state!=='MISSING'||!adapter.mutating.includes(stage))fail('GATEWAY_'+stage+'_PENDING');
     await qualify();if(!retry)await save(stage,'ATTEMPTED');

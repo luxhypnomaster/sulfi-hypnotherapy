@@ -48,11 +48,16 @@ async function gatewayTests(api){
   await reject(f.run,'COMMON_EFFECT_BUSY');await reject(()=>f.run(true),'COMMON_EFFECT_BUSY');
   eq(f.calls.CLAIM,2);assert(!f.calls.PROMOTE);eq(f.j.data().stages.CLAIM,'ATTEMPTED');await reject(f.run,'GATEWAY_CLAIM_UNSETTLED');eq(f.calls.CLAIM,2);
  });
- test('explicit CLAIM recovery never retries PROMOTE or other attempted effects',async()=>{
-  for(const stage of ['CONFIGURE','ADMISSION','PROMOTE','SETTLEMENT','FINISH']){
+ test('explicit recovery never retries other attempted effects',async()=>{
+  for(const stage of ['CONFIGURE','ADMISSION','SETTLEMENT','FINISH']){
    const f=fixture({interrupt:stage,once:true});await reject(f.run,'GATEWAY_'+stage+'_UNSETTLED');await reject(()=>f.run(true),['CONFIGURE','ADMISSION'].includes(stage)?'GATEWAY_CLAIM_RECOVERY_STATE_CONFLICT':'GATEWAY_'+stage+'_UNSETTLED');eq(f.calls[stage],1);
   }
   const f=fixture();await reject(()=>f.run(true),'GATEWAY_CLAIM_RECOVERY_STATE_CONFLICT');eq(f.calls,{});
+ });
+ test('explicit same-plan recovery of missing PROMOTE, without repeating CLAIM or resetting journal',async()=>{
+  const f=fixture({interrupt:'PROMOTE',once:true});await reject(f.run,'GATEWAY_PROMOTE_UNSETTLED');eq(f.j.data().stages.PROMOTE,'ATTEMPTED');eq(f.j.data().stages.CLAIM,'COMPLETE');await reject(f.run,'GATEWAY_PROMOTE_UNSETTLED');eq(f.calls.PROMOTE,1);eq((await f.run(true)).state,'READY');eq(f.calls,{CONFIGURE:1,ADMISSION:1,CLAIM:1,PROMOTE:2,SETTLEMENT:1,FINISH:1});eq((await f.run(true)).state,'READY');eq(f.calls.PROMOTE,2);
+  for(const k of ['previousLive','providerIdle','ref']){const x=fixture({interrupt:'PROMOTE',once:true});await reject(x.run,'GATEWAY_PROMOTE_UNSETTLED');if(k==='ref')x.changeRef();else x.s[k]=false;await reject(()=>x.run(true),'GATEWAY_SERVING_REF_CONFLICT');eq(x.calls.PROMOTE,1);}
+  const y=fixture({interrupt:'PROMOTE',safeFailure:'GATEWAY_HTTP_RESPONSE_INVALID'});await reject(y.run,'GATEWAY_HTTP_RESPONSE_INVALID');await reject(()=>y.run(true),'GATEWAY_HTTP_RESPONSE_INVALID');eq(y.calls.PROMOTE,2);eq(y.calls.CLAIM,1);
  });
  test('broker preserves safe server error without raw response',async()=>{
   for(const [code,want] of [['COMMON_EFFECT_BUSY','COMMON_EFFECT_BUSY'],['GAS7_OPERATION_UNAVAILABLE','GAS7_OPERATION_UNAVAILABLE'],['SECRET_DO_NOT_LOG','GATEWAY_GAS7_OPERATION_NOT_CONFIRMED']]){
