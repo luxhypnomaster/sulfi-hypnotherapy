@@ -11,7 +11,7 @@ async function integrationCases(api,hash){
  const reject=async(fn,code)=>{let e;try{await fn()}catch(x){e=x}assert(e&&(!code||e.message===code),'expected '+code+' got '+e?.message)};
  const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
  const digest=v=>hash(canon(v)),uuid=n=>'00000000-0000-7000-8000-'+String(n).padStart(12,'0'),h=n=>String(n).repeat(64),g=n=>String(n).repeat(40);
- async function fixture({missingProof=false,missingPreflight=false,loseReceipt=false,wrongDatabase=false,backupMode='disabled',missingAuthKey=false,badMedia=false,missingDeferredMarker=false,partialConfig=false,wrongProtectedDigest=false,wrongOwnerDigest=false,staleConfig=false,wrongVisibleUrl=false,wrongConfigScope=false,changeBeforePromotion=false}={}){
+ async function fixture({missingProof=false,missingPreflight=false,loseReceipt=false,wrongDatabase=false,backupMode='disabled',missingAuthKey=false,badMedia=false,missingDeferredMarker=false,partialConfig=false,wrongProtectedDigest=false,wrongOwnerDigest=false,staleConfig=false,wrongVisibleUrl=false,wrongConfigScope=false,changeBeforePromotion=false,failClaimOnce=false}={}){
   const owner='fixture-owner',uid='fixture-owner-uid',source=g(2),app=g(3),commit=g(1),scope='fixture-scope',epoch='fixture-epoch',targetRef='protocol22-staging',now=1000;
   const provider={projectId:'01a21334-6ca1-7504-b994-a3b2a35445d4',environmentId:'01a21334-6ca0-760d-ad58-0ae8114257f7',serviceId:'01a21334-6ca1-752c-ad19-2ace271bde70',sourceId:uuid(4),gitUrl:'https://github.com/luxhypnomaster/sulfi-hypnotherapy',rootDirectory:'.',sourceRef:'refs/heads/deploy/task26-hobby-context',origin:'https://protocol22-staging-protokol22.onreza.app'};
   const previous={deploymentId:uuid(5),releaseId:uuid(6),generation:'98',commitSha:g(4)};
@@ -21,7 +21,7 @@ async function integrationCases(api,hash){
   const config={fullSourceVerified:true,ownerSubject:owner,ownerEmail:'fixture@example.test',ciAudience:'fixture-ci.apps.googleusercontent.com',androidWebAudience:profile.googleAudience,projectFolderId:'fixture-folder',sourceSha:source,gas7ProvisioningDigest:hash(JSON.stringify(provisioning))};
   const derived=api.deriveGas7Provisioning(provisioning,config,source),current={record:derived.record,digest:hash(JSON.stringify(derived.record))};
   const map=new Map([['gas7.mvp.profile.v1',JSON.stringify(derived.profile)],['gas7.mvp.provisioned.'+source,config.gas7ProvisioningDigest],['ALCHEMIST_OWNER_SUB',owner],['ALCHEMIST_GOOGLE_WEB_CLIENT_ID',profile.googleAudience],['gas7.mvp.provider.read.v1',reader]]);
-  let lost=false,activated=false,promoted=false,ref=previous.commitSha,puts=0,patches=0,claims=0,finishes=0;
+  let lost=false,activated=false,promoted=false,ref=previous.commitSha,puts=0,patches=0,claims=0,finishes=0,claimRequests=0;
   const storePort={get:k=>map.get(k)??null,set(k,v){if(loseReceipt&&!lost&&k==='gas7.mvp.gateway.v1'&&JSON.parse(v).receipt){lost=true;throw Error('SECRET_DO_NOT_LOG')}map.set(k,v)},sha256:hash};
   const b=api.createGas7PrivateBindings({storePort,ScriptApp:{getScriptId:()=> '1810esAOGDfsUf6EYdT9y7uY5_v0dzBmb5YSfwPZkxtZJsKw_ByEre0Vc'},Drive:{Files:{get(){throw Error('ARCHIVE_NOT_ALLOWED')}}},sourceSha:source,verifyMachineIdentity:(credential,s,a)=>credential==='fixture-owner-token'&&s===owner&&a===config.ciAudience?owner:null,initialConfig:config,primitives:{verifyKey:()=>false},clock:()=>now});
   const effect=api.createGas7EffectState({storePort,scope,epoch,targetRef});effect.initialize();
@@ -54,6 +54,7 @@ async function integrationCases(api,hash){
     return out;
    }
    if(r.operation==='gas7.effectClaim'){
+    claimRequests++;if(failClaimOnce&&claimRequests===1)throw Error('GAS7_OPERATION_UNAVAILABLE');
     const a=b.authorizeDeploy({credential:r.credential,current,operationId:q.operationId,binding:q.binding,phase:'CLAIM'});validatePrevious(a);claims++;
     return effect.claim(current,{operationId:p.operationId,kind:'DEPLOY',principal:owner,binding:'deploy:'+commit});
    }
@@ -68,7 +69,7 @@ async function integrationCases(api,hash){
    }throw Error('unexpected gas operation');
   }
   const gas7Broker={endpoint:x.endpoint,ownerToken:async()=> 'fixture-owner-token',request:async(_url,options)=>{
-   let body;try{body={ok:true,status:200,result:dispatch(JSON.parse(options.body))}}catch(e){body={ok:false,status:409,error:{code:/^GATEWAY_[A-Z_]+$/.test(e.message)?e.message:'GAS7_OPERATION_UNAVAILABLE'}}}
+   let body;try{body={ok:true,status:200,result:dispatch(JSON.parse(options.body))}}catch(e){body={ok:false,status:409,error:{code:(/^GATEWAY_[A-Z_]+$/.test(e.message)||e.message==='COMMON_EFFECT_BUSY')?e.message:'GAS7_OPERATION_UNAVAILABLE'}}}
    return {status:200,headers:{get:()=> 'application/json'},json:async()=>body};
   }};
   const gas7=api.createGas7Broker(gas7Broker),url='postgresql://fixture:SECRET_DO_NOT_LOG@fixture.invalid/fixture-db';
@@ -100,14 +101,29 @@ async function integrationCases(api,hash){
   const port=api.createOnrezaGatewayPorts({approval,request:providerRequest,protectedStatus:async()=>({}),digest,clock:()=>now});
   if(!missingProof){const qualification={kind:'PROVIDER_QUALIFIED_CONFIG_STAGING_V2',evidenceRef:'fixture-qualification',planDigest:p.planDigest,provider,previous,snapshotDigest:await port.snapshotDigest(),verifiedDatabaseUriDigest:digest(protectedValues.get('P22_STAGE26_DATABASE_URL')),verifiedOwnerSubjectsDigest:digest(JSON.parse(protectedValues.get('P22_GOOGLE_OWNER_SUBJECTS'))),observedAt:now,validUntil:8000,semantics:['EXCLUSIVE_CONFIG_WRITER','SCOPED_STAGED_CONFIG','NO_INDEPENDENT_AUTO','PROTECTED_VALUE_READBACK']};approval.configurationQualification={...qualification,evidenceDigest:digest(qualification)}}
   if(staleConfig)rows.get('P22_STAGE26_DATABASE_URL').updatedAt='changed-after-readback';
-  const run=(holder='123',resumeHolder=null)=>api.createProtectedRunner({approval,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest:async()=>activated?{status:200,body:{status:'ready',...(missingDeferredMarker?{}:{backup:'DEFERRED'})}}:{status:503,body:{status:'not_ready'}},digest,runP22FirstInstall:api.runP22FirstInstall,clock:()=>now,readAttempts:3,wait:async()=>{},resumeHolder}).run();
-  return {run,map,counts:()=>({puts,patches,claims,finishes}),ctl,current,effect,p,x,approval,lost:()=>lost,activated:()=>activated};
+  const run=(holder='123',resumeHolder=null,recoverClaim=false)=>api.createProtectedRunner({approval,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest:async()=>activated?{status:200,body:{status:'ready',...(missingDeferredMarker?{}:{backup:'DEFERRED'})}}:{status:503,body:{status:'not_ready'}},digest,runP22FirstInstall:api.runP22FirstInstall,clock:()=>now,readAttempts:3,wait:async()=>{},resumeHolder,recoverClaim}).run();
+  return {run,map,counts:()=>({puts,patches,claims,finishes}),claimRequests:()=>claimRequests,ctl,current,effect,p,x,approval,lost:()=>lost,activated:()=>activated};
  }
  const tests=[],test=(name,fn)=>tests.push({name,fn});
  test('real composed runner, private GAS7 bindings and actual effect state; repeat after nonvirgin registry',async()=>{
   const f=await fixture();equal((await f.run()).state,'READY');assert(f.activated()&&f.current.record.sequence===2);equal(f.effect.read().last.claim.operationId,'activate-fixture');equal(f.effect.read().startupLast,null);
   equal((await f.run('124')).state,'READY');equal(f.counts(),{puts:0,patches:1,claims:1,finishes:1});
   assert(!f.map.get('gas7.mvp.gateway.v1').includes('SECRET_DO_NOT_LOG'));
+ });
+ test('same-plan controlled recovery through unchanged GAS7 journal and atomic effect',async()=>{
+  const f=await fixture({failClaimOnce:true});await reject(()=>f.run(),'GAS7_OPERATION_UNAVAILABLE');
+  const before=JSON.parse(f.map.get('gas7.mvp.gateway.v1'));equal(before.journal.stages.CLAIM,'ATTEMPTED');equal(f.effect.read().active,null);
+  await reject(()=>f.run('124'),'GATEWAY_CLAIM_UNSETTLED');equal(f.claimRequests(),1);
+  equal((await f.run('125','124',true)).state,'READY');equal(f.claimRequests(),2);equal(f.counts(),{puts:0,patches:1,claims:1,finishes:1});
+  equal((await f.run('126')).state,'READY');equal(f.claimRequests(),2);
+ });
+ test('same operation already finished FAIL is never claimed again by recovery',async()=>{
+  const f=await fixture({failClaimOnce:true});await reject(()=>f.run(),'GAS7_OPERATION_UNAVAILABLE');
+  const p=f.p,c=f.effect.claim(f.current,{operationId:p.operationId,kind:'DEPLOY',principal:f.current.record.authority.accounts[0].subject,binding:'deploy:'+p.sourceSha});
+  f.effect.finish(f.current,c,{outcome:'FAIL',receiptId:'fixture-terminal-fail'});
+  await reject(()=>f.run('124','123',true),'COMMON_EFFECT_BUSY');
+  equal(f.effect.read().active,null);equal(f.effect.read().last.claim.operationId,p.operationId);equal(f.effect.read().last.outcome,'FAIL');
+  equal(f.counts().patches,0);equal(JSON.parse(f.map.get('gas7.mvp.gateway.v1')).journal.stages.CLAIM,'ATTEMPTED');
  });
  test('lost receipt write after DEPLOY finish recovered from exact last and installed marker before activation',async()=>{
   const f=await fixture({loseReceipt:true});equal((await f.run()).state,'READY');assert(f.lost()&&f.activated());equal((await f.run('124')).state,'READY');equal(f.counts(),{puts:0,patches:1,claims:1,finishes:1});

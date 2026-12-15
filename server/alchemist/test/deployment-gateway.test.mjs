@@ -10,16 +10,16 @@ async function gatewayTests(api){
  const c={kind:'DEPLOY',targetRef:p.targetRef,operationId:p.operationId,binding:'deploy:'+p.sourceSha,principal:'synthetic-owner',floor:{scope:p.scope,epoch:p.epoch,sequence:1,digest:p.authorityDigest,operationId:'genesis-test'}};
  const evidence={state:'COMPLETE',verified:true,deliveryEvidenceRef:p.deliveryEvidenceRef,receiptId:'receipt-test',delivery:{operationId:u(5),deploymentId:u(6),releaseId:u(7),generation:'99',commitSha:p.sourceSha},converged:true,live:true,startup:{operationId:p.startupOperationId,parentOperationId:p.operationId,authorityDigest:p.authorityDigest,outcome:'SETTLED',receiptId:p.startupOperationId}};
  function journal(){let data=null;return {withExclusive:async(_,f)=>f(),read:async()=>clone(data),compareAndSet:async(_,old,next)=>{eq(old,data);data=clone(next);return true},data:()=>data};}
- function fixture({interrupt=null,after=false}={}){
-  const s=snapshot(p),j=journal(),calls={};let ref=p.previous.commitSha,complete=false,ready=false,admitted=false,settled=false,claim=null,finished=false;
-  const count=async(k,mut)=>{calls[k]=(calls[k]??0)+1;if(interrupt===k&&!after)throw Error('SECRET_DO_NOT_LOG');mut();if(interrupt===k&&after)throw Error('SECRET_DO_NOT_LOG');};
+ function fixture({interrupt=null,after=false,once=false,safeFailure=null}={}){
+  const s=snapshot(p),j=journal(),calls={};let ref=p.previous.commitSha,complete=false,ready=false,admitted=false,settled=false,claim=null,finished=false,now=1;
+  const count=async(k,mut)=>{calls[k]=(calls[k]??0)+1;if(interrupt===k&&!after&&(!once||calls[k]===1))throw safeFailure?api.protectedGatewayError(safeFailure):Error('SECRET_DO_NOT_LOG');mut();if(interrupt===k&&after)throw Error('SECRET_DO_NOT_LOG');};
   const configuration={read:async()=>complete?'COMPLETE':'MISSING',write:async()=>count('CONFIGURE',()=>{complete=true})};
   const records={admission:async()=>admitted?'COMPLETE':'MISSING',putAdmission:async()=>count('ADMISSION',()=>{admitted=true}),settlement:async()=>settled?'COMPLETE':'MISSING',putSettlement:async()=>count('SETTLEMENT',()=>{settled=true})};
   const gas={claim:async()=>{await count('CLAIM',()=>{claim=c;s.activeClaim=c;s.effectIdle=false});return c},status:async()=>finished?{state:'SETTLED',claim:c,receipt:{claim:c,outcome:'PASS',receiptId:evidence.receiptId}}:{state:'ACTIVE',claim},finish:async()=>count('FINISH',()=>{finished=true;s.activeClaim=null;s.terminalClaim=c;s.installedOperationId=p.operationId;s.effectIdle=true;ready=true})};
   const git={readRef:async()=>ref,isFastForward:async()=>true,fastForward:async(_,o)=>{eq(o,{expected:p.previous.commitSha,head:p.sourceSha,force:false});await count('PROMOTE',()=>{ref=p.sourceSha;s.previousLive=false;s.providerIdle=false})}};
   const provider={readDelivery:async()=>ref===p.sourceSha?evidence:{state:'PENDING'},readReady:async()=>ready?{state:'COMPLETE',ready:true,commitSha:p.sourceSha,authorityDigest:p.authorityDigest,activationComplete:true,authorizedChecks:true,physicalDeviceChecks:false}:{state:'PENDING'}};
-  const adapter=api.createP22FirstInstallAdapter({custody:{inspect:async()=>s},configuration,records,gas,git,provider});
-  return {s,j,calls,adapter,run:()=>api.runLifecycle({plan:p,adapter,journal:j,readAttempts:1})};
+  const adapter=api.createP22FirstInstallAdapter({custody:{inspect:async()=>s},configuration,records,gas,git,provider,clock:()=>now});
+  return {s,j,calls,adapter,expire:()=>{now=p.validUntil},changeRef:()=>{ref=g(9)},run:(recoverClaim=false)=>api.runLifecycle({plan:p,adapter,journal:j,readAttempts:1,recoverClaim})};
  }
  const tests=[],test=(name,fn)=>tests.push({name,fn});
  test('exact GREENFIELD_AUTO typed records',async()=>{const a=api.greenfieldAdmission(p),b=api.greenfieldSettlement(p,evidence);eq(Object.keys(a).length,20);eq(Object.keys(b).length,10);eq(a.sourceSha,p.runtimeSha);eq(a.commitSha,p.sourceSha);eq(b.delivery,evidence.delivery)});
@@ -28,6 +28,38 @@ async function gatewayTests(api){
   test('lost acknowledgement after '+stage,async()=>{const f=fixture({interrupt:stage,after:true});eq((await f.run()).state,'READY');eq(f.calls[stage],1)});
   test('unknown effect before '+stage+' never replayed',async()=>{const f=fixture({interrupt:stage});await reject(f.run,'GATEWAY_'+stage+'_UNSETTLED');await reject(f.run,'GATEWAY_'+stage+'_UNSETTLED');eq(f.calls[stage],1);assert(!JSON.stringify(f.j.data()).includes('SECRET'))});
  }
+ test('explicit same-plan recovery of missing FIRST_INSTALL CLAIM, once and no journal reset',async()=>{
+  const f=fixture({interrupt:'CLAIM',once:true});
+  await reject(f.run,'GATEWAY_CLAIM_UNSETTLED');eq(f.j.data().stages.CLAIM,'ATTEMPTED');
+  await reject(f.run,'GATEWAY_CLAIM_UNSETTLED');eq(f.calls.CLAIM,1);
+  eq((await f.run(true)).state,'READY');eq(f.calls,{CONFIGURE:1,ADMISSION:1,CLAIM:2,PROMOTE:1,SETTLEMENT:1,FINISH:1});
+  eq((await f.run(true)).state,'READY');eq(f.calls.CLAIM,2);
+ });
+ test('controlled recovery still fails closed on changed previous/provider state or expired admission',async()=>{
+  for(const key of ['previousLive','providerIdle']){
+   const f=fixture({interrupt:'CLAIM',once:true});await reject(f.run,'GATEWAY_CLAIM_UNSETTLED');f.s[key]=false;
+   await reject(()=>f.run(true),'GATEWAY_CLAIM_PRECONDITION');eq(f.calls.CLAIM,1);eq(f.j.data().stages.CLAIM,'ATTEMPTED');
+  }
+  const f=fixture({interrupt:'CLAIM',once:true});await reject(f.run,'GATEWAY_CLAIM_UNSETTLED');f.changeRef();await reject(()=>f.run(true),'GATEWAY_CLAIM_PRECONDITION');eq(f.calls.CLAIM,1);
+  const x=fixture({interrupt:'CLAIM',once:true});await reject(x.run,'GATEWAY_CLAIM_UNSETTLED');x.expire();await reject(()=>x.run(true),'GATEWAY_CLAIM_ADMISSION_EXPIRED');eq(x.calls.CLAIM,1);
+ });
+ test('failed controlled CLAIM returns safe cause, no PROMOTE and no loop',async()=>{
+  const f=fixture({interrupt:'CLAIM',safeFailure:'COMMON_EFFECT_BUSY'});
+  await reject(f.run,'COMMON_EFFECT_BUSY');await reject(()=>f.run(true),'COMMON_EFFECT_BUSY');
+  eq(f.calls.CLAIM,2);assert(!f.calls.PROMOTE);eq(f.j.data().stages.CLAIM,'ATTEMPTED');await reject(f.run,'GATEWAY_CLAIM_UNSETTLED');eq(f.calls.CLAIM,2);
+ });
+ test('explicit CLAIM recovery never retries PROMOTE or other attempted effects',async()=>{
+  for(const stage of ['CONFIGURE','ADMISSION','PROMOTE','SETTLEMENT','FINISH']){
+   const f=fixture({interrupt:stage,once:true});await reject(f.run,'GATEWAY_'+stage+'_UNSETTLED');await reject(()=>f.run(true),['CONFIGURE','ADMISSION'].includes(stage)?'GATEWAY_CLAIM_RECOVERY_STATE_CONFLICT':'GATEWAY_'+stage+'_UNSETTLED');eq(f.calls[stage],1);
+  }
+  const f=fixture();await reject(()=>f.run(true),'GATEWAY_CLAIM_RECOVERY_STATE_CONFLICT');eq(f.calls,{});
+ });
+ test('broker preserves safe server error without raw response',async()=>{
+  for(const [code,want] of [['COMMON_EFFECT_BUSY','COMMON_EFFECT_BUSY'],['GAS7_OPERATION_UNAVAILABLE','GAS7_OPERATION_UNAVAILABLE'],['SECRET_DO_NOT_LOG','GATEWAY_GAS7_OPERATION_NOT_CONFIRMED']]){
+   const b=api.createGas7Broker({endpoint:'https://script.google.com/macros/s/test/exec',ownerToken:async()=> 'fixture-token',request:async()=>({status:200,headers:{get:()=> 'application/json'},json:async()=>({ok:false,status:409,error:{code}})})});
+   await reject(()=>b.claim(p),want);
+  }
+ });
  for(const [k,v] of [['targetRef','other'],['sourceSha',g(9)],['authorityDigest',h(9)],['profileDigest',h(9)],['identityDigest',h(9)],['planDigest',h(9)],['credentialsVerified',false],['auto',false],['databaseVerified',false],['providerBindingVerified',false],['previousWriterFenced',false]])test('wrong protected '+k+' fails before mutation',async()=>{const f=fixture();f.s[k]=v;await reject(f.run);eq(f.calls,{})});
  test('missing material or wrong startup evidence',async()=>{await reject(()=>api.resolveP22Environment(p,{}),'GATEWAY_P22_MATERIAL_REQUIRED');await reject(()=>api.greenfieldSettlement(p,{...evidence,startup:{...evidence.startup,outcome:'DENIED'}}),'GATEWAY_DELIVERY_EVIDENCE_REQUIRED')});
  test('missing-only config retains existing value, no independent AUTO',async()=>{

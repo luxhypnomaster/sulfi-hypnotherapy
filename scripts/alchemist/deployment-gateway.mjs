@@ -2,7 +2,8 @@
 function gatewayModule(){
  class GatewayError extends Error{}
  const fail=c=>{throw new GatewayError(c)},check=(v,c)=>{if(!v)fail(c)};
- const protectedGatewayError=c=>new GatewayError(/^GATEWAY_[A-Z_]{1,90}$/.test(c)?c:'GATEWAY_EXTERNAL_STATE_UNKNOWN');
+ const safeErrorCode=c=>typeof c==='string'&&(/^GATEWAY_[A-Z_]{1,90}$/.test(c)||['COMMON_EFFECT_BUSY','GAS7_OPERATION_DENIED','GAS7_STATE_CONFLICT','GAS7_OPERATION_UNAVAILABLE','GAS7_BINDING_REQUIRED'].includes(c));
+ const protectedGatewayError=c=>new GatewayError(safeErrorCode(c)?c:'GATEWAY_EXTERNAL_STATE_UNKNOWN');
  const requirePort=(p,names)=>check(p&&names.every(k=>typeof p[k]==='function'),'GATEWAY_PROTECTED_PORT_REQUIRED');
  const exact=(v,k)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
  const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
@@ -92,7 +93,7 @@ function gatewayModule(){
    const credential=await ownerToken();check(typeof credential==='string'&&credential.length>0&&credential.length<=32768,'GATEWAY_OWNER_TOKEN_REQUIRED');
    let r=await request(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:1,operation,parameters,credential}),redirect:'manual',signal:AbortSignal.timeout(300000)});
    for(let i=0;[302,303].includes(r.status);i++){const u=new URL(r.headers.get('location'));check(i<3&&u.protocol==='https:'&&u.hostname==='script.googleusercontent.com'&&!u.port&&!u.username&&!u.password,'GATEWAY_GAS7_REDIRECT_DENIED');r=await request(u.href,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(300000)});}
-   check(r.status===200&&r.headers.get('content-type')?.includes('application/json'),'GATEWAY_GAS7_RESPONSE_UNKNOWN');const v=await r.json();if(v?.ok!==true||v.status!==200){if(/^GATEWAY_[A-Z_]{1,80}$/.test(v?.error?.code||''))fail(v.error.code);fail('GATEWAY_GAS7_OPERATION_NOT_CONFIRMED')}return v.result;
+   check(r.status===200&&r.headers.get('content-type')?.includes('application/json'),'GATEWAY_GAS7_RESPONSE_UNKNOWN');const v=await r.json();if(v?.ok!==true||v.status!==200){if(safeErrorCode(v?.error?.code))fail(v.error.code);fail('GATEWAY_GAS7_OPERATION_NOT_CONFIRMED')}return v.result;
   }catch(e){if(e instanceof GatewayError)throw e;fail('GATEWAY_GAS7_OPERATION_NOT_CONFIRMED')}}
   return Object.freeze({claim:p=>call('gas7.effectClaim',{targetRef:p.targetRef,operationId:p.operationId,binding:'deploy:'+p.sourceSha}),status:p=>call('gas7.effectStatus',{targetRef:p.targetRef,operationId:p.operationId}),finish:(p,claim,receiptId)=>call('gas7.effectFinish',{targetRef:p.targetRef,claim,outcome:'PASS',receiptId}),control:(op,q)=>{check(['gas7.gatewayOpen','gas7.gatewayStatus','gas7.gatewayCheckpoint','gas7.gatewayAdmission','gas7.gatewaySettlement','gas7.gatewayClose'].includes(op),'GATEWAY_OPERATION_DENIED');return call(op,q)}});
  }
@@ -136,7 +137,7 @@ function gatewayModule(){
    async effect(stage,p){const s=await q(p);check(!s.durableReceipt,'GATEWAY_ALREADY_INSTALLED');switch(stage){
     case 'CONFIGURE':return configuration.write(p);
     case 'ADMISSION':return records.putAdmission(p);
-    case 'CLAIM':{check(s.effectIdle===true&&s.installedOperationId===null&&s.previousLive===true&&s.providerIdle===true&&p.validUntil>clock()&&await records.admission(p)==='COMPLETE'&&await git.readRef(p)===p.previous.commitSha,'GATEWAY_CLAIM_PRECONDITION');check(validClaim(p,await gas.claim(p)),'GATEWAY_CLAIM_RECEIPT_UNKNOWN');return;}
+    case 'CLAIM':{check(p.validUntil>clock(),'GATEWAY_CLAIM_ADMISSION_EXPIRED');check(s.effectIdle===true&&s.installedOperationId===null&&!s.activeClaim&&!s.terminalClaim&&s.previousLive===true&&s.providerIdle===true&&await records.admission(p)==='COMPLETE'&&await git.readRef(p)===p.previous.commitSha,'GATEWAY_CLAIM_PRECONDITION');check(validClaim(p,await gas.claim(p)),'GATEWAY_CLAIM_RECEIPT_UNKNOWN');return;}
     case 'PROMOTE':{const c=await claimStatus(p,s);check(c.state==='COMPLETE'&&!c.terminal&&s.previousLive===true&&s.providerIdle===true&&await git.readRef(p)===p.previous.commitSha&&await git.isFastForward(p)===true,'GATEWAY_PROMOTION_DENIED');return git.fastForward(p,{expected:p.previous.commitSha,head:p.sourceSha,force:false});}
     case 'SETTLEMENT':{const d=await delivery(p);check(d.state==='COMPLETE','GATEWAY_DELIVERY_UNKNOWN');return records.putSettlement(p,d.e);}
     case 'FINISH':{const c=await claimStatus(p,s),d=await delivery(p);check(c.state==='COMPLETE'&&!c.terminal&&d.state==='COMPLETE'&&await records.settlement(p,d.e)==='COMPLETE','GATEWAY_FINISH_DENIED');return gas.finish(p,c.claim,d.settlement.receiptId);}
@@ -152,8 +153,9 @@ function gatewayModule(){
   return Object.freeze({stages:['EXISTING_INSTALLER','READY'],mutating:['EXISTING_INSTALLER'],qualify,read:readExisting,async effect(stage,p){check(stage==='EXISTING_INSTALLER','GATEWAY_READ_ONLY_STAGE');return invokeExisting(p);}});
  }
  // The journal port MUST provide a durable exclusive target lease and CAS.
- // No retry after an attempted effect, even when a read returns MISSING.
- async function runLifecycleInternal({plan,adapter,journal,wait=async()=>{},readAttempts=5}){
+ // Only an explicitly authorized resume may retry the missing FIRST_INSTALL
+ // CLAIM once in this invocation; never reset the durable ATTEMPTED entry.
+ async function runLifecycleInternal({plan,adapter,journal,wait=async()=>{},readAttempts=5,recoverClaim=false}){
   const p=validatePlan(plan),key=pin(p),first=p.server==='P22'&&p.mode==='FIRST_INSTALL',stages=first?firstStages:['EXISTING_INSTALLER','READY'];
   check(Number.isSafeInteger(readAttempts)&&readAttempts>=1&&readAttempts<=120&&typeof wait==='function','GATEWAY_READ_POLICY');
   check(journal&&['withExclusive','read','compareAndSet'].every(k=>typeof journal[k]==='function')&&adapter&&['qualify','read','effect'].every(k=>typeof adapter[k]==='function')&&eq(adapter.stages,stages)&&eq(adapter.mutating,first?firstWrites:['EXISTING_INSTALLER']),'GATEWAY_PROTECTED_PORT_REQUIRED');
@@ -161,17 +163,21 @@ function gatewayModule(){
    let current=await journal.read(key);
    if(current!==null){check(exact(current,['pin','stages'])&&eq(current.pin,key)&&current.stages&&Object.keys(current.stages).every(k=>stages.includes(k)&&['ATTEMPTED','COMPLETE'].includes(current.stages[k])),'GATEWAY_CHECKPOINT_CONFLICT');
     let gap=false;for(const k of stages){if(gap)check(!current.stages[k],'GATEWAY_CHECKPOINT_CONFLICT');if(current.stages[k]!=='COMPLETE')gap=true;}}
+   if(recoverClaim===true)check(first&&current?.stages?.CONFIGURE==='COMPLETE'&&current.stages.ADMISSION==='COMPLETE'&&['ATTEMPTED','COMPLETE'].includes(current.stages.CLAIM),'GATEWAY_CLAIM_RECOVERY_STATE_CONFLICT');
    async function save(stage,status){const next={pin:key,stages:{...(current?.stages??{}),[stage]:status}};check(await journal.compareAndSet(key,current,next)===true&&eq(await journal.read(key),next),'GATEWAY_CHECKPOINT_WRITE_UNKNOWN');current=next;}
    const qualify=async()=>qualification(p,await adapter.qualify(p));
    async function observe(stage){for(let i=0;i<readAttempts;i++){await qualify();const v=await adapter.read(stage,p);check(['COMPLETE','MISSING','PENDING'].includes(v),'GATEWAY_READBACK_UNKNOWN');if(v!=='PENDING')return v;if(i+1<readAttempts)await wait(i+1,stage);}return 'PENDING';}
    for(const stage of stages){
     let state=await observe(stage);
     if(state==='COMPLETE'){if(current?.stages[stage]!=='COMPLETE')await save(stage,'COMPLETE');continue;}
-    if(current?.stages[stage])fail('GATEWAY_'+stage+'_UNSETTLED');
+    const retry=first&&stage==='CLAIM'&&recoverClaim===true&&state==='MISSING'&&current?.stages.CLAIM==='ATTEMPTED'&&current.stages.CONFIGURE==='COMPLETE'&&current.stages.ADMISSION==='COMPLETE';
+    if(current?.stages[stage]&&!retry)fail('GATEWAY_'+stage+'_UNSETTLED');
     if(state!=='MISSING'||!adapter.mutating.includes(stage))fail('GATEWAY_'+stage+'_PENDING');
-    await qualify();await save(stage,'ATTEMPTED');
-    try{await adapter.effect(stage,p);}catch{/* positive readback only, no raw error or replay */}
-    state=await observe(stage);check(state==='COMPLETE','GATEWAY_'+stage+'_UNSETTLED');await save(stage,'COMPLETE');
+    await qualify();if(!retry)await save(stage,'ATTEMPTED');
+    let effectError=null;
+    try{await adapter.effect(stage,p);}catch(e){if(e instanceof GatewayError&&safeErrorCode(e.message))effectError=e;}
+    try{state=await observe(stage);}catch(e){if(effectError&&e instanceof GatewayError)e.effectCode=effectError.message;throw e;}
+    if(state!=='COMPLETE'){if(effectError)throw effectError;fail('GATEWAY_'+stage+'_UNSETTLED');}await save(stage,'COMPLETE');
    }return {...key,state:'READY',physicalDeviceChecks:false};
   });
  }
@@ -181,12 +187,12 @@ function gatewayModule(){
  }
  // Composition entry for the already-authorized trusted runner, not a public
  // API or a credential loader. All custody and lease ports are mandatory.
- async function runP22FirstInstall({plan,custody,environment,records,gas7,github,provider,journal,wait,readAttempts,clock=()=>Date.now()}){
+ async function runP22FirstInstall({plan,custody,environment,records,gas7,github,provider,journal,wait,readAttempts,clock=()=>Date.now(),recoverClaim=false}){
   try{
    greenfieldAdmission(plan);
    const configuration=createMissingConfiguration(environment),gas=createGas7Broker(gas7),git=createGitHubServingAdapter(github);
    const adapter=createP22FirstInstallAdapter({custody,configuration,records,gas,git,provider,clock});
-   return await runLifecycle({plan,adapter,journal,wait,readAttempts});
+   return await runLifecycle({plan,adapter,journal,wait,readAttempts,recoverClaim});
   }catch(e){if(e instanceof GatewayError)throw e;fail('GATEWAY_EXTERNAL_STATE_UNKNOWN')}
  }
  return {validatePlan,qualification,greenfieldAdmission,greenfieldSettlement,resolveP22Environment,createMissingConfiguration,createGreenfieldRecords,createGas7Broker,createGitHubServingAdapter,createP22FirstInstallAdapter,createExistingLifecycleAdapter,runLifecycle,runP22FirstInstall,protectedGatewayError,envKeys,firstStages};

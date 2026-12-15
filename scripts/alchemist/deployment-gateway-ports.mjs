@@ -77,7 +77,7 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
  // Native scoped preparation and protected readback precede the CI dispatch.
  return Object.freeze({resolveMaterial,readEnvironment,writeMissingAtomically:async()=>fail('GATEWAY_CONFIG_NOT_PREPARED'),assertNoIndependentAuto:async()=>{await readEnvironment();return true},service,snapshotDigest:async()=>snapshot(await config())});
 }
-export function createProtectedRunner({approval,holder,gas7,github,providerRequest,readyRequest,digest,runP22FirstInstall,clock=()=>Date.now(),wait,readAttempts=90,resumeHolder=null}){
+export function createProtectedRunner({approval,holder,gas7,github,providerRequest,readyRequest,digest,runP22FirstInstall,clock=()=>Date.now(),wait,readAttempts=90,resumeHolder=null,recoverClaim=false}){
  const fail=c=>{throw protectedGatewayError(c)},check=(x,c)=>{if(!x)fail(c)},p=approval.plan,{planDigest,...material}=p;
  check(p.planDigest===digest(material)&&p.profileDigest===digest(approval.profile)&&p.server==='P22'&&p.mode==='FIRST_INSTALL','GATEWAY_PLAN_DIGEST_CONFLICT');
  const basic={targetRef:p.targetRef,planDigest:p.planDigest,holder};
@@ -102,6 +102,7 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
    try{
     const s=await status();
     if(s.state!=='INSTALLED'){
+     if(recoverClaim===true&&s.journal?.stages?.CLAIM==='ATTEMPTED'&&s.effectIdle===true&&s.installedOperationId===null&&!s.activeClaim)check(p.validUntil>clock(),'GATEWAY_CLAIM_ADMISSION_EXPIRED');
      qualifyEvidence();
      if(!s.journal?.stages?.CONFIGURE)await verifyPrepared();
     }
@@ -149,5 +150,5 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
   }
   return github.request(method,url,body);
  }};
- return Object.freeze({run:()=>runP22FirstInstall({plan:p,custody,environment:env,records,gas7:approval.gas7Broker,github:guardedGitHub,provider,journal,wait,readAttempts,clock})});
+ return Object.freeze({run:()=>runP22FirstInstall({plan:p,custody,environment:env,records,gas7:approval.gas7Broker,github:guardedGitHub,provider,journal,wait,readAttempts,clock,recoverClaim})});
 }

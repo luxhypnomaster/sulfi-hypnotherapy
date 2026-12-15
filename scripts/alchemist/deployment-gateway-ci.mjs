@@ -15,7 +15,8 @@ const fail=c=>{throw Error(c)},check=(x,c)=>{if(!x)fail(c)};
 const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
 const digest=v=>createHash('sha256').update(canon(v)).digest('hex');
 const wait=async n=>new Promise(r=>setTimeout(r,Math.min(5000,1000*n)));
-const safeCode=e=>/^GATEWAY_[A-Z_]{1,90}$/.test(e?.message||'')?e.message:'GATEWAY_CI_EXTERNAL_FAILURE';
+const isSafeCode=c=>typeof c==='string'&&(/^GATEWAY_[A-Z_]{1,90}$/.test(c)||['COMMON_EFFECT_BUSY','GAS7_OPERATION_DENIED','GAS7_STATE_CONFLICT','GAS7_OPERATION_UNAVAILABLE','GAS7_BINDING_REQUIRED'].includes(c));
+const safeCode=e=>isSafeCode(e?.message)?e.message:'GATEWAY_CI_EXTERNAL_FAILURE';
 let credential;
 async function requestJson(method,url,{headers={},body,attempts=method==='GET'?3:1}={}){
  for(let i=0;i<attempts;i++){
@@ -41,11 +42,15 @@ try{
   check(url.startsWith('https://api.github.com/repos/luxhypnomaster/sulfi-hypnotherapy/')&&['GET','PATCH'].includes(method),'GATEWAY_GIT_TARGET_DENIED');
   return requestJson(method,url,{headers:{Authorization:'Bearer '+gh,'X-GitHub-Api-Version':'2022-11-28'},body});
  };
- let resumeHolder=null;
+ let resumeHolder=null,recoverClaim=false;
+ // A protected full approval may authorize exactly one first-attempt run
+ // number of this existing workflow. A rerun or later dispatch cannot reuse it.
+ if(a.claimRecoveryRunNumber!==undefined)check(!materialMode&&a.resumeHolder!==null&&typeof a.claimRecoveryRunNumber==='string'&&/^[1-9][0-9]{0,20}$/.test(a.claimRecoveryRunNumber)&&a.claimRecoveryRunNumber===process.env.GITHUB_RUN_NUMBER&&process.env.GITHUB_RUN_ATTEMPT==='1','GATEWAY_CLAIM_RECOVERY_AUTHORIZATION_INVALID');
  if(a.resumeHolder!==null){
   check(/^[1-9][0-9]{0,20}$/.test(a.resumeHolder)&&a.resumeHolder!==holder,'GATEWAY_RESUME_HOLDER_INVALID');
   const old=await gitRequest('GET','https://api.github.com/repos/luxhypnomaster/sulfi-hypnotherapy/actions/runs/'+a.resumeHolder);
   check(String(old.id)===a.resumeHolder&&old.status==='completed'&&old.event==='workflow_dispatch'&&old.head_branch==='main'&&old.path==='.github/workflows/alchemist-server-deploy.yml'&&old.repository?.full_name==='luxhypnomaster/sulfi-hypnotherapy','GATEWAY_PRIOR_RUN_NOT_TERMINAL');resumeHolder=a.resumeHolder;
+  if(a.claimRecoveryRunNumber!==undefined){check(old.conclusion==='failure'&&Number.isSafeInteger(old.run_number)&&BigInt(a.claimRecoveryRunNumber)>BigInt(old.run_number),'GATEWAY_CLAIM_RECOVERY_AUTHORIZATION_INVALID');recoverClaim=true;}
  }
  credential=resolve(temp,'alchemist.clasprc.json');writeFileSync(credential,process.env.CLASPRC_JSON,{mode:0o600});delete process.env.CLASPRC_JSON;
  const root=resolve(temp,'clasp-tool/node_modules/@google/clasp/build/src/auth');
@@ -115,9 +120,13 @@ try{
   const configuration=createMissingConfiguration(ports);
   check(await configuration.read(p)==='COMPLETE','GATEWAY_CONFIG_NOT_PREPARED');
  }
- const result=await createProtectedRunner({approval:approved,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest,digest,runP22FirstInstall,wait,readAttempts:90,resumeHolder}).run();
+ const result=await createProtectedRunner({approval:approved,holder,gas7,github:{request:gitRequest},providerRequest,readyRequest,digest,runP22FirstInstall,wait,readAttempts:90,resumeHolder,recoverClaim}).run();
  const evidence=join(temp,'alchemist-evidence');mkdirSync(evidence,{recursive:true,mode:0o700});
  writeFileSync(join(evidence,'P22_GATEWAY.json'),JSON.stringify(result),{mode:0o600});
  console.log('GATEWAY_READY='+result.sourceSha);
-}catch(e){console.error(safeCode(e));process.exitCode=78}
+}catch(e){const code=safeCode(e),effectCode=isSafeCode(e?.effectCode)?e.effectCode:undefined;
+ console.error(code);if(effectCode&&effectCode!==code)console.error('GATEWAY_EFFECT_ERROR='+effectCode);
+ // Reuse the existing protected run evidence artifact even on failure.
+ try{const temp=process.env.RUNNER_TEMP;if(temp){const evidence=join(temp,'alchemist-evidence');mkdirSync(evidence,{recursive:true,mode:0o700});writeFileSync(join(evidence,'P22_GATEWAY.json'),JSON.stringify({state:'BLOCKED',code,...(effectCode?{effectCode}:{})}),{mode:0o600});}}catch{/* no raw filesystem error */}
+ process.exitCode=78}
 finally{delete process.env.CLASPRC_JSON;delete process.env.GAS7_MVP_DEPLOY_APPROVAL;if(credential)rmSync(credential,{force:true})}
