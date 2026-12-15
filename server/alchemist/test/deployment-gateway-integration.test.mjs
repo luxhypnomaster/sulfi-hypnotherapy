@@ -81,6 +81,8 @@ async function integrationCases(api,hash){
   const cctx={productId:provider.projectId,serviceId:provider.serviceId,sourceId:provider.sourceId,workspaceBindingGeneration:'1',environment:{productId:provider.projectId,productEnvironmentId:provider.environmentId,workspaceBindingGeneration:'1'}};
   const providerRequest=async(method,path,body)=>{
    if(method==='PUT'){puts++;throw Error('CI_CONFIG_WRITE_FORBIDDEN')}
+   if(path.endsWith('/serving'))return {environmentId:provider.environmentId,desired:{generation:promoted?delivery.generation:previous.generation,activeEverywhere:true,releaseId:promoted?delivery.releaseId:previous.releaseId},observed:{known:true,releaseId:promoted?delivery.releaseId:previous.releaseId,deploymentId:promoted?delivery.deploymentId:previous.deploymentId}};
+   if(path==='/v1/deployments/'+delivery.deploymentId)return {id:delivery.deploymentId,projectId:provider.projectId,environmentId:provider.environmentId,serviceId:provider.serviceId,isPreview:false,status:'LIVE',commitSha:commit};
    if(path.endsWith('/services'))return {services:[{...provider,sourceType:'GIT',deletionRequestedAt:null}]};
    if(path.includes('/config?'))return {context:cctx,effective:[...rows.values()],variables:[...rows.values()]};
    if(path.endsWith('/connection'))return {db_name:x.database,connection_targets:{direct:{connection_uri:url,mode:'direct'}}};

@@ -10,16 +10,17 @@ async function gatewayTests(api){
  const c={kind:'DEPLOY',targetRef:p.targetRef,operationId:p.operationId,binding:'deploy:'+p.sourceSha,principal:'synthetic-owner',floor:{scope:p.scope,epoch:p.epoch,sequence:1,digest:p.authorityDigest,operationId:'genesis-test'}};
  const evidence={state:'COMPLETE',verified:true,deliveryEvidenceRef:p.deliveryEvidenceRef,receiptId:'receipt-test',delivery:{operationId:u(5),deploymentId:u(6),releaseId:u(7),generation:'99',commitSha:p.sourceSha},converged:true,live:true,startup:{operationId:p.startupOperationId,parentOperationId:p.operationId,authorityDigest:p.authorityDigest,outcome:'SETTLED',receiptId:p.startupOperationId}};
  function journal(){let data=null;return {withExclusive:async(_,f)=>f(),read:async()=>clone(data),compareAndSet:async(_,old,next)=>{eq(old,data);data=clone(next);return true},data:()=>data};}
- function fixture({interrupt=null,after=false,once=false,safeFailure=null}={}){
+ function fixture({interrupt=null,after=false,once=false,safeFailure=null,nativeWait=false}={}){
   const s=snapshot(p),j=journal(),calls={};let ref=p.previous.commitSha,complete=false,ready=false,admitted=false,settled=false,claim=null,finished=false,now=1;
   const count=async(k,mut)=>{calls[k]=(calls[k]??0)+1;if(interrupt===k&&!after&&(!once||calls[k]===1))throw safeFailure?api.protectedGatewayError(safeFailure):Error('SECRET_DO_NOT_LOG');mut();if(interrupt===k&&after)throw Error('SECRET_DO_NOT_LOG');};
   const configuration={read:async()=>complete?'COMPLETE':'MISSING',write:async()=>count('CONFIGURE',()=>{complete=true})};
   const records={admission:async()=>admitted?'COMPLETE':'MISSING',putAdmission:async()=>count('ADMISSION',()=>{admitted=true}),settlement:async()=>settled?'COMPLETE':'MISSING',putSettlement:async()=>count('SETTLEMENT',()=>{settled=true})};
   const gas={claim:async()=>{await count('CLAIM',()=>{claim=c;s.activeClaim=c;s.effectIdle=false});return c},status:async()=>finished?{state:'SETTLED',claim:c,receipt:{claim:c,outcome:'PASS',receiptId:evidence.receiptId}}:{state:'ACTIVE',claim},finish:async()=>count('FINISH',()=>{finished=true;s.activeClaim=null;s.terminalClaim=c;s.installedOperationId=p.operationId;s.effectIdle=true;ready=true})};
   const git={readRef:async()=>ref,isFastForward:async()=>true,fastForward:async(_,o)=>{eq(o,{expected:p.previous.commitSha,head:p.sourceSha,force:false});await count('PROMOTE',()=>{ref=p.sourceSha;s.previousLive=false;s.providerIdle=false})}};
-  const provider={readDelivery:async()=>ref===p.sourceSha?evidence:{state:'PENDING'},readReady:async()=>ready?{state:'COMPLETE',ready:true,commitSha:p.sourceSha,authorityDigest:p.authorityDigest,activationComplete:true,authorizedChecks:true,physicalDeviceChecks:false}:{state:'PENDING'}};
-  const adapter=api.createP22FirstInstallAdapter({custody:{inspect:async()=>s},configuration,records,gas,git,provider,clock:()=>now});
-  return {s,j,calls,adapter,expire:()=>{now=p.validUntil},changeRef:()=>{ref=g(9)},run:(recoverClaim=false)=>api.runLifecycle({plan:p,adapter,journal:j,readAttempts:1,recoverClaim})};
+  let inspections=0,polls=0,firstPollInspections=null;
+  const provider={...(nativeWait?{nativeObservation:async stage=>{if(stage!=='DELIVERY')return null;polls++;if(firstPollInspections===null)firstPollInspections=inspections;else eq(inspections,firstPollInspections);return polls<3?'PENDING':'COMPLETE'}}:{}),readDelivery:async()=>ref===p.sourceSha?evidence:{state:'PENDING'},readReady:async()=>ready?{state:'COMPLETE',ready:true,commitSha:p.sourceSha,authorityDigest:p.authorityDigest,activationComplete:true,authorizedChecks:true,physicalDeviceChecks:false}:{state:'PENDING'}};
+  const adapter=api.createP22FirstInstallAdapter({custody:{inspect:async()=>{inspections++;return s}},configuration,records,gas,git,provider,clock:()=>now});
+  return {s,j,calls,adapter,expire:()=>{now=p.validUntil},changeRef:()=>{ref=g(9)},run:(recoverClaim=false)=>api.runLifecycle({plan:p,adapter,journal:j,readAttempts:nativeWait?3:1,recoverClaim}),polls:()=>polls};
  }
  const tests=[],test=(name,fn)=>tests.push({name,fn});
  test('exact GREENFIELD_AUTO typed records',async()=>{const a=api.greenfieldAdmission(p),b=api.greenfieldSettlement(p,evidence);eq(Object.keys(a).length,20);eq(Object.keys(b).length,10);eq(a.sourceSha,p.runtimeSha);eq(a.commitSha,p.sourceSha);eq(b.delivery,evidence.delivery)});
@@ -59,6 +60,7 @@ async function gatewayTests(api){
   for(const k of ['previousLive','providerIdle','ref']){const x=fixture({interrupt:'PROMOTE',once:true});await reject(x.run,'GATEWAY_PROMOTE_UNSETTLED');if(k==='ref')x.changeRef();else x.s[k]=false;await reject(()=>x.run(true),'GATEWAY_SERVING_REF_CONFLICT');eq(x.calls.PROMOTE,1);}
   const y=fixture({interrupt:'PROMOTE',safeFailure:'GATEWAY_HTTP_RESPONSE_INVALID'});await reject(y.run,'GATEWAY_HTTP_RESPONSE_INVALID');await reject(()=>y.run(true),'GATEWAY_HTTP_RESPONSE_INVALID');eq(y.calls.PROMOTE,2);eq(y.calls.CLAIM,1);
  });
+ test('native wait performs no GAS7 qualification between pending observations',async()=>{const f=fixture({nativeWait:true});eq((await f.run()).state,'READY');eq(f.polls(),3);eq(f.calls,{CONFIGURE:1,ADMISSION:1,CLAIM:1,PROMOTE:1,SETTLEMENT:1,FINISH:1});});
  test('broker preserves safe server error without raw response',async()=>{
   for(const [code,want] of [['COMMON_EFFECT_BUSY','COMMON_EFFECT_BUSY'],['GAS7_OPERATION_UNAVAILABLE','GAS7_OPERATION_UNAVAILABLE'],['SECRET_DO_NOT_LOG','GATEWAY_GAS7_OPERATION_NOT_CONFIRMED']]){
    const b=api.createGas7Broker({endpoint:'https://script.google.com/macros/s/test/exec',ownerToken:async()=> 'fixture-token',request:async()=>({status:200,headers:{get:()=> 'application/json'},json:async()=>({ok:false,status:409,error:{code}})})});

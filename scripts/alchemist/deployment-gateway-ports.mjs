@@ -77,6 +77,30 @@ export function createOnrezaGatewayPorts({approval,request,protectedStatus,diges
  // Native scoped preparation and protected readback precede the CI dispatch.
  return Object.freeze({resolveMaterial,readEnvironment,writeMissingAtomically:async()=>fail('GATEWAY_CONFIG_NOT_PREPARED'),assertNoIndependentAuto:async()=>{await readEnvironment();return true},service,snapshotDigest:async()=>snapshot(await config())});
 }
+// Await the provider's own serving state, not GAS7's nested provider inspector.
+export function createNativeObservation({approval,request,readyRequest}){
+ const p=approval.plan,b=approval.provider,check=(x,c)=>{if(!x)throw protectedGatewayError(c)},uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x),gen=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(x);
+ return async stage=>{
+  if(stage==='DELIVERY'){
+   const v=await request('GET','/v1/environments/'+b.environmentId+'/serving'),d=v?.desired,o=v?.observed;
+   check(v?.environmentId===b.environmentId&&d&&o&&gen(d.generation)&&typeof d.activeEverywhere==='boolean'&&typeof o.known==='boolean','GATEWAY_NATIVE_SERVING_UNKNOWN');
+   if(!o.known||!d.activeEverywhere||!uuid(d.releaseId)||d.releaseId!==o.releaseId||!uuid(o.deploymentId)||BigInt(d.generation)<=BigInt(p.previous.generation))return 'PENDING';
+   const row=await request('GET','/v1/deployments/'+o.deploymentId);
+   check(row?.id===o.deploymentId&&row.projectId===b.projectId&&row.environmentId===b.environmentId&&row.serviceId===b.serviceId&&row.isPreview===false&&typeof row.status==='string','GATEWAY_NATIVE_DEPLOYMENT_CONFLICT');
+   if(row.commitSha===p.previous.commitSha)return 'PENDING';
+   check(row.commitSha===p.sourceSha,'GATEWAY_NATIVE_DEPLOYMENT_CONFLICT');
+   check(!['FAILED','CANCELLED'].includes(row.status),'GATEWAY_NATIVE_DEPLOYMENT_FAILED');
+   return row.status==='LIVE'?'COMPLETE':'PENDING';
+  }
+  if(stage==='READY'){
+   const v=await readyRequest(b.origin+'/readyz');
+   if(v?.status===503&&v.body?.status==='not_ready')return 'PENDING';
+   check(v?.status===200&&v.body?.status==='ready'&&v.body?.backup==='DEFERRED','GATEWAY_READINESS_UNCONFIRMED');
+   return 'COMPLETE';
+  }
+  return null;
+ };
+}
 export function createProtectedRunner({approval,holder,gas7,github,providerRequest,readyRequest,digest,runP22FirstInstall,clock=()=>Date.now(),wait,readAttempts=90,resumeHolder=null,recoverClaim=false,progress=()=>{}}){
  const fail=c=>{throw protectedGatewayError(c)},check=(x,c)=>{if(!x)fail(c)},p=approval.plan,{planDigest,...material}=p;
  check(p.planDigest===digest(material)&&p.profileDigest===digest(approval.profile)&&p.server==='P22'&&p.mode==='FIRST_INSTALL','GATEWAY_PLAN_DIGEST_CONFLICT');
@@ -139,6 +163,7 @@ export function createProtectedRunner({approval,holder,gas7,github,providerReque
   return {...p,authorized:true,credentialsVerified:true,providerBindingVerified:true,previousWriterFenced:true,databaseVerified:true,virginAuthority:true,installedOperationId:s.installedOperationId,effectIdle:s.effectIdle,activeClaim:s.activeClaim,terminalClaim:null,previousLive:s.previousLive,providerIdle:s.providerIdle,currentAuthorityDigest:s.currentAuthorityDigest};
  }};
  const provider={
+  nativeObservation:createNativeObservation({approval,request:providerRequest,readyRequest}),
   async readDelivery(){
    const s=await status();if(s.state==='INSTALLED'){const r=s.receipt;return {state:'COMPLETE',verified:true,deliveryEvidenceRef:p.deliveryEvidenceRef,receiptId:r.receiptId,delivery:r.delivery,converged:true,live:true,startup:r.startup}}
    if(!s.delivery||!s.startup)return {state:'PENDING'};

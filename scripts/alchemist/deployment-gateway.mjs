@@ -122,7 +122,8 @@ function gatewayModule(){
    fail('GATEWAY_DEPLOY_CLAIM_UNKNOWN');
   }
   async function delivery(p){const e=await provider.readDelivery(p);if(e?.state==='PENDING')return {state:'PENDING'};check(e?.state==='COMPLETE','GATEWAY_DELIVERY_UNKNOWN');return {state:'COMPLETE',e,settlement:greenfieldSettlement(p,e)};}
-  return Object.freeze({stages:firstStages,mutating:firstWrites,qualify:q,
+  return Object.freeze({stages:firstStages,mutating:firstWrites,qualify:q,readQualifies:true,
+   beforeObserve:typeof provider.nativeObservation==='function'?(stage,p)=>provider.nativeObservation(stage,p):undefined,
    async read(stage,p){const s=await q(p);if(s.durableReceipt&&stage!=='READY')return 'COMPLETE';switch(stage){
     case 'CONFIGURE':return configuration.read(p);
     case 'ADMISSION':return records.admission(p);
@@ -166,7 +167,19 @@ function gatewayModule(){
    if(recoverClaim===true)check(first&&current?.stages?.CONFIGURE==='COMPLETE'&&current.stages.ADMISSION==='COMPLETE'&&['ATTEMPTED','COMPLETE'].includes(current.stages.CLAIM),'GATEWAY_CLAIM_RECOVERY_STATE_CONFLICT');
    async function save(stage,status){const next={pin:key,stages:{...(current?.stages??{}),[stage]:status}};check(await journal.compareAndSet(key,current,next)===true&&eq(await journal.read(key),next),'GATEWAY_CHECKPOINT_WRITE_UNKNOWN');current=next;}
    const qualify=async()=>qualification(p,await adapter.qualify(p));
-   async function observe(stage){for(let i=0;i<readAttempts;i++){await qualify();const v=await adapter.read(stage,p);check(['COMPLETE','MISSING','PENDING'].includes(v),'GATEWAY_READBACK_UNKNOWN');if(v!=='PENDING')return v;if(i+1<readAttempts)await wait(i+1,stage);}return 'PENDING';}
+   async function observe(stage){for(let i=0;i<readAttempts;i++){
+    const native=adapter.beforeObserve?await adapter.beforeObserve(stage,p):null;
+    check(native===null||native==='PENDING'||native==='COMPLETE','GATEWAY_NATIVE_OBSERVATION_UNKNOWN');
+    if(native!=='PENDING'){
+     if(adapter.readQualifies!==true)await qualify();
+     const v=await adapter.read(stage,p);check(['COMPLETE','MISSING','PENDING'].includes(v),'GATEWAY_READBACK_UNKNOWN');
+     if(v!=='PENDING')return v;
+     // Exact new native LIVE (or application READY) without the expected protected
+     // receipt is a discrepancy, not an invitation to repeatedly query GAS7.
+     if(native==='COMPLETE')fail('GATEWAY_'+stage+'_RECEIPT_UNCONFIRMED');
+    }
+    if(i+1<readAttempts)await wait(i+1,stage);
+   }return 'PENDING';}
    for(const stage of stages){
     let state=await observe(stage);
     if(state==='COMPLETE'){if(current?.stages[stage]!=='COMPLETE')await save(stage,'COMPLETE');continue;}
