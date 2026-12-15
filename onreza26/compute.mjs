@@ -1,5 +1,6 @@
 import {e0Database,e0Operations,e0PreflightPath,e0RuntimeAllowed,isE0Profile} from './core/e0_profile.mjs';
 import {createServer} from 'node:http';
+import {startupFailure} from './core/startup_diagnostics.mjs';
 import {pathToFileURL} from 'node:url';
 import {sign,verify,secret,fail,checkSession} from './core/security.mjs';
 import {digest} from './core/contracts.mjs';
@@ -189,8 +190,9 @@ function listen(env,application) {
  return createServer(application).listen(port,'0.0.0.0');
 }
 
-export async function start(env=process.env,{mvpBindings=null}={}) {
+export async function start(env=process.env,{mvpBindings=null,onStartupPhase=()=>{}}={}) {
  if(env.P22_IAM_R1==='enabled'){
+  onStartupPhase('R1_PROFILE');
   // Exclusive real R1 launch; never mount the legacy serving profile.
   if(env.P22_ENVIRONMENT!=='staging'||
    env.P22_STAGING_SYNTHETIC==='enabled'||env.P22_STAGING_GOOGLE==='enabled'||
@@ -200,18 +202,23 @@ export async function start(env=process.env,{mvpBindings=null}={}) {
   try{const u=new URL(env.P22_STAGE26_DATABASE_URL);
    if(['postgres:','postgresql:'].includes(u.protocol))expectedDatabase=decodeURIComponent(u.pathname.slice(1));}catch{}
   if(!expectedDatabase)fail('STAGING_CONFIG_REQUIRED');
+  onStartupPhase('R1_MODULES');
   const {Pool}=await import('pg');
   const {createHostedMvpRuntime}=await import('./research/iam/p22_iam_candidate.mjs');
   const pool=new Pool({connectionString:env.P22_STAGE26_DATABASE_URL,max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:1000});
   try{
    // The ordinary compute entry uses protected deployment configuration.
    // Explicit internal bindings remain available to the controlled executor.
+   onStartupPhase('R1_BINDINGS');
    if(mvpBindings===null){
     const {createHostedMvpBindings}=await import('./research/iam/mvp_host_bindings.mjs');
     mvpBindings=await createHostedMvpBindings(env,{pool,expectedDatabase});
    }
+   onStartupPhase('R1_COMPOSE');
    const candidate=createHostedMvpRuntime(env,{...mvpBindings,pool,expectedDatabase});
+   onStartupPhase('R1_ADMIT');
    await candidate.admit();
+   onStartupPhase('R1_LISTEN');
    const server=listen(env,handler({iamR1:candidate}));
    const activationStop=new AbortController();
    // Provider health precedes confirmed delivery and user readiness.
@@ -224,6 +231,7 @@ export async function start(env=process.env,{mvpBindings=null}={}) {
    return server;
   }catch(error){await pool.end();throw error;}
  }
+ onStartupPhase('LEGACY');
  if(mvpBindings!==null||env.P22_IAM_R1!==undefined&&env.P22_IAM_R1!=='disabled')fail('IAM_R1_HOSTED_ADMISSION_REQUIRED');
  if (env.P22_E0_PROFILE && !isE0Profile(env)) fail('E0_WINDOW_CLOSED',403);
  if (isE0Profile(env)) {
@@ -378,4 +386,7 @@ export async function start(env=process.env,{mvpBindings=null}={}) {
   syntheticUntil:synthetic ? Number(env.P22_MIGRATION_UNTIL) : null,
  }));
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)start().catch(()=>{console.error('STAGING_START_FAILED');process.exitCode=1;});
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ let phase='ENTRY';
+ start(process.env,{onStartupPhase:value=>{phase=value;}}).catch(error=>{console.error(startupFailure(phase,error));process.exitCode=1;});
+}
