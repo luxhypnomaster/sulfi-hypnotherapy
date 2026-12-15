@@ -1,7 +1,7 @@
 {
   "task": 27,
   "logicalEnvironment": "staging",
-  "sourceSHA": "a41ef01b336f240e22198598e1c11f711761c934",
+  "sourceSHA": "075aa35e3a3848eddc7159d9ed0b64fd9bc91a68",
   "purpose": "MVP stage 1: native greenfield SQL and IAM; backup, ledger and recovery explicitly deferred",
   "runtimeFiles": {
     ".gitignore": "05fe7a628802f976b8ae34365446aecda0a7bc06c61dbd4bbc9b7b4f02a08b75",
@@ -90,7 +90,7 @@
     "onreza26/research/iam/gas7_r1_bindings.mjs": "61d6f5d1decd301a6a32f5c9ddab4e20d4699a6ee5547127c14de2fa18a0c458",
     "onreza26/research/iam/greenfield_target.mjs": "d5bf0c9e81536911cc837c8fdc997db9fdd9522f54e1d1d60b12ad420d0a9b40",
     "onreza26/research/iam/issue_access.mjs": "108663d5284302ecadb17d4498d80a95221dce7eae5f869df190bf8d3038984f",
-    "onreza26/research/iam/mvp_host_bindings.mjs": "68d589130bcae81ac50920c7bffc84b485b9fad3ab612da575fee818aca308b2",
+    "onreza26/research/iam/mvp_host_bindings.mjs": "f6d42c056c4b390d420f8b816b6df8469a5194d1be48f7fc88dffadf99ba3289",
     "onreza26/research/iam/normal_plane.mjs": "ecfbdf290207cd94887d5c97524d8305409be59b8907d5bb9b8c19ee3df2bb70",
     "onreza26/research/iam/p22_application.mjs": "6136add6edc427c03baaf59a5a57d2194e27e235a9965b3cd013e9fab144dfdd",
     "onreza26/research/iam/p22_iam_candidate.mjs": "2a0db0591fb94d433a1eebe622f759d7c246d1a8a58e09c8989dcf0330134cca",
@@ -123,6 +123,7 @@
     "onreza26/sql/008_admin_v1.sql": "536cff798e2c54e028f53f0f5a879ad57b1c29565dc28e81710b07e6592939fd",
     "onreza26/test/attestation-runtime-paths.test.mjs": "69cedd60efb1409a562a1cbc6eb84e4e62216a6b2443f5cd2a98acd494d15ae2",
     "onreza26/test/greenfield-first-start.test.mjs": "44084597e738c24175dbce73a528e866cbfa1378c182bc9945dba468a6b55601",
+    "onreza26/test/mvp-reader-token-info.test.mjs": "002175b0d81e7248069f3773ef6aa86e590d0181e4c0e6c9ad20bbe7d8237290",
     "onreza26/test/normal_plane.test.mjs": "e43226ca0d6c0d8c58fad1756f284429442f9e76e763d70475d6aad07cbc62ab",
     "onreza26/test/stage1-deferred-backup.test.mjs": "430ed4a8aeb0a24d2baf154e4135c5b89555592cd2336fef28d6e6af80d7c479",
     "onreza26/vendor/iam-attestation/SHA256SUMS": "a6c8ba84301093119d5ea1c7c86faf3d2538bd4e491732afb6d7a0dac7f30298",

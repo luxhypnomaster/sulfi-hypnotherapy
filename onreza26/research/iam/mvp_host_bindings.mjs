@@ -28,6 +28,13 @@ function validRef(r){
  return exact(r,['id','sha256','bytes','manifestHash'])&&id(r.id)&&sha(r.sha256)&&
   Number.isSafeInteger(r.bytes)&&r.bytes>0&&r.bytes<=64*1024*1024&&sha(r.manifestHash);
 }
+export function verifyReaderTokenInfo(info,readerSubject){
+ if(!info||info.aud!==readerSubject||info.azp!==readerSubject||
+  (Object.hasOwn(info,'sub')&&info.sub!==readerSubject)||
+  (Object.hasOwn(info,'user_id')&&info.user_id!==readerSubject)||
+  !Array.isArray(info.scopes)||info.scopes.length!==1||info.scopes[0]!==readonlyScope)
+  fail('IAM_MVP_READER_SCOPE_DENIED');
+}
 export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
  const deferred=env.P22_BACKUP==='disabled';
  if(!deferred&&env.P22_BACKUP!=='enabled')fail('IAM_MVP_BACKUP_MODE_REQUIRED');
@@ -60,14 +67,16 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
  const machineCredentials=json(env,'P22_GAS7_WORKLOAD_CREDENTIAL_JSON');
  // Credentials are separately provisioned. Google must positively report the
  // exact reader subject and narrow token scope; no assumed scopes on refresh.
+ if(readerCredentials?.type!=='service_account'||readerCredentials.subject!=null)
+  fail('IAM_MVP_READER_SCOPE_DENIED');
  const reader=await new GoogleAuth({credentials:readerCredentials,scopes:[readonlyScope]}).getClient();
+ if(reader.subject!=null)fail('IAM_MVP_READER_SCOPE_DENIED');
  const inspector=new OAuth2Client();
  async function readAccessToken(){
   const {token}=await reader.getAccessToken();
   if(typeof token!=='string'||!token)fail('IAM_MVP_READER_TOKEN_REQUIRED');
   const info=await inspector.getTokenInfo(token);
-  if((info.sub??info.user_id)!==p.readerSubject||!Array.isArray(info.scopes)||
-   info.scopes.length!==1||info.scopes[0]!==readonlyScope)fail('IAM_MVP_READER_SCOPE_DENIED');
+  verifyReaderTokenInfo(info,p.readerSubject);
   return token;
  }
  const workload=await new GoogleAuth({credentials:machineCredentials}).getIdTokenClient(p.machineAudience);
