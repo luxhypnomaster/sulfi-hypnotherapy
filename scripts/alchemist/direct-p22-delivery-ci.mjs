@@ -10,7 +10,8 @@ import {inspectDirectAdmission,compareReference} from './p22-sql-admit-audit.mjs
 const e=process.env,temp=e.RUNNER_TEMP;
 const check=(v,c)=>{if(!v)throw Error(c);};
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
-let report={version:1,mode:'DIRECT-P22',state:'BLOCKED'};
+let report={version:1,mode:'DIRECT-P22',state:'BLOCKED'},reference={state:'PG17_NOT_RUN'};
+if(temp){try{reference=JSON.parse(readFileSync(join(temp,'direct-p22','PG17_REFERENCE.json'),'utf8'));}catch{}}
 try{
  check(e.GITHUB_REPOSITORY==='luxhypnomaster/sulfi-hypnotherapy'&&e.GITHUB_REF==='refs/heads/main'&&
   e.GITHUB_REF_PROTECTED==='true'&&e.GITHUB_ACTOR==='luxhypnomaster'&&e.GITHUB_TRIGGERING_ACTOR==='luxhypnomaster'&&
@@ -51,8 +52,6 @@ try{
   const sql=await inspectStage1Sql(material,{makeClient:x=>new Client(x),hash,allowOccupied:true,allowBackendTlsTermination:true,
    inspectAdmission:failedAudit?async c=>{
     const admission=await inspectDirectAdmission(c,{sourceRoot,expected:cfg.profileBinding,expectedRole:provider.identity.user});
-    let reference={state:'PG17_NOT_RUN'};
-    try{reference=JSON.parse(readFileSync(join(temp,'direct-p22','PG17_REFERENCE.json'),'utf8'));}catch{}
     admission.reference=compareReference(admission,reference);
     // Preserve the read-only snapshot even if a subsequent provider read changes.
     report.admission=admission;
@@ -72,5 +71,6 @@ try{
  report.code=typeof error?.message==='string'&&/^(DIRECT_|SQL_|DATABASE_|CREDENTIAL_|HTTP_|TRANSPORT_|RESPONSE_)[A-Z0-9_]{1,100}$/.test(error.message)?error.message:'DIRECT_EXECUTION_UNKNOWN';
  console.error(report.code);process.exitCode=78;
 }finally{
+ if(!report.admission&&reference.state!=='PG17_NOT_RUN')report.reference=compareReference({},reference);
  if(temp){const out=join(temp,'direct-p22');mkdirSync(out,{recursive:true,mode:0o700});writeFileSync(join(out,'P22_DIRECT.json'),JSON.stringify(report,null,2),{mode:0o600});}
 }

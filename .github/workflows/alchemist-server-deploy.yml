@@ -83,6 +83,10 @@ jobs:
           printf '{"state":"PG17_UNAVAILABLE"}' > "$result"
           name="p22-audit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          if ! (cd p22source && npm ci --ignore-scripts --no-audit --no-fund); then
+            printf '{"state":"PG17_FAIL","phase":"BOOTSTRAP","code":"DEPENDENCIES_UNAVAILABLE"}' > "$result"
+            exit 0
+          fi
           if ! timeout 90 docker pull postgres:17 >/dev/null 2>&1; then exit 0; fi
           if ! docker run --rm -d --name "$name" -e POSTGRES_PASSWORD=p22_fixture_only -e POSTGRES_DB=p22_fixture_legacy -p 127.0.0.1::5432 postgres:17 >/dev/null; then exit 0; fi
           for i in $(seq 1 30); do

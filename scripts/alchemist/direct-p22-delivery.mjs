@@ -14,13 +14,14 @@ const servingPath='/v1/environments/'+target.environmentId+'/serving';
 const deploymentPath=id=>'/v1/deployments/'+id;
 const terminal=new Set(['SKIPPED','LIVE','STOPPED','FAILED','CANCELLED']);
 const busy=new Set(['PENDING','QUEUED','BUILDING','UPLOADING','INGESTING','SMOKE_TESTING']);
-export function directConfig(v,sourceId){
+export function directConfig(v,sourceId,{auditOnly=false}={}){
  const c=v?.context,e=c?.environment;
- check(c?.productId===target.projectId&&c.serviceId===target.serviceId&&c.sourceId===sourceId&&
+ check(c?.productId===target.projectId&&c.serviceId===target.serviceId&&(auditOnly?uuid(c.sourceId):c.sourceId===sourceId)&&
   e?.productEnvironmentId===target.environmentId&&e.productId===target.projectId&&Array.isArray(v.effective),'DIRECT_CONFIG_SCOPE');
  const map=new Map();
  for(const x of v.effective){check(typeof x?.key==='string'&&typeof x.isSecret==='boolean'&&!map.has(x.key),'DIRECT_CONFIG_AMBIGUOUS');map.set(x.key,x);}
  const val=k=>{const x=map.get(k);check(x?.isSecret===false&&typeof x.value==='string'&&x.value.length>0,'DIRECT_CONFIG_REQUIRED');return x.value;};
+ if(!auditOnly){
  for(const [k,want] of Object.entries({P22_ENVIRONMENT:'staging',P22_IAM_R1:'enabled',P22_BACKUP:'disabled'}))check(val(k)===want,'DIRECT_CONFIG_FLAGS');
  for(const [k,deny] of Object.entries({P22_STAGING_SYNTHETIC:'enabled',P22_STAGING_GOOGLE:'enabled',P22_DRIVE_BOOTSTRAP:'enabled',P22_ADMIN_IAM_WRITES:'enabled',P22_MIGRATION_MODE:'window'})){
   const x=map.get(k);check(!x||x.isSecret===false&&x.value!==deny,'DIRECT_CONFIG_FLAGS');
@@ -28,14 +29,15 @@ export function directConfig(v,sourceId){
  check(!map.has('P22_E0_PROFILE')||map.get('P22_E0_PROFILE').isSecret===false&&!map.get('P22_E0_PROFILE').value,'DIRECT_CONFIG_FLAGS');
  for(const k of ['P22_GAS7_READER_CREDENTIAL_JSON','P22_IAM_R1_SESSION_KEY','P22_IAM_R1_RATE_KEY','P22_DRIVE_VAULT_KEY','P22_DRIVE_CLIENT_SECRET'])
   check(map.get(k)?.isSecret===true,'DIRECT_CONFIG_CREDENTIAL_MISSING');
+ }
  const db=map.get('P22_STAGE26_DATABASE_URL');
  check(db?.isSecret===true&&db.environmentId===target.environmentId&&db.inherited===false,'DIRECT_CONFIG_DB_SCOPE');
  const profile=map.get('P22_MVP_PROFILE_JSON');
  check(profile?.environmentId===target.environmentId&&profile.inherited===false,'DIRECT_CONFIG_SCOPE');
  let p;try{p=JSON.parse(val('P22_MVP_PROFILE_JSON'));}catch{throw Error('DIRECT_CONFIG_PROFILE');}
- check(p?.version===1&&typeof p.database==='string'&&p.database.length>0&&typeof p.readerSubject==='string'&&p.readerSubject.length>0&&p.buildPolicy&&p.ratePolicies,'DIRECT_CONFIG_PROFILE');
- val('P22_GOOGLE_WEB_AUDIENCE');val('P22_DRIVE_CLIENT_ID');val('P22_DRIVE_PROBE_FOLDER_ID');
- check(map.has('P22_GOOGLE_OWNER_SUBJECTS'),'DIRECT_CONFIG_OWNER');
+ check(p?.version===1&&typeof p.database==='string'&&p.database.length>0&&(auditOnly||typeof p.readerSubject==='string'&&p.readerSubject.length>0&&p.buildPolicy&&p.ratePolicies),'DIRECT_CONFIG_PROFILE');
+ if(!auditOnly){val('P22_GOOGLE_WEB_AUDIENCE');val('P22_DRIVE_CLIENT_ID');val('P22_DRIVE_PROBE_FOLDER_ID');
+ check(map.has('P22_GOOGLE_OWNER_SUBJECTS'),'DIRECT_CONFIG_OWNER');}
  return {database:p.database,databaseValue:db.value,profileBinding:{database:p.database,scope:p.scope,epoch:p.epoch,targetRef:p.targetRef}};
 }
 export function createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,attempts=180,probeOnly=false}){
@@ -88,30 +90,44 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
   const v=await git('GET','/git/ref/heads/'+target.branch);
   check(v?.ref===ref&&sha(v.object?.sha),'DIRECT_REF_UNKNOWN');return v.object.sha;
  }
+ // An inventory is evidence, not an authorization. All delivery gates below
+ // remain unchanged; provider status must never veto a read-only DB inventory.
+ async function audit(){
+  const capture=async fn=>{try{return {state:'READ',value:await fn()};}catch(e){return {state:'UNAVAILABLE',code:typeof e?.message==='string'&&/^[A-Z][A-Z0-9_]{1,100}$/.test(e.message)?e.message:'READ_UNKNOWN'};}};
+  const before=await capture(serving);
+  const refBefore=await capture(refRead);
+  const cfg=directConfig(await read('config',configPath),null,{auditOnly:true});
+  const sql=await sqlCheck(cfg);
+  check(sql?.readOnly===true&&sql.databaseIdentity==='MATCH'&&sql.transport==='TLS_VERIFIED'&&['MATCH','FALSE','NULL','UNKNOWN'].includes(sql.backendTls)&&sql.exclusiveAttachment===true&&
+   ['EMPTY','OCCUPIED'].includes(sql.namespace)&&/^[a-f0-9]{64}$/.test(sql.databaseIdentityDigest??''),'DIRECT_SQL_UNVERIFIED');
+  check(sql.admission&&['COMPLETE','PARTIAL'].includes(sql.admission.state),'DIRECT_SCHEMA_AUDIT_REQUIRED');
+  const after=await capture(serving),refAfter=await capture(refRead);
+  const rows=await capture(async()=>(await inventory()).map(r=>({id:r.id,commitSha:sha(r.commitSha)?r.commitSha:null,status:r.status,isActive:r.isActive})));
+  const current=after.state==='READ'?after.value:null,seen=rows.state==='READ'?rows.value:null;
+  const attempted=seen?.filter(r=>r.commitSha===candidate)??[];
+  return {state:'DB_SCHEMA_AUDIT_'+sql.admission.state,sqlNamespace:sql.namespace,databaseIdentityDigest:sql.databaseIdentityDigest,backendTls:sql.backendTls,otherClientSessions:sql.otherClientSessions,
+   provider:{before,after,refBefore,refAfter,inventory:rows,previousLiveVerified:current?.commitSha===previousLive,
+    previousLiveConverged:current?.converged===true,servingStable:before.state==='READ'&&after.state==='READ'&&same(before.value,after.value),
+    refMatches:refBefore.value===previousRef&&refAfter.value===previousRef,
+    failedCandidateVerified:attempted.length>0&&attempted.every(r=>!r.isActive&&['FAILED','CANCELLED'].includes(r.status)),
+    noCompetingTargetDeployment:!!current&&!!seen&&seen.every(r=>!busy.has(r.status)&&(!r.isActive||r.id===current.deploymentId)),
+    priorWriterFence:'NOT_ATTESTED',mutationAuthorizedByAudit:false},admission:sql.admission};
+ }
  async function run(){
+  if(failedAudit)return audit();
   const sourceId=await source(),before=await serving();
   check(before.commitSha===previousLive&&(before.converged||['FAILED','CANCELLED'].includes(before.phase)),'DIRECT_PREVIOUS_LIVE_CONFLICT');
   const rows=await inventory();
   check(rows.every(r=>!busy.has(r.status)&&(!r.isActive||r.id===before.deploymentId)),'DIRECT_COMPETING_EXECUTOR');
-  const attempted=rows.filter(r=>r.commitSha===candidate);
-  if(failedAudit)check(attempted.length>0&&attempted.every(r=>!r.isActive&&['FAILED','CANCELLED'].includes(r.status)),'DIRECT_FAILED_AUDIT_TARGET');
-  else check(!attempted.length,'DIRECT_CANDIDATE_ALREADY_ATTEMPTED');
-  if(failedAudit)check(await refRead()===previousRef,'DIRECT_REF_CONFLICT');
+  check(!rows.some(r=>r.commitSha===candidate),'DIRECT_CANDIDATE_ALREADY_ATTEMPTED');
   const config=directConfig(await read('config',configPath),sourceId);
   const sql=await sqlCheck(config);
   check(sql?.readOnly===true&&sql.databaseIdentity==='MATCH'&&sql.transport==='TLS_VERIFIED'&&['MATCH','FALSE','NULL','UNKNOWN'].includes(sql.backendTls)&&sql.exclusiveAttachment===true&&
    ['EMPTY','OCCUPIED'].includes(sql.namespace)&&/^[a-f0-9]{64}$/.test(sql.databaseIdentityDigest??''),'DIRECT_SQL_UNVERIFIED');
   // Empty database must have no other client sessions before first DDL.
-  if(sql.namespace==='EMPTY'&&!failedAudit)check(sql.otherClientSessions===0,'DIRECT_DB_WRITER_PRESENT');
+  if(sql.namespace==='EMPTY')check(sql.otherClientSessions===0,'DIRECT_DB_WRITER_PRESENT');
   check(await refRead()===previousRef,'DIRECT_REF_CONFLICT');
   check(same(before,await serving()),'DIRECT_LIVE_CHANGED');
-  if(failedAudit){
-   check(sql.admission&&['COMPLETE','PARTIAL'].includes(sql.admission.state),'DIRECT_SCHEMA_AUDIT_REQUIRED');
-   const afterRows=await inventory();
-   check(afterRows.every(r=>!busy.has(r.status)&&(!r.isActive||r.id===before.deploymentId)),'DIRECT_COMPETING_EXECUTOR');
-   check(afterRows.some(r=>r.commitSha===candidate)&&afterRows.filter(r=>r.commitSha===candidate).every(r=>!r.isActive&&['FAILED','CANCELLED'].includes(r.status)),'DIRECT_FAILED_AUDIT_TARGET');
-   return {state:'DB_SCHEMA_AUDIT_'+sql.admission.state,sqlNamespace:sql.namespace,databaseIdentityDigest:sql.databaseIdentityDigest,backendTls:sql.backendTls,otherClientSessions:sql.otherClientSessions,provider:{previousLiveVerified:true,failedCandidateVerified:true,noCompetingTargetDeployment:true,priorWriterFence:'NOT_ATTESTED'},admission:sql.admission};
-  }
   if(probeOnly===true)return {state:'DB_PROVIDER_PROOF_PASS',sqlNamespace:sql.namespace,databaseIdentityDigest:sql.databaseIdentityDigest,backendTls:sql.backendTls};
   const update=await git('PATCH','/git/refs/heads/'+target.branch,{sha:candidate,force:false});
   check(update?.ref===ref&&update.object?.sha===candidate&&await refRead()===candidate,'DIRECT_PROMOTE_UNKNOWN');
