@@ -3,10 +3,15 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {effectiveLinkRole} from './r1-authority-codec.mjs';
 const deny=()=>{const e=Error('IAM_EXTERNAL_GRANT_DENIED');e.code='IAM_EXTERNAL_GRANT_DENIED';e.status=403;throw e;};
-const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const headFields=['scope','epoch','sequence','digest','operationId'];
+const validHead=h=>h&&Object.keys(h).length===headFields.length&&headFields.every(k=>Object.hasOwn(h,k))&&
+ Number.isSafeInteger(h.sequence)&&h.sequence>=1&&/^[a-f0-9]{64}$/.test(h.digest)&&
+ [h.scope,h.epoch,h.operationId].every(v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(v));
+const equal=(a,b)=>headFields.every(k=>a[k]===b[k]);
 export function createDirectAuthority({reader,acceptHead,ownerSubject}){
  if(typeof reader?.readCurrent!=='function'||typeof acceptHead!=='function'||typeof ownerSubject!=='string')throw Error('IAM_DIRECT_AUTHORITY_CONFIG');
  const context=new AsyncLocalStorage();
+ let tail=Promise.resolve();
  const current=()=>{const v=context.getStore();if(!v?.active)deny();return v.snapshot.record.authority;};
  function inspect(p,b){
   if(!b||b.issuer!=='https://accounts.google.com'||!['MASTER','CLIENT'].includes(b.product)||b.scope!=='client:public')deny();
@@ -44,16 +49,23 @@ export function createDirectAuthority({reader,acceptHead,ownerSubject}){
  }
  async function withCurrent(_purpose,perform){
   if(context.getStore()||typeof perform!=='function')deny();
-  const snapshot=await reader.readCurrent();await acceptHead(snapshot.head,snapshot.record.previous);
-  const v={snapshot,active:true};
-  try{return await context.run(v,perform);}finally{v.active=false;}
+  // Serialize one local writer's request against the current registry head.
+  const run=tail.then(async()=>{
+   const snapshot=await reader.readCurrent();
+   const owners=snapshot.record.authority.accounts.filter(x=>x.role==='OWNER');
+   if(owners.length!==1||owners[0].subject!==ownerSubject||owners[0].blocked)deny();
+   await acceptHead(snapshot.head,snapshot.record.previous);
+   const v={snapshot,active:true};
+   try{return await context.run(v,perform);}finally{v.active=false;}
+  });
+  tail=run.catch(()=>{});return run;
  }
  return Object.freeze({authorizeLocalEnrollment,assertGrant,withCurrent});
 }
 // Persist only the latest authenticated Docs head; this is a security floor,
 // not a deployment journal. No rollback or same-sequence alternate record.
 export function checkDirectHead(old,next,previous){
- if(!old||old.scope!==next.scope||old.epoch!==next.epoch)throw Error('IAM_DIRECT_REGISTRY_CONFLICT');
+ if(!validHead(old)||!validHead(next)||old.scope!==next.scope||old.epoch!==next.epoch)throw Error('IAM_DIRECT_REGISTRY_CONFLICT');
  if(next.sequence===old.sequence&&equal(old,next))return false;
  if(next.sequence===old.sequence+1&&previous===old.digest)return true;
  throw Error('IAM_DIRECT_REGISTRY_CONFLICT');

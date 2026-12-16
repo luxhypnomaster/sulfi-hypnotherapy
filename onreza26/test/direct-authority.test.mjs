@@ -31,13 +31,26 @@ test('public registration never produces synthetic privileged authority',async()
 });
 test('blocked registry identity or device is denied',async()=>{
  const f=fixture([{...owner,blocked:true}]);
- await f.authority.withCurrent({},async()=>assert.equal(f.authority.assertGrant(binding),false));
+ await assert.rejects(f.authority.withCurrent({},async()=>assert.fail('blocked owner')),/IAM_EXTERNAL_GRANT_DENIED/);
  const g=fixture([owner],[{iid:binding.iid,blocked:true,keyFingerprint:binding.keyFingerprint}]);
  await g.authority.withCurrent({},async()=>assert.equal(g.authority.assertGrant(binding),false));
 });
 test('registry floor denies rollback, gaps and same-version replacement',()=>{
  assert.equal(checkDirectHead(head,{...head},''),false);
+ assert.equal(checkDirectHead(Object.fromEntries(Object.entries(head).reverse()),head,''),false);
  assert.equal(checkDirectHead(head,{...head,sequence:2,digest:'c'.repeat(64)},head.digest),true);
  for(const n of [{...head,digest:'c'.repeat(64)},{...head,sequence:0},{...head,sequence:3},{...head,scope:'other'}])
   assert.throws(()=>checkDirectHead(head,n,head.digest),/IAM_DIRECT_REGISTRY_CONFLICT/);
+});
+test('outage closes actual access, never supplies fallback rights',async()=>{
+ const a=createDirectAuthority({ownerSubject:'owner',reader:{readCurrent:async()=>{throw Error('DOCS_OFFLINE');}},acceptHead:async()=>assert.fail('no head')});
+ await assert.rejects(a.withCurrent({},async()=>assert.fail('no access')),/DOCS_OFFLINE/);
+});
+test('requests use serialized fresh authority, not a stale concurrent grant',async()=>{
+ const {authority,counts}=fixture();
+ let release;const wait=new Promise(r=>{release=r});let entered=false;
+ const a=authority.withCurrent({},async()=>{entered=true;await wait;assert.equal(authority.assertGrant(binding),true);});
+ while(!entered)await Promise.resolve();
+ const b=authority.withCurrent({},async()=>assert.deepEqual(counts(),[2,2]));
+ assert.deepEqual(counts(),[1,1]);release();await Promise.all([a,b]);
 });

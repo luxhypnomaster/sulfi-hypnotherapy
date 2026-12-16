@@ -105,9 +105,8 @@ export function createDirectP22Runtime(env,{pool,expectedDatabase,authorityConfi
  }
  async function readiness(){try{
   if(!admitted)return false;
-  const snapshot=await reader.readCurrent();checkOwner(snapshot);
-  await acceptHead(snapshot.head,snapshot.record.previous);return true;
+  return await directAuthority.withCurrent({kind:'readiness'},async()=>true);
  }catch{return false;}}
  function http(req,res){if(!admitted){res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end('{"error":"IAM_RECOVERY_CLOSED"}');}return strict(req,res);}
- return Object.freeze({admit,readiness,http,backupMode:'DEFERRED'});
+ return Object.freeze({admit,readiness,http,backupMode:'DEFERRED',direct:true});
 }

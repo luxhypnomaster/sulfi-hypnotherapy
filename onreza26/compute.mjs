@@ -46,8 +46,8 @@ export function handler({iamR1=null,repository,identityKey,sessionKey,verifyGoog
    const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(body));};
    if(req.url==='/healthz'||req.url==='/readyz'){
     if(req.method!=='GET')return reply(405,{error:'METHOD_NOT_ALLOWED'});
-    if(req.url==='/healthz')return reply(200,{status:'ok',profile:'iam-r1-candidate'});
-    try{const ready=await iamR1.readiness();return reply(ready===true?200:503,{status:ready===true?'ready':'not_ready',...(iamR1.backupMode==='DEFERRED'?{backup:'DEFERRED'}:{})});}
+    if(req.url==='/healthz')return reply(200,{status:'ok',profile:iamR1.direct===true?'iam-r1-direct':'iam-r1-candidate'});
+    try{const ready=await iamR1.readiness();return reply(ready===true?200:503,{status:ready===true?'ready':'not_ready',...(iamR1.direct===true?{profile:'iam-r1-direct'}:{}),...(iamR1.backupMode==='DEFERRED'?{backup:'DEFERRED'}:{})});}
     catch{return reply(503,{status:'not_ready'});}
    }
    if(iamR1.backupMode==='DEFERRED'&&req.url?.startsWith(backupPrefix))return reply(503,{error:'P22_STAGE2_DEFERRED'});
