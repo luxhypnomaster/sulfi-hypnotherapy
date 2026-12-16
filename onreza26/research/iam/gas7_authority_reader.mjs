@@ -28,14 +28,14 @@ async function boundedJSON(response){
  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts)));}catch{err('IAM_REGISTRY_RESPONSE_INVALID');}
 }
 export function createGas7AuthorityReader({documentId,scope,epoch,readAccessToken,normalizeAuthority,
- verifyGrant,resolveEnrollmentUid,resolveEnrollmentGrant,resolveEnrollmentDevice,offerEnrollment,withFence}){
+ verifyGrant,resolveEnrollmentUid,resolveEnrollmentGrant,resolveEnrollmentDevice,offerEnrollment,withFence,direct=false}){
  if(![documentId,scope,epoch].every(id)||
-  [readAccessToken,normalizeAuthority,verifyGrant,resolveEnrollmentUid,resolveEnrollmentGrant,resolveEnrollmentDevice,offerEnrollment,withFence].some(f=>typeof f!=='function'))err('IAM_REGISTRY_CONFIG');
+  typeof direct!=='boolean'||[readAccessToken,normalizeAuthority,...(direct?[]:[verifyGrant,resolveEnrollmentUid,resolveEnrollmentGrant,resolveEnrollmentDevice,offerEnrollment,withFence])].some(f=>typeof f!=='function'))err('IAM_REGISTRY_CONFIG');
  const context=new AsyncLocalStorage();
  const endpoint='https://docs.googleapis.com/v1/documents/'+encodeURIComponent(documentId);
- async function read(floor){
-  if(!exact(floor,headKeys)||floor.scope!==scope||floor.epoch!==epoch||
-   !Number.isSafeInteger(floor.sequence)||floor.sequence<1||!sha(floor.digest)||!id(floor.operationId))err('IAM_REGISTRY_FLOOR_REQUIRED');
+ async function read(floor=null){
+  if((floor===null&&!direct)||(floor!==null&&(!exact(floor,headKeys)||floor.scope!==scope||floor.epoch!==epoch||
+   !Number.isSafeInteger(floor.sequence)||floor.sequence<1||!sha(floor.digest)||!id(floor.operationId))))err('IAM_REGISTRY_FLOOR_REQUIRED');
   const token=await readAccessToken();
   if(typeof token!=='string'||!token||token.length>8192||/\s/.test(token))err('IAM_REGISTRY_CREDENTIAL_REQUIRED');
   let response;try{
@@ -54,13 +54,16 @@ export function createGas7AuthorityReader({documentId,scope,epoch,readAccessToke
   const canonical=raw.slice(0,-1);
   let v;try{v=JSON.parse(canonical);}catch{err('IAM_REGISTRY_JSON');}
   if(!exact(v,keys)||v.version!==1||v.state!=='ACTIVE'||v.scope!==scope||v.epoch!==epoch||
-   v.sequence!==floor.sequence||v.operationId!==floor.operationId||!sha(v.previous))err('IAM_REGISTRY_NOT_CURRENT');
+   !Number.isSafeInteger(v.sequence)||v.sequence<1||!id(v.operationId)||!sha(v.previous)||
+   (v.sequence===1&&v.previous!=='0'.repeat(64))||(floor!==null&&(v.sequence!==floor.sequence||v.operationId!==floor.operationId)))err('IAM_REGISTRY_NOT_CURRENT');
   const authority=normalizeAuthority(v.authority);
   if(!authority||typeof authority!=='object'||Array.isArray(authority))err('IAM_REGISTRY_PAYLOAD');
   const record={version:1,state:'ACTIVE',scope,epoch,sequence:v.sequence,previous:v.previous,operationId:v.operationId,authority};
-  if(JSON.stringify(record)!==canonical||hash(canonical)!==floor.digest)err('IAM_REGISTRY_HEAD_MISMATCH');
-  return {record,head:Object.freeze({scope,epoch,sequence:v.sequence,digest:floor.digest,operationId:v.operationId})};
+  const digest=hash(canonical);
+  if(JSON.stringify(record)!==canonical||(floor!==null&&digest!==floor.digest))err('IAM_REGISTRY_HEAD_MISMATCH');
+  return {record,head:Object.freeze({scope,epoch,sequence:v.sequence,digest,operationId:v.operationId})};
  }
+ if(direct)return Object.freeze({readCurrent:()=>read(),readFloor:read});
  function current(){const state=context.getStore();if(!state?.active)err('IAM_REGISTRY_FENCE_REQUIRED');return state;}
  async function withCurrent(purpose,perform){
   if(context.getStore()||typeof perform!=='function')err('IAM_REGISTRY_FENCE_REQUIRED');

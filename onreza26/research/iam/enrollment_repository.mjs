@@ -52,17 +52,18 @@ function validateRegistered(row,ch,fingerprint) {
 function pending(){const e=new Error('IAM_ENROLLMENT_PENDING');e.code='IAM_ENROLLMENT_PENDING';e.status=409;throw e;}
 export class EnrollmentRepository {
  constructor(repository,{environment,audience,googleAudience,verifyGoogle,verifyAttestation,
-  assertCurrentBuildPolicy,admitAttempt,allowNew=false,recordEnrollment=null,resolveAdmission=null,assertAccess=null,resolveExternalDevice=null,offerEnrollment=null,clock=()=>Math.floor(Date.now()/1000)}) {
+  assertCurrentBuildPolicy,admitAttempt,allowNew=false,recordEnrollment=null,resolveAdmission=null,assertAccess=null,resolveExternalDevice=null,offerEnrollment=null,authorizeLocalEnrollment=null,clock=()=>Math.floor(Date.now()/1000)}) {
   if(!validId(environment)||!validId(audience)||typeof googleAudience!=='string'||!googleAudience||
      ![verifyGoogle,verifyAttestation,assertCurrentBuildPolicy,admitAttempt].every(x=>typeof x==='function'))
    throw Error('IAM_ENROLLMENT_ADAPTERS_REQUIRED');
   if(recordEnrollment!==null&&typeof recordEnrollment!=='function')throw Error('IAM_ACCOUNT_TRACKING_CONFIG');
   if((resolveAdmission===null)!==(resolveExternalDevice===null)||(resolveAdmission===null)!==(offerEnrollment===null)||
      resolveAdmission!==null&&(typeof resolveExternalDevice!=='function'||typeof offerEnrollment!=='function')||
-     (resolveAdmission===null)!==(assertAccess===null)||
+     (authorizeLocalEnrollment===null&&(resolveAdmission===null)!==(assertAccess===null))||
+     (authorizeLocalEnrollment!==null&&(resolveAdmission!==null||typeof authorizeLocalEnrollment!=='function'||typeof assertAccess!=='function'))||
      resolveAdmission!==null&&(typeof resolveAdmission!=='function'||typeof assertAccess!=='function'))throw Error('IAM_ENROLLMENT_AUTHORITY_CONFIG');
   Object.assign(this,{repository,environment,audience,googleAudience,verifyGoogle,verifyAttestation,
-   assertCurrentBuildPolicy,admitAttempt,allowNew,clock,recordEnrollment,resolveAdmission,assertAccess,resolveExternalDevice,offerEnrollment});
+   assertCurrentBuildPolicy,admitAttempt,allowNew,clock,recordEnrollment,resolveAdmission,assertAccess,resolveExternalDevice,offerEnrollment,authorizeLocalEnrollment});
  }
  async issue({purpose,iid,product}) {
   if(!['REGISTER','LINK'].includes(purpose)||!validId(iid)||!allowedProduct(product))deny();
@@ -148,7 +149,13 @@ export class EnrollmentRepository {
     await this.offerEnrollment(verifiedBinding,c);
     return {pending:true};
    }
-   const admittedUid=grant?.uid??null;
+   // DIRECT uses actual verified registry accounts, never a fabricated device grant.
+   const account=this.authorizeLocalEnrollment===null?null:await this.authorizeLocalEnrollment(verifiedBinding);
+   const roleGrant=grant??account;
+   const admittedUid=roleGrant?.uid??null;
+   if(account!==null&&(!validId(admittedUid)||user&&user.uid!==admittedUid||
+     !['OWNER','ADMIN','EDITOR','AUTHOR','CLIENT'].includes(account.role)||!Number.isSafeInteger(account.roleVersion)||
+     account.roleVersion<1||typeof account.canManageSubordinateRoles!=='boolean'||!/^[1-9][0-9]{0,18}$/.test(account.userGeneration)))deny();
    if(this.resolveAdmission!==null&&(!validId(admittedUid)||user&&user.uid!==admittedUid||
      !['OWNER','ADMIN','EDITOR','AUTHOR','CLIENT'].includes(grant.role)||
      !Number.isSafeInteger(grant.roleVersion)||grant.roleVersion<1||
@@ -168,17 +175,17 @@ export class EnrollmentRepository {
    const us=(await c.query('SELECT blocked,generation FROM '+S+'iam_user_security WHERE uid=$1 FOR UPDATE',[uid])).rows[0];
    const role=(await c.query('SELECT role,role_version,can_manage_subordinate_roles FROM '+S+'authority WHERE uid=$1 FOR UPDATE',[uid])).rows[0];
    if(!us||us.blocked!==false||!role)deny();
-   if(grant){
+   if(roleGrant){
     // SQL is a projection of the fenced external grant. Never overwrite a
     // locally blocked account or roll a local revocation generation backward.
-    if(BigInt(us.generation)>BigInt(grant.userGeneration)||BigInt(role.role_version)>BigInt(grant.roleVersion))deny();
-    if(!isNew&&BigInt(role.role_version)===BigInt(grant.roleVersion)&&
-     (role.role!==grant.role||role.can_manage_subordinate_roles!==grant.canManageSubordinateRoles)&&
-     !(grant.role==='OWNER'&&role.role==='CLIENT'&&!role.can_manage_subordinate_roles))deny();
+    if(BigInt(us.generation)>BigInt(roleGrant.userGeneration)||BigInt(role.role_version)>BigInt(roleGrant.roleVersion))deny();
+    if(!isNew&&BigInt(role.role_version)===BigInt(roleGrant.roleVersion)&&
+     (role.role!==roleGrant.role||role.can_manage_subordinate_roles!==roleGrant.canManageSubordinateRoles)&&
+     !(roleGrant.role==='OWNER'&&role.role==='CLIENT'&&!role.can_manage_subordinate_roles))deny();
     await c.query('UPDATE '+S+'authority SET role=$2,role_version=$3,can_manage_subordinate_roles=$4 WHERE uid=$1',
-     [uid,grant.role,grant.roleVersion,grant.canManageSubordinateRoles]);
-    await c.query('UPDATE '+S+'iam_user_security SET generation=$2 WHERE uid=$1',[uid,grant.userGeneration]);
-    us.generation=grant.userGeneration;role.role_version=grant.roleVersion;
+     [uid,roleGrant.role,roleGrant.roleVersion,roleGrant.canManageSubordinateRoles]);
+    await c.query('UPDATE '+S+'iam_user_security SET generation=$2 WHERE uid=$1',[uid,roleGrant.userGeneration]);
+    us.generation=roleGrant.userGeneration;role.role_version=roleGrant.roleVersion;
    }
    if(ch.purpose==='REGISTER'||externalOnly){
     // After isolated 010 cutover: installations has only its stable iid anchor.

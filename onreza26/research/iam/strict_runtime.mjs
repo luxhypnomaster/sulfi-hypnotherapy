@@ -21,7 +21,7 @@ import {fail} from '../../core/security.mjs';
 // until deployment, independent security authority and backup gates are met.
 export function createStrictIamHandler({repository,environment,audience,googleAudience,
  ownerSubjects,buildPolicy,sessionKey,legacySessionKey,rateKey,ratePolicies,
- javaPath,classpath,peerFromRequest,enabled=false,allowNew=false,adminEnabled=false,rolePublication=null,applicationConfig=null,mvpAuthority=null,staffAdmission=null,
+ javaPath,classpath,peerFromRequest,enabled=false,allowNew=false,adminEnabled=false,rolePublication=null,applicationConfig=null,mvpAuthority=null,directAuthority=null,staffAdmission=null,
  clock=()=>Math.floor(Date.now()/1000)}){
  if(typeof repository?.transaction!=='function'||typeof peerFromRequest!=='function'||
     !Array.isArray(ownerSubjects)||!ownerSubjects.length||
@@ -32,7 +32,10 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
  if(mvpAuthority!==null&&(rolePublication!==null||
     [mvpAuthority.withCurrent,mvpAuthority.assertGrant,mvpAuthority.admitEnrollment,mvpAuthority.enrollmentDevice,mvpAuthority.offerEnrollment].some(f=>typeof f!=='function')))
   throw Error('IAM_MVP_AUTHORITY_CONFIG');
- if(mvpAuthority===null&&adminEnabled&&enabled&&(!rolePublication||typeof rolePublication.assertCurrent!=='function'||typeof rolePublication.mutate!=='function'))throw Error('REGISTER_PUBLICATION_REQUIRED');
+ if(directAuthority!==null&&(mvpAuthority!==null||rolePublication!==null||
+    [directAuthority.withCurrent,directAuthority.assertGrant,directAuthority.authorizeLocalEnrollment].some(f=>typeof f!=='function')))throw Error('IAM_DIRECT_AUTHORITY_CONFIG');
+ const currentAuthority=directAuthority??mvpAuthority;
+ if(currentAuthority===null&&adminEnabled&&enabled&&(!rolePublication||typeof rolePublication.assertCurrent!=='function'||typeof rolePublication.mutate!=='function'))throw Error('REGISTER_PUBLICATION_REQUIRED');
  if(staffAdmission!==null&&(typeof staffAdmission!=='function'||mvpAuthority===null||typeof mvpAuthority.currentHead!=='function'))throw Error('IAM_STAFF_CONFIG');
  const necessary=['ENROLL_ISSUE','ENROLL_COMPLETE','RESUME_ISSUE','RESUME_COMPLETE',
   ...(adminEnabled?['STEPUP_ISSUE','STEPUP_COMPLETE']:[])];
@@ -61,8 +64,8 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
   ctx.used=true;return true;
  };
  const catalog=new RenewableCatalogRepository(repository,{ownerSubjects,assertCurrentBuildPolicy,clock,
-  assertExternalGrant:mvpAuthority===null?null:binding=>mvpAuthority.assertGrant(binding)});
- const assertAccess=mvpAuthority===null?null:async(c,s)=>{
+  assertExternalGrant:currentAuthority===null?null:binding=>currentAuthority.assertGrant(binding)});
+ const assertAccess=currentAuthority===null?null:async(c,s)=>{
   const actor=await catalog.actor(c,{sid:s.sid,sub:s.uid,iid:s.iid,rv:s.roleVersion,product:s.product});
   const identities=(await c.query("SELECT subject FROM p22_stage26.identities WHERE uid=$1 AND issuer='https://accounts.google.com'",[actor.uid])).rows;
   if(identities.length!==1||typeof identities[0].subject!=='string'||
@@ -74,6 +77,7 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
  const enrollment=new EnrollmentRepository(repository,{environment,audience,googleAudience,
   verifyGoogle,verifyAttestation,assertCurrentBuildPolicy,admitAttempt:guard('ENROLL'),allowNew,clock,
   resolveAdmission:mvpAuthority===null?null:binding=>mvpAuthority.admitEnrollment(binding),assertAccess,
+  authorizeLocalEnrollment:directAuthority===null?null:binding=>directAuthority.authorizeLocalEnrollment(binding),
   resolveExternalDevice:mvpAuthority===null?null:binding=>mvpAuthority.enrollmentDevice(binding),
   offerEnrollment:mvpAuthority===null?null:(binding,c)=>mvpAuthority.offerEnrollment(binding,c),
   recordEnrollment:applicationConfig===null?null:(c,uid,info)=>recordAccount({adminV1:true,clock,iamLookupKey:null},c,uid,info)});
@@ -89,7 +93,7 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
  if(legacySessionKey!==null&&applicationConfig?.mediaKey?.equals(legacySessionKey)||applicationConfig?.mediaKey?.equals(rateKey))throw Error('IAM_APPLICATION_KEY_CONFLICT');
  // The MVP actor already requires the external grant. Reuse the application
  // guard without enabling the former SQL role writer.
- const appPublication=mvpAuthority===null?rolePublication:{assertCurrent:(c,claims)=>catalog.actor(c,claims)};
+ const appPublication=currentAuthority===null?rolePublication:{assertCurrent:(c,claims)=>catalog.actor(c,claims)};
  const application=applicationConfig===null?null:createP22Application({...applicationConfig,repository,catalog,rolePublication:appPublication,stepUp,ownerSubjects,googleAudience,clock,sessionKey});
  // The real GAS7 interlock covers SQL commit and protected storage I/O.
  // The gateway admits local token/rate/shape checks before acquiring it.
@@ -119,8 +123,8 @@ export function createStrictIamHandler({repository,environment,audience,googleAu
  }
  const gateway=new RenewableGateway({enrollment,resume,codec,catalog,admin,rateGate,application,
   staffAdmission:staffAdmission===null?null:admitStaff,
-  adminReadOnly:mvpAuthority!==null,
-  withCurrent:mvpAuthority===null?null:(purpose,fn)=>mvpAuthority.withCurrent(purpose,fn),
+  adminReadOnly:currentAuthority!==null,
+  withCurrent:currentAuthority===null?null:(purpose,fn)=>currentAuthority.withCurrent(purpose,fn),
   trustLogout:claims=>logoutControl.logout(claims)});
  const http=createRenewableHttpHandler({gateway,enabled,peerFromRequest:async req=>{
   const peer=await peerFromRequest(req);

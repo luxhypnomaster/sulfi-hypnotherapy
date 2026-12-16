@@ -35,20 +35,21 @@ export function verifyReaderTokenInfo(info,readerSubject){
   !Array.isArray(info.scopes)||info.scopes.length!==1||info.scopes[0]!==readonlyScope)
   fail('IAM_MVP_READER_SCOPE_DENIED');
 }
-export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
+export async function createHostedMvpBindings(env,{pool,expectedDatabase,direct=false}){
  const deferred=env.P22_BACKUP==='disabled';
- if(!deferred&&env.P22_BACKUP!=='enabled')fail('IAM_MVP_BACKUP_MODE_REQUIRED');
+ if((direct&&!deferred)||(!deferred&&env.P22_BACKUP!=='enabled'))fail('IAM_MVP_BACKUP_MODE_REQUIRED');
  const p=json(env,'P22_MVP_PROFILE_JSON');
- if(!exact(p,['version','database','scope','epoch','audience','endpoint','targetRef',
-  'readerSubject','machineSubject','machineAudience','buildPolicy','ratePolicies','javaPath','classpath'])||
+ const common=['version','database','scope','epoch','audience','targetRef','readerSubject','buildPolicy','ratePolicies','javaPath','classpath'];
+ const legacy=[...common,'endpoint','machineSubject','machineAudience'];
+ if(!(direct?(exact(p,common)||exact(p,legacy)):exact(p,legacy))||
   p.version!==1||p.database!==expectedDatabase||!id(p.scope)||!id(p.epoch)||!id(p.audience)||
-  !id(p.targetRef)||!id(p.readerSubject)||!id(p.machineSubject)||p.readerSubject===p.machineSubject||
+  !id(p.targetRef)||!id(p.readerSubject)||(!direct&&(!id(p.machineSubject)||p.readerSubject===p.machineSubject||
   typeof p.machineAudience!=='string'||!p.machineAudience||p.machineAudience.length>512||
-  typeof p.endpoint!=='string'||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(p.endpoint)||
+  typeof p.endpoint!=='string'||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(p.endpoint)))||
   !isAbsolute(p.javaPath??'')||!isAbsolute(p.classpath??'')||!deferred&&env.P22_BACKUP_PRIVATE_FOLDER_ID!==folderId)
   fail('IAM_MVP_PROTECTED_CONFIG_REQUIRED');
  const ownerSubjects=[...parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS)];
- if(ownerSubjects.length!==1||ownerSubjects.includes(p.readerSubject)||ownerSubjects.includes(p.machineSubject))
+ if(ownerSubjects.length!==1||ownerSubjects.includes(p.readerSubject)||(!direct&&ownerSubjects.includes(p.machineSubject)))
   fail('IAM_MVP_DISTINCT_IDENTITY_REQUIRED');
  // Future update/recovery receipts are supplied only by the explicit
  // authenticated control-plane startup claim. Initial install has no archive.
@@ -64,7 +65,7 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
  }
  await verifyPackagedAttestationPaths({javaPath:p.javaPath,classpath:p.classpath});
  const readerCredentials=json(env,'P22_GAS7_READER_CREDENTIAL_JSON');
- const machineCredentials=json(env,'P22_GAS7_WORKLOAD_CREDENTIAL_JSON');
+ const machineCredentials=direct?null:json(env,'P22_GAS7_WORKLOAD_CREDENTIAL_JSON');
  // Credentials are separately provisioned. Google must positively report the
  // exact reader subject and narrow token scope; no assumed scopes on refresh.
  if(readerCredentials?.type!=='service_account'||readerCredentials.subject!=null)
@@ -79,7 +80,7 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
   verifyReaderTokenInfo(info,p.readerSubject);
   return token;
  }
- const workload=await new GoogleAuth({credentials:machineCredentials}).getIdTokenClient(p.machineAudience);
+ const workload=direct?null:await new GoogleAuth({credentials:machineCredentials}).getIdTokenClient(p.machineAudience);
  async function readCredential(){
   const token=await workload.idTokenProvider.fetchIdToken(p.machineAudience);
   const c=(await inspector.verifyIdToken({idToken:token,audience:p.machineAudience})).getPayload(),t=Math.floor(Date.now()/1000);
@@ -149,7 +150,7 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase}){
   return {verified:true,database,scope,epoch,revision,registerDigest,securityDigest:local.securityDigest};
  }
  return {authorityConfig:{documentId,scope:p.scope,epoch:p.epoch,readAccessToken,
-  effect:{endpoint:p.endpoint,targetRef:p.targetRef,principal:p.machineSubject,readCredential}},
+  ...(direct?{targetRef:p.targetRef}:{effect:{endpoint:p.endpoint,targetRef:p.targetRef,principal:p.machineSubject,readCredential}})},
   runtime:{audience:p.audience,buildPolicy:p.buildPolicy,sessionKey,rateKey,ratePolicies:p.ratePolicies,
    javaPath:p.javaPath,classpath:p.classpath,peerFromRequest:req=>{
     const peer=req?.socket?.remoteAddress;

@@ -204,7 +204,7 @@ export async function start(env=process.env,{mvpBindings=null,onStartupPhase=()=
   if(!expectedDatabase)fail('STAGING_CONFIG_REQUIRED');
   onStartupPhase('R1_MODULES');
   const {Pool}=await import('pg');
-  const {createHostedMvpRuntime}=await import('./research/iam/p22_iam_candidate.mjs');
+  const {createDirectP22Runtime}=await import('./research/iam/direct_p22_runtime.mjs');
   const pool=new Pool({connectionString:env.P22_STAGE26_DATABASE_URL,max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:1000});
   try{
    // The ordinary compute entry uses protected deployment configuration.
@@ -212,22 +212,15 @@ export async function start(env=process.env,{mvpBindings=null,onStartupPhase=()=
    onStartupPhase('R1_BINDINGS');
    if(mvpBindings===null){
     const {createHostedMvpBindings}=await import('./research/iam/mvp_host_bindings.mjs');
-    mvpBindings=await createHostedMvpBindings(env,{pool,expectedDatabase});
+    mvpBindings=await createHostedMvpBindings(env,{pool,expectedDatabase,direct:true});
    }
    onStartupPhase('R1_COMPOSE');
-   const candidate=createHostedMvpRuntime(env,{...mvpBindings,pool,expectedDatabase});
+   const candidate=createDirectP22Runtime(env,{...mvpBindings,pool,expectedDatabase});
    onStartupPhase('R1_ADMIT');
    await candidate.admit();
    onStartupPhase('R1_LISTEN');
    const server=listen(env,handler({iamR1:candidate}));
-   const activationStop=new AbortController();
-   // Provider health precedes confirmed delivery and user readiness.
-   server.once('listening',()=>{
-    void candidate.activateFirstStart(activationStop.signal).then(result=>{
-     if(result==='HOLD')console.error('P22_FIRST_ACTIVATION_HOLD');
-    }).catch(()=>console.error('P22_FIRST_ACTIVATION_HOLD'));
-   });
-   server.once('close',()=>{activationStop.abort();void pool.end();});
+   server.once('close',()=>{void pool.end();});
    return server;
   }catch(error){await pool.end();throw error;}
  }
