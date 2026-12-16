@@ -4,7 +4,7 @@ import {createDirectDelivery} from '../../../scripts/alchemist/direct-p22-delive
 import {target} from '../../../scripts/alchemist/p22-preflight.mjs';
 const old='a'.repeat(40),failedRef='b'.repeat(40),candidate='c'.repeat(40);
 const dep='00000000-0000-4000-8000-000000000001',next='00000000-0000-4000-8000-000000000002',rel='00000000-0000-4000-8000-000000000003',nextRel='00000000-0000-4000-8000-000000000004',sourceId='00000000-0000-4000-8000-000000000005';
-function fixture({busy=false,fail=false,sqlOk=true,refConflict=false,competingLive=false,probeOnly=false}={}){
+function fixture({busy=false,fail=false,sqlOk=true,identityDigest='a'.repeat(64),refConflict=false,competingLive=false,probeOnly=false}={}){
  let head=refConflict?old:failedRef,promotions=0,live=false;
  const row=(id,commitSha,status,isActive)=>({id,commitSha,status,isActive,isPreview:false,projectId:target.projectId,serviceId:target.serviceId,environmentId:target.environmentId});
  const prior=()=>row(dep,old,'LIVE',true);
@@ -23,11 +23,11 @@ function fixture({busy=false,fail=false,sqlOk=true,refConflict=false,competingLi
   throw Error('UNEXPECTED_READ');
  };
  const git=async(method,p,body)=>{if(method==='PATCH'){assert.deepEqual(body,{sha:candidate,force:false});promotions++;head=candidate;}return {ref:'refs/heads/'+target.branch,object:{sha:head}};};
- const run=createDirectDelivery({candidate,previousRef:failedRef,previousLive:old,read,git,sqlCheck:async()=>sqlOk?{readOnly:true,databaseIdentity:'MATCH',transport:'TLS_VERIFIED',exclusiveAttachment:true,namespace:'EMPTY',otherClientSessions:0,databaseIdentityDigest:'a'.repeat(64)}:null,ready:async()=>({status:200,body:{status:'ready',profile:'iam-r1-direct',backup:'DEFERRED'}}),wait:async()=>{if(!fail)live=true;},attempts:2,probeOnly}).run;
+ const run=createDirectDelivery({candidate,previousRef:failedRef,previousLive:old,read,git,sqlCheck:async()=>sqlOk?{readOnly:true,databaseIdentity:'MATCH',transport:'TLS_VERIFIED',exclusiveAttachment:true,namespace:'EMPTY',otherClientSessions:0,databaseIdentityDigest:identityDigest}:null,ready:async()=>({status:200,body:{status:'ready',profile:'iam-r1-direct',backup:'DEFERRED'}}),wait:async()=>{if(!fail)live=true;},attempts:2,probeOnly}).run;
  return {run,promotions:()=>promotions};
 }
 test('DIRECT promotes exactly once from failed ref, not previous LIVE, and observes real READY',async()=>{const f=fixture();assert.equal((await f.run()).state,'READY');assert.equal(f.promotions(),1);});
-test('DIRECT denies competing executor, SQL uncertainty and ref mismatch before promotion',async()=>{for(const opts of [{busy:true},{sqlOk:false},{refConflict:true}]){const f=fixture(opts);await assert.rejects(f.run());assert.equal(f.promotions(),0);}});
+test('DIRECT denies competing executor, SQL uncertainty and ref mismatch before promotion',async()=>{for(const opts of [{busy:true},{sqlOk:false},{identityDigest:null},{refConflict:true}]){const f=fixture(opts);await assert.rejects(f.run());assert.equal(f.promotions(),0);}});
 test('DIRECT failed native deployment is not replayed',async()=>{const f=fixture({fail:true});await assert.rejects(f.run(),/DIRECT_NATIVE_DEPLOY_FAILED/);assert.equal(f.promotions(),1);});
 
 test('DIRECT refuses READY when previous writer remains active',async()=>{const f=fixture({competingLive:true});await assert.rejects(f.run(),/DIRECT_COMPETING_EXECUTOR/);assert.equal(f.promotions(),1);});

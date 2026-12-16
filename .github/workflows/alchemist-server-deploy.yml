@@ -46,7 +46,7 @@ jobs:
       - name: Validate exact candidate and delivery tests
         run: |
           node -e 'for(const k of ["P22_SOURCE_SHA","P22_PREVIOUS_REF","P22_PREVIOUS_LIVE"])if(!/^[a-f0-9]{40}$/.test(process.env[k]||""))process.exit(78)'
-          node --test server/alchemist/test/direct-p22-delivery.test.mjs server/alchemist/test/direct-p22-db-proof.test.mjs
+          node --test server/alchemist/test/direct-p22-delivery.test.mjs server/alchemist/test/direct-db-binding.test.mjs
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         if: inputs.route == 'p22-direct'
         with:
