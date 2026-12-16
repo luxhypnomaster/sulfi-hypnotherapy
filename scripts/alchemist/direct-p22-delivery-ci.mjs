@@ -5,6 +5,7 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import {target,createReadTransport,inspectDatabase} from './p22-preflight.mjs';
 import {inspectStage1Sql} from './p22-sql-check.mjs';
 import {createDirectDelivery} from './direct-p22-delivery.mjs';
+import {createScopedMaterializer,proveScopedDatabase} from './direct-p22-db-proof.mjs';
 const e=process.env,temp=e.RUNNER_TEMP;
 const check=(v,c)=>{if(!v)throw Error(c);};
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
@@ -30,12 +31,10 @@ try{
  }
  const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
  const {Client}=createRequire(join(temp,'p22-sql-tool','package.json'))('pg');
- const sqlCheck=cfg=>inspectDatabase(read,'config',null,hash,material=>{
-  check(material.database===cfg.database,'DIRECT_DB_IDENTITY_CONFLICT');
-  // A masked value is not equality proof. Existing protected config custody
-  // must expose the actual scoped value; never substitute an old GAS7 approval.
-  check(typeof cfg.databaseValue==='string'&&hash(cfg.databaseValue)===hash(material.connectionUri),'DIRECT_DB_SCOPED_VALUE_UNVERIFIED');
-  return inspectStage1Sql(material,{makeClient:x=>new Client(x),hash,allowOccupied:true});
+ const materialize=createScopedMaterializer({target,credential:config,fetcher:fetch});
+ const sqlCheck=cfg=>inspectDatabase(read,'config',null,hash,async material=>{
+  const actual=await proveScopedDatabase(cfg,material,{materialize});
+  return inspectStage1Sql(actual,{makeClient:x=>new Client(x),hash,allowOccupied:true});
  });
  async function ready(){
   const r=await fetch('https://protocol22-staging-protokol22.onreza.app/readyz',{method:'GET',headers:{'Cache-Control':'no-cache'},redirect:'error',signal:AbortSignal.timeout(15000)});

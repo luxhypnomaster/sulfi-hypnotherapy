@@ -36,7 +36,7 @@ export function directConfig(v,sourceId){
  check(p?.version===1&&typeof p.database==='string'&&p.database.length>0&&typeof p.readerSubject==='string'&&p.readerSubject.length>0&&p.buildPolicy&&p.ratePolicies,'DIRECT_CONFIG_PROFILE');
  val('P22_GOOGLE_WEB_AUDIENCE');val('P22_DRIVE_CLIENT_ID');val('P22_DRIVE_PROBE_FOLDER_ID');
  check(map.has('P22_GOOGLE_OWNER_SUBJECTS'),'DIRECT_CONFIG_OWNER');
- return {database:p.database,databaseValue:db.value};
+ return {database:p.database,databaseValue:db.value,databaseScope:{sourceId,workspaceId:c.workspaceId,workspaceEnvironmentId:e.workspaceEnvironmentId,workspaceBindingGeneration:e.workspaceBindingGeneration}};
 }
 export function createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,attempts=180}){
  check([candidate,previousRef,previousLive].every(sha)&&candidate!==previousRef&&candidate!==previousLive,'DIRECT_SOURCE_PIN');
