@@ -17,7 +17,24 @@ export async function readGreenfieldIamSql(){
  }));
 }
 // Fixed initial profile. No billing or 013/014 activation in this target.
-export const greenfieldBaseProfile=()=>schemaProfile({driveVault:true,packageAdmission:true,packageMedia:true,capsulesV2:true,adminV1:true});
+// Immutable first-install baseline. Later schema versions must not change its proof.
+const baseV1Sql=Object.freeze([
+ Object.freeze(['001_staging.sql','d0e5de993d31eae5539f01dfb208430ef6db957add85bb5e92d7fa1be6242e26']),
+ Object.freeze(['003_installation_authority.sql','04c364a4f3a9f4144d5e94b1e241045acddf92719478f44118406e154fdd4a65']),
+ Object.freeze(['004_drive_oauth_vault.sql','55504599efa6a8c6340a252333302d59785432a269c2365782c86b0c1b6303da']),
+ Object.freeze(['005_package_admission.sql','b353fba4f572f9939d8e740a3877eff8c39c12a4f3a8190cec2b34784ed40a36']),
+ Object.freeze(['006_package_media.sql','d05e2375f97095da2fa312a16e779389bb6a042151d126097b86241bb2afb9c4']),
+ Object.freeze(['007_capsules_v2.sql','725c31c433482c302e084780a609c7d8e9b57221781883032c2504937b69af8d']),
+ Object.freeze(['008_admin_v1.sql','536cff798e2c54e028f53f0f5a879ad57b1c29565dc28e81710b07e6592939fd'])
+]);
+export function greenfieldBaseProfile(){
+ const current=schemaProfile({driveVault:true,packageAdmission:true,packageMedia:true,capsulesV2:true,adminV1:true});
+ return baseV1Sql.map(([file,sha256])=>{
+  const matches=current.filter(m=>m.file===file);
+  if(matches.length!==1||matches[0].sha256!==sha256)throw Error('SCHEMA_BASELINE_V1_MISMATCH');
+  return matches[0];
+ });
+}
 const receiptKey='iam:greenfield-schema:v1';
 const fields=['database','scope','epoch','targetRef','operationId','startupOperationId','installationAuthorizationRef','authorityDigest'];
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,180}$/.test(x);
@@ -26,7 +43,7 @@ export function greenfieldReceipt(binding){
   !/^[a-f0-9]{64}$/.test(binding.authorityDigest)||binding.operationId===binding.startupOperationId)
    throw Error('IAM_GREENFIELD_CONFIG');
  return {version:1,...Object.fromEntries(fields.map(k=>[k,binding[k]])),
-  migrations:[...greenfieldBaseProfile().map(m=>({file:m.file,sha256:m.sha256})),
+  migrations:[...baseV1Sql.map(([file,sha256])=>({file,sha256})),
    ...iamSql.map(([file,sha256])=>({file,sha256}))]};
 }
 export async function saveGreenfieldReceipt(c,payload){

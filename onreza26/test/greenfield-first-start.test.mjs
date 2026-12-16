@@ -154,3 +154,10 @@ test('R4C: an unowned CLOSED marker or restored STARTED receipt cannot open',asy
  f.close();assert.equal(await f.run(),'SKIP');f.restore();assert.equal(await f.run(),'HOLD');
  assert.equal(f.calls.open,0);
 });
+
+test('DIRECT V1 first-install receipt preserves the frozen baseline SQL pins',()=>{
+ const receipt=greenfieldReceipt(binding);
+ assert.equal(receipt.migrations.length,11);
+ assert.deepEqual(receipt.migrations.slice(0,7),[{"file":"001_staging.sql","sha256":"d0e5de993d31eae5539f01dfb208430ef6db957add85bb5e92d7fa1be6242e26"},{"file":"003_installation_authority.sql","sha256":"04c364a4f3a9f4144d5e94b1e241045acddf92719478f44118406e154fdd4a65"},{"file":"004_drive_oauth_vault.sql","sha256":"55504599efa6a8c6340a252333302d59785432a269c2365782c86b0c1b6303da"},{"file":"005_package_admission.sql","sha256":"b353fba4f572f9939d8e740a3877eff8c39c12a4f3a8190cec2b34784ed40a36"},{"file":"006_package_media.sql","sha256":"d05e2375f97095da2fa312a16e779389bb6a042151d126097b86241bb2afb9c4"},{"file":"007_capsules_v2.sql","sha256":"725c31c433482c302e084780a609c7d8e9b57221781883032c2504937b69af8d"},{"file":"008_admin_v1.sql","sha256":"536cff798e2c54e028f53f0f5a879ad57b1c29565dc28e81710b07e6592939fd"}]);
+ assert.deepEqual(greenfieldBaseProfile().map(({file,sha256})=>({file,sha256})),receipt.migrations.slice(0,7));
+});
