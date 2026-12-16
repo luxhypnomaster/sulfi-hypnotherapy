@@ -5,7 +5,7 @@ async function sqlCases(inspect){
  const ok=(x,m='assertion')=>{if(!x)throw Error(m)},eq=(a,b)=>ok(a===b,'expected '+b+' got '+a);
  const reject=async(fn,code)=>{let e;try{await fn()}catch(x){e=x}eq(e?.message,code)};
  const uri='postgresql://fixture:PRIVATE_MARKER@fixture.invalid:5432/fixture_db?sslmode=require';
- function fixture({occupied=false,wrongDatabase=false,tls=true,readonly='on',connectError=null,exclusive=true,connectionUri=uri,readError=false,identityRows=null,allowBackendTlsTermination=false,encrypted=true,authorized=true,subjectaltname='DNS:fixture.invalid'}={}){
+ function fixture({occupied=false,wrongDatabase=false,tls=true,readonly='on',connectError=null,exclusive=true,connectionUri=uri,readError=false,identityRows=null,allowBackendTlsTermination=false,encrypted=true,authorized=true,subjectaltname='DNS:fixture.invalid',inspectAdmission=null}={}){
   const calls=[];let closed=false,config;
   const makeClient=c=>{config=c;return {connection:{stream:{encrypted,authorized,getPeerCertificate:()=>({subjectaltname})}},async connect(){if(connectError)throw Object.assign(Error('PRIVATE_MARKER'),{code:connectError})},
    async query(sql){calls.push(sql);if(sql.startsWith('BEGIN')||sql==='ROLLBACK')return {rows:[]};if(readError)throw Error('PRIVATE_MARKER');
@@ -13,7 +13,7 @@ async function sqlCases(inspect){
     if(sql.includes('pg_depend'))return {rows:[{occupied}]};
     if(sql.includes('pg_stat_activity'))return {rows:[{count:'2'}]};
     throw Error('unexpected SQL')},async end(){closed=true}}};
-  return {run:()=>inspect({database:'fixture_db',connectionUri,exclusiveAttachment:exclusive,databaseBinding:{fixture:true}},{makeClient,hash:()=> 'a'.repeat(64),allowBackendTlsTermination}),calls,get config(){return config},get closed(){return closed}};
+  return {run:()=>inspect({database:'fixture_db',connectionUri,exclusiveAttachment:exclusive,databaseBinding:{fixture:true}},{makeClient,hash:()=> 'a'.repeat(64),allowBackendTlsTermination,inspectAdmission}),calls,get config(){return config},get closed(){return closed}};
  }
  const cases=[],test=(name,fn)=>cases.push({name,fn});
  test('exact direct TLS read-only snapshot, no inferred isolation/fence',async()=>{const f=fixture(),v=await f.run();eq(v.state,'PASS');eq(v.namespace,'EMPTY');eq(v.otherClientSessions,2);eq(v.priorWriterFence,'NOT_ATTESTED');eq(v.isolation,'NOT_ATTESTED');eq(f.config.ssl.rejectUnauthorized,true);eq(f.calls[0],'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');eq(f.calls.at(-1),'ROLLBACK');ok(f.calls.slice(1,-1).every(s=>s.startsWith('SELECT ')));ok(f.closed&&!JSON.stringify(v).includes('PRIVATE_MARKER'))});
@@ -26,6 +26,7 @@ async function sqlCases(inspect){
  test('invalid or repeated connection_limit and mixed unsafe options rejected',async()=>{for(const q of ['connection_limit=0','connection_limit=-1','connection_limit=1.5','connection_limit=01','connection_limit=','connection_limit=2147483648','connection_limit=1&connection_limit=2','connection_limit=1&sslmode=disable','connection_limit=1&options=x','connection_limit=1&sslmode=require&sslmode=require']){const f=fixture({connectionUri:uri.split('?')[0]+'?'+q});await reject(f.run,'SQL_URI_OPTIONS_UNSUPPORTED');eq(f.config,undefined)}});
  test('read errors never echo raw credential and rollback',async()=>{const f=fixture({readError:true});await reject(f.run,'SQL_READ_UNKNOWN');eq(f.calls.at(-1),'ROLLBACK');ok(f.closed)});
  test('DIRECT permits backend TLS false/null only with independently verified endpoint',async()=>{for(const [tls,state] of [[false,'FALSE'],[null,'NULL'],[true,'MATCH']]){const f=fixture({tls,allowBackendTlsTermination:true});const v=await f.run();eq(v.state,'PASS');eq(v.backendTls,state);ok(f.closed)}for(const opts of [{encrypted:false},{authorized:false},{subjectaltname:'DNS:wrong.invalid'}]){const f=fixture({...opts,tls:false,allowBackendTlsTermination:true});await reject(f.run,'SQL_ENDPOINT_TLS_UNVERIFIED');eq(f.calls.length,0);ok(f.closed)}const f=fixture({wrongDatabase:true,tls:false,allowBackendTlsTermination:true});await reject(f.run,'SQL_IDENTITY_DB_MISMATCH_RO_MATCH_TLS_FALSE')});
+ test('admission snapshot shares one verified read-only transaction and rolls back',async()=>{let observed=false;const f=fixture({inspectAdmission:async c=>{observed=true;await c.query('SELECT pg_depend');return {state:'COMPLETE'};}});const r=await f.run();eq(r.admission.state,'COMPLETE');ok(observed);eq(f.calls.at(-1),'ROLLBACK');ok(f.closed);const blocked=fixture({wrongDatabase:true,inspectAdmission:async()=>{throw Error('MUST_NOT_RUN')}});await reject(blocked.run,'SQL_IDENTITY_DB_MISMATCH_RO_MATCH_TLS_MATCH')});
  const out=[];for(const c of cases){try{await c.fn();out.push({name:c.name,pass:true})}catch(e){out.push({name:c.name,pass:false,error:e.message})}}return out;
 }
 test('P22 direct SQL read-only route',async t=>{for(const r of await sqlCases(inspectStage1Sql))await t.test(r.name,()=>assert.ok(r.pass,r.error))});

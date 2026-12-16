@@ -1,7 +1,7 @@
 // Read-only SQL route: no DDL, DML, advisory writer claim, secret output
 // or inference of prior-writer fencing from a momentary session snapshot.
 import {verifyEndpointTls,backendTlsState} from './direct-db-binding.mjs';
-export async function inspectStage1Sql({database,connectionUri,exclusiveAttachment,databaseBinding},{makeClient,hash,allowOccupied=false,allowBackendTlsTermination=false}){
+export async function inspectStage1Sql({database,connectionUri,exclusiveAttachment,databaseBinding},{makeClient,hash,allowOccupied=false,allowBackendTlsTermination=false,inspectAdmission=null}){
  const fail=code=>{throw Error(code)},check=(x,c)=>{if(!x)fail(c)};
  check(exclusiveAttachment===true,'SQL_ATTACHMENT_NOT_EXCLUSIVE');
  check(typeof database==='string'&&database.length>0&&typeof connectionUri==='string'&&typeof makeClient==='function'&&typeof hash==='function','SQL_BINDING_REQUIRED');
@@ -34,8 +34,9 @@ export async function inspectStage1Sql({database,connectionUri,exclusiveAttachme
   check(occupied.length===1&&typeof occupied[0].occupied==='boolean','SQL_NAMESPACE_UNKNOWN');
   const sessions=(await client.query("SELECT count(*)::text AS count FROM pg_catalog.pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend'")).rows;
   check(sessions.length===1&&/^(0|[1-9][0-9]{0,9})$/.test(sessions[0].count),'SQL_ACTIVITY_UNKNOWN');
+  const admission=inspectAdmission===null?undefined:await inspectAdmission(client);
   await client.query('ROLLBACK');begun=false;
-  result={state:occupied[0].occupied&&!allowOccupied?'BLOCKED':'PASS',code:occupied[0].occupied?(allowOccupied?'SQL_READONLY_OCCUPIED_SNAPSHOT':'SQL_NAMESPACE_OCCUPIED'):'SQL_READONLY_VIRGIN_SNAPSHOT',databaseIdentity:'MATCH',transport:'TLS_VERIFIED',backendTls:backendTlsState(row.tls),readOnly:true,namespace:occupied[0].occupied?'OCCUPIED':'EMPTY',otherClientSessions:Number(sessions[0].count),exclusiveAttachment:true,bindingDigest:hash(databaseBinding),priorWriterFence:'NOT_ATTESTED',isolation:'NOT_ATTESTED'};
+  result={state:occupied[0].occupied&&!allowOccupied?'BLOCKED':'PASS',code:occupied[0].occupied?(allowOccupied?'SQL_READONLY_OCCUPIED_SNAPSHOT':'SQL_NAMESPACE_OCCUPIED'):'SQL_READONLY_VIRGIN_SNAPSHOT',databaseIdentity:'MATCH',transport:'TLS_VERIFIED',backendTls:backendTlsState(row.tls),readOnly:true,namespace:occupied[0].occupied?'OCCUPIED':'EMPTY',otherClientSessions:Number(sessions[0].count),exclusiveAttachment:true,bindingDigest:hash(databaseBinding),priorWriterFence:'NOT_ATTESTED',isolation:'NOT_ATTESTED',...(admission===undefined?{}:{admission})};
  }catch(e){
   const code=e?.code;
   if(['EAI_AGAIN','ENOTFOUND','ECONNREFUSED','ETIMEDOUT','ENETUNREACH','EHOSTUNREACH','ECONNRESET'].includes(code))fail('SQL_TRANSPORT_'+code);

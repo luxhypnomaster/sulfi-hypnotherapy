@@ -48,14 +48,14 @@ jobs:
           node -e 'for(const k of ["P22_SOURCE_SHA","P22_PREVIOUS_REF","P22_PREVIOUS_LIVE"])if(!/^[a-f0-9]{40}$/.test(process.env[k]||""))process.exit(78)'
           node --test server/alchemist/test/direct-p22-delivery.test.mjs server/alchemist/test/direct-db-binding.test.mjs server/alchemist/test/p22-sql-check.test.mjs
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: inputs.route == 'p22-direct'
+        if: inputs.route == 'p22-direct' || inputs.p22_sha == inputs.previous_ref
         with:
           ref: ${{ inputs.p22_sha }}
           path: p22source
           fetch-depth: 0
           persist-credentials: false
       - name: Verify source hashes, ancestry and actual P22 tests
-        if: inputs.route == 'p22-direct'
+        if: inputs.route == 'p22-direct' || inputs.p22_sha == inputs.previous_ref
         working-directory: p22source
         run: |
           set -euo pipefail
@@ -64,14 +64,37 @@ jobs:
           cmp onreza26/core/direct-db-binding.mjs ../scripts/alchemist/direct-db-binding.mjs
           grep -Eq "^export const expectedDatabaseIdentityDigest='[a-f0-9]{64}';$" onreza26/core/direct-db-pin.mjs
           node --input-type=module -e 'import {readFileSync} from "node:fs";import {createHash} from "node:crypto";import {execFileSync} from "node:child_process";const p=JSON.parse(readFileSync("SOURCE_PIN.json"));const files=execFileSync("git",["ls-files","-z"],{encoding:"utf8"}).split("\0").filter(x=>x&&x!=="SOURCE_PIN.json").sort();if(JSON.stringify(files)!==JSON.stringify(Object.keys(p.runtimeFiles).sort()))throw Error("SOURCE_INVENTORY");for(const f of files)if(createHash("sha256").update(readFileSync(f)).digest("hex")!==p.runtimeFiles[f])throw Error("SOURCE_HASH");'
-          npm ci --ignore-scripts --no-audit --no-fund
-          node --test onreza26/test/*.test.mjs
-          npm run build
-          (cd dist/onreza26/vendor/iam-attestation && sha256sum -c SHA256SUMS && ./jre/bin/java -version)
-          node --input-type=module -e 'import {packagedAttestationPaths,verifyPackagedAttestationPaths} from "./dist/onreza26/research/iam/attestation-runtime-paths.mjs";await verifyPackagedAttestationPaths(packagedAttestationPaths());'
+          if [ "$DIRECT_DB_PROBE_ONLY" != true ]; then
+            npm ci --ignore-scripts --no-audit --no-fund
+            node --test onreza26/test/*.test.mjs
+            npm run build
+            (cd dist/onreza26/vendor/iam-attestation && sha256sum -c SHA256SUMS && ./jre/bin/java -version)
+            node --input-type=module -e 'import {packagedAttestationPaths,verifyPackagedAttestationPaths} from "./dist/onreza26/research/iam/attestation-runtime-paths.mjs";await verifyPackagedAttestationPaths(packagedAttestationPaths());'
+          fi
       - name: Install existing pinned SQL driver without credentials
         run: npm install --prefix "$RUNNER_TEMP/p22-sql-tool" --ignore-scripts --no-audit --no-fund pg@8.23.1
-      - name: Direct P22 native AUTO, one nonforce promotion and actual READY
+      - name: Isolated PG17 integration on disposable fixture (no provider credentials)
+        if: inputs.route == 'p22-db-proof' && inputs.p22_sha == inputs.previous_ref
+        run: |
+          set -u
+          dir="$RUNNER_TEMP/direct-p22"
+          mkdir -p "$dir"
+          result="$dir/PG17_REFERENCE.json"
+          printf '{"state":"PG17_UNAVAILABLE"}' > "$result"
+          name="p22-audit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          if ! timeout 90 docker pull postgres:17 >/dev/null 2>&1; then exit 0; fi
+          if ! docker run --rm -d --name "$name" -e POSTGRES_PASSWORD=p22_fixture_only -e POSTGRES_DB=p22_fixture_legacy -p 127.0.0.1::5432 postgres:17 >/dev/null; then exit 0; fi
+          for i in $(seq 1 30); do
+            if docker exec "$name" pg_isready -h 127.0.0.1 -U postgres -d p22_fixture_legacy >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          if ! docker exec "$name" psql -U postgres -d p22_fixture_legacy -v ON_ERROR_STOP=1 -c 'CREATE DATABASE p22_fixture_clean' >/dev/null 2>&1; then exit 0; fi
+          port=$(docker port "$name" 5432/tcp | sed -n 's/^127\.0\.0\.1://p')
+          if ! P22_AUDIT_FIXTURE_PORT="$port" node scripts/alchemist/p22-sql-admit-pg17.mjs; then
+            if grep -q '"state":"PG17_UNAVAILABLE"' "$result"; then printf '{"state":"PG17_FAIL","phase":"BOOTSTRAP"}' > "$result"; fi
+          fi
+      - name: Direct P22 native AUTO or read-only failed-schema audit
         env:
           P22_ONREZA_CONFIG_TOKEN: ${{ secrets.P22_ONREZA_CONFIG_TOKEN }}
           P22_ONREZA_READER_TOKEN: ${{ secrets.GAS7_ONREZA_READER_TOKEN }}

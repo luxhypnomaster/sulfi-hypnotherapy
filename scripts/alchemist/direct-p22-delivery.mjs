@@ -36,10 +36,11 @@ export function directConfig(v,sourceId){
  check(p?.version===1&&typeof p.database==='string'&&p.database.length>0&&typeof p.readerSubject==='string'&&p.readerSubject.length>0&&p.buildPolicy&&p.ratePolicies,'DIRECT_CONFIG_PROFILE');
  val('P22_GOOGLE_WEB_AUDIENCE');val('P22_DRIVE_CLIENT_ID');val('P22_DRIVE_PROBE_FOLDER_ID');
  check(map.has('P22_GOOGLE_OWNER_SUBJECTS'),'DIRECT_CONFIG_OWNER');
- return {database:p.database,databaseValue:db.value};
+ return {database:p.database,databaseValue:db.value,profileBinding:{database:p.database,scope:p.scope,epoch:p.epoch,targetRef:p.targetRef}};
 }
 export function createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,attempts=180,probeOnly=false}){
- check([candidate,previousRef,previousLive].every(sha)&&candidate!==previousRef&&candidate!==previousLive,'DIRECT_SOURCE_PIN');
+ const failedAudit=probeOnly===true&&candidate===previousRef;
+ check([candidate,previousRef,previousLive].every(sha)&&(candidate!==previousRef||failedAudit)&&candidate!==previousLive,'DIRECT_SOURCE_PIN');
  check([read,git,sqlCheck,ready,wait].every(f=>typeof f==='function'),'DIRECT_PORT_REQUIRED');
  async function source(){
   const v=await read('config',servicePath),a=v?.services?.filter(x=>x.serviceId===target.serviceId);
@@ -92,15 +93,25 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
   check(before.commitSha===previousLive&&(before.converged||['FAILED','CANCELLED'].includes(before.phase)),'DIRECT_PREVIOUS_LIVE_CONFLICT');
   const rows=await inventory();
   check(rows.every(r=>!busy.has(r.status)&&(!r.isActive||r.id===before.deploymentId)),'DIRECT_COMPETING_EXECUTOR');
-  check(!rows.some(r=>r.commitSha===candidate),'DIRECT_CANDIDATE_ALREADY_ATTEMPTED');
+  const attempted=rows.filter(r=>r.commitSha===candidate);
+  if(failedAudit)check(attempted.length>0&&attempted.every(r=>!r.isActive&&['FAILED','CANCELLED'].includes(r.status)),'DIRECT_FAILED_AUDIT_TARGET');
+  else check(!attempted.length,'DIRECT_CANDIDATE_ALREADY_ATTEMPTED');
+  if(failedAudit)check(await refRead()===previousRef,'DIRECT_REF_CONFLICT');
   const config=directConfig(await read('config',configPath),sourceId);
   const sql=await sqlCheck(config);
   check(sql?.readOnly===true&&sql.databaseIdentity==='MATCH'&&sql.transport==='TLS_VERIFIED'&&['MATCH','FALSE','NULL','UNKNOWN'].includes(sql.backendTls)&&sql.exclusiveAttachment===true&&
    ['EMPTY','OCCUPIED'].includes(sql.namespace)&&/^[a-f0-9]{64}$/.test(sql.databaseIdentityDigest??''),'DIRECT_SQL_UNVERIFIED');
   // Empty database must have no other client sessions before first DDL.
-  if(sql.namespace==='EMPTY')check(sql.otherClientSessions===0,'DIRECT_DB_WRITER_PRESENT');
+  if(sql.namespace==='EMPTY'&&!failedAudit)check(sql.otherClientSessions===0,'DIRECT_DB_WRITER_PRESENT');
   check(await refRead()===previousRef,'DIRECT_REF_CONFLICT');
   check(same(before,await serving()),'DIRECT_LIVE_CHANGED');
+  if(failedAudit){
+   check(sql.admission&&['COMPLETE','PARTIAL'].includes(sql.admission.state),'DIRECT_SCHEMA_AUDIT_REQUIRED');
+   const afterRows=await inventory();
+   check(afterRows.every(r=>!busy.has(r.status)&&(!r.isActive||r.id===before.deploymentId)),'DIRECT_COMPETING_EXECUTOR');
+   check(afterRows.some(r=>r.commitSha===candidate)&&afterRows.filter(r=>r.commitSha===candidate).every(r=>!r.isActive&&['FAILED','CANCELLED'].includes(r.status)),'DIRECT_FAILED_AUDIT_TARGET');
+   return {state:'DB_SCHEMA_AUDIT_'+sql.admission.state,sqlNamespace:sql.namespace,databaseIdentityDigest:sql.databaseIdentityDigest,backendTls:sql.backendTls,otherClientSessions:sql.otherClientSessions,provider:{previousLiveVerified:true,failedCandidateVerified:true,noCompetingTargetDeployment:true,priorWriterFence:'NOT_ATTESTED'},admission:sql.admission};
+  }
   if(probeOnly===true)return {state:'DB_PROVIDER_PROOF_PASS',sqlNamespace:sql.namespace,databaseIdentityDigest:sql.databaseIdentityDigest,backendTls:sql.backendTls};
   const update=await git('PATCH','/git/refs/heads/'+target.branch,{sha:candidate,force:false});
   check(update?.ref===ref&&update.object?.sha===candidate&&await refRead()===candidate,'DIRECT_PROMOTE_UNKNOWN');
