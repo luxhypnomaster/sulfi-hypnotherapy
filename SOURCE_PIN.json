@@ -11,7 +11,7 @@
     "experimental/project_store22.cjs": "e876c2e35d80d4c6fbe4848d1a88decd156165b4626518737b21f595e7fa55c2",
     "native-probe.nrz-fn.mjs": "7b94ff309f607195438340009184d6962d530fe7bb827f60c55cb7fa99905dfa",
     "onreza.rules.toml": "65828b8854bfb167603500a47da6f256f261db453b988f3cf1f730a711361ba1",
-    "onreza.toml": "efd2fa743ad48518c3d3ff071851564aa2e0e41c3d7dfb9f3bcd2b13fdc9e3ea",
+    "onreza.toml": "8370411d08ed011c94d65c4f65e991d3c81d5795b0ec4a08a7ee30f4c3f582ce",
     "onreza26/adapters/admin_events.mjs": "b6969c5ab4afd4b24b9eb91a5f0cddbf6abc1ec68b32fe6b36d2cdc39f92a415",
     "onreza26/adapters/admin_facts.mjs": "63867ccfa0ba30b7e74bb94ccd06237912638aa86eb6d6ef176a6444b6030bde",
     "onreza26/adapters/admin_iam.mjs": "3a09948802ca8d996b07160e5f40a9261751b728df1ccdfadee392d81da88d99",
@@ -257,7 +257,7 @@
     "onreza26/vendor/iam-attestation/licenses/android-keyattestation-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "package-lock.json": "63c5f538c49f7dc95d85f1c9a16b2a416ef8246e37d59cfeac37825c28a9fff8",
     "package.json": "a122c63092c8d42b35b7e4a8b17f384cfef0a39ea5677b4b2d5bccb4f513964d",
-    "runtime-manifest.json": "19dbf8ae9e5d23ed22c90bb9cd521e6125f73e2a611b0e7cfa021ecf9a83fbd6"
+    "runtime-manifest.json": "2ccd16ffac43a019e58b1f946419ebb096ec67f5306ed89a3a94992a319254dd"
   },
   "mvpStage": 1
 }

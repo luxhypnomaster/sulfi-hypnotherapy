@@ -21,7 +21,7 @@
           "readiness": {
             "protocol": "http",
             "port": "http",
-            "path": "/healthz"
+            "path": "/readyz"
           },
           "allowFrom": []
         }
