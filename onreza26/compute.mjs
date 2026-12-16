@@ -198,15 +198,16 @@ export async function start(env=process.env,{mvpBindings=null,onStartupPhase=()=
    env.P22_STAGING_SYNTHETIC==='enabled'||env.P22_STAGING_GOOGLE==='enabled'||
    env.P22_E0_PROFILE||env.P22_DRIVE_BOOTSTRAP==='enabled'||env.P22_MIGRATION_MODE==='window'||
    env.P22_ADMIN_IAM_WRITES==='enabled')fail('IAM_R1_HOSTED_ADMISSION_REQUIRED');
-  let expectedDatabase;
-  try{const u=new URL(env.P22_STAGE26_DATABASE_URL);
-   if(['postgres:','postgresql:'].includes(u.protocol))expectedDatabase=decodeURIComponent(u.pathname.slice(1));}catch{}
-  if(!expectedDatabase)fail('STAGING_CONFIG_REQUIRED');
+  const {verifyDirectDatabase,verifyDirectSql}=await import('./core/direct-db-binding.mjs');
+  const binding=verifyDirectDatabase(env.P22_STAGE26_DATABASE_URL,env.P22_DIRECT_DB_IDENTITY);
+  const expectedDatabase=binding.identity.database;
   onStartupPhase('R1_MODULES');
   const {Pool}=await import('pg');
   const {createDirectP22Runtime}=await import('./research/iam/direct_p22_runtime.mjs');
-  const pool=new Pool({connectionString:env.P22_STAGE26_DATABASE_URL,max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:1000});
+  const pool=new Pool(binding.options);
   try{
+   onStartupPhase('R1_DB_PROOF');
+   await verifyDirectSql(pool,binding.identity);
    // The ordinary compute entry uses protected deployment configuration.
    // Explicit internal bindings remain available to the controlled executor.
    onStartupPhase('R1_BINDINGS');

@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {parseDirectDatabase,verifyDirectDatabase,verifyDirectSql} from '../core/direct-db-binding.mjs';
+const uri='postgresql://test:p%40ss@db.example:5432/db?sslmode=require&connection_limit=5';
+const identity={version:1,host:'db.example',port:5432,database:'db',user:'test',tls:'verify-full'};
+const raw=JSON.stringify(identity);
+test('runtime uses actual password and exact provider identity with verified TLS',()=>{
+ assert.deepEqual(parseDirectDatabase(uri).identity,identity);
+ const a=verifyDirectDatabase('postgres://test:new%40password@DB.EXAMPLE/db?sslmode=require',raw);
+ assert.deepEqual(a.identity,identity);assert.equal(a.options.password,'new@password');assert.deepEqual(a.options.ssl,{rejectUnauthorized:true});
+ assert.equal(Object.hasOwn(a.options,'connectionString'),false);
+});
+test('runtime rejects missing binding and endpoint or user drift before opening SQL',()=>{
+ for(const bad of [undefined,'{}','bad'])assert.throws(()=>verifyDirectDatabase(uri,bad),/DIRECT_DB_RUNTIME_BINDING_REQUIRED/);
+ for(const changed of [uri.replace('db.example','else.example'),uri.replace('5432','5433'),uri.replace('/db?','/other?'),uri.replace('test:','other:')])assert.throws(()=>verifyDirectDatabase(changed,raw),/DIRECT_DB_RUNTIME_BINDING_MISMATCH/);
+});
+test('runtime rejects unsafe and ambiguous URI options',()=>{
+ for(const changed of [uri.replace('require','disable'),uri+'&sslmode=require',uri+'&options=bad','not-a-uri'])assert.throws(()=>verifyDirectDatabase(changed,raw),/^Error: DIRECT_DB_RUNTIME_URI_INVALID$/);
+});
+function pool(row){const calls=[];return {calls,connect:async()=>({query:async sql=>{calls.push(sql);return {rows:[row]};},release:broken=>calls.push(broken?'destroy':'release')})};}
+const actual={database:'db',role:'test',login:'test',readonly:'on',tls:true};
+test('SQL proof performs only read-only transaction and closes it before admission',async()=>{
+ const p=pool(actual);await verifyDirectSql(p,identity);assert.match(p.calls[0],/^BEGIN .* READ ONLY$/);assert.match(p.calls[1],/^SELECT /);assert.deepEqual(p.calls.slice(2),['ROLLBACK','release']);
+});
+test('incorrect SQL role, database or TLS closes transaction and prevents admission',async()=>{
+ for(const change of [{database:'other'},{role:'other'},{login:'other'},{readonly:'off'},{tls:false},{tls:null}]){
+  const p=pool({...actual,...change});await assert.rejects(verifyDirectSql(p,identity),/DIRECT_DB_RUNTIME_SQL_IDENTITY/);assert.deepEqual(p.calls.slice(2),['ROLLBACK','release']);
+ }
+});
