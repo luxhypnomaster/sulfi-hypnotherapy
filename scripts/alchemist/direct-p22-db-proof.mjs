@@ -2,6 +2,7 @@
 const key='P22_STAGE26_DATABASE_URL';
 const unavailable='DIRECT_DB_SCOPED_VALUE_UNAVAILABLE';
 const conflict='DIRECT_DB_SCOPED_CONTEXT_CONFLICT';
+const diagnostic=/^DIRECT_DB_SCOPED_(?:RESOLVE|MATERIALIZE)_(?:HTTP_[1-5][0-9]{2}|TRANSPORT|RESPONSE_INVALID|RESPONSE_LIMIT|SECRET_MISSING)$/;
 const check=(v,c)=>{if(!v)throw Error(c);};
 const present=v=>typeof v==='string'&&v.length>0;
 const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
@@ -28,7 +29,7 @@ export async function proveScopedDatabase(cfg,material,{materialize}){
  const expected=endpoint(material.connectionUri,'DIRECT_DB_PROVIDER_URI_INVALID');
  let actual=cfg.databaseValue;
  if(actual==null||actual===''){
-  try{actual=await materialize(cfg.databaseScope);}catch(e){throw Error(e?.message===conflict?conflict:unavailable);}
+  try{actual=await materialize(cfg.databaseScope);}catch(e){throw Error(e?.message===conflict||diagnostic.test(e?.message??'')?e.message:unavailable);}
  }
  check(present(actual),unavailable);
  check(endpoint(actual,'DIRECT_DB_SCOPED_VALUE_INVALID')===expected,'DIRECT_DB_SCOPED_VALUE_MISMATCH');
@@ -37,12 +38,19 @@ export async function proveScopedDatabase(cfg,material,{materialize}){
 export function createScopedMaterializer({target,credential,fetcher}){
  const base='https://api.onreza.ru/v1/projects/'+target.projectId+'/execution-context/';
  async function post(action,body){
+  const prefix='DIRECT_DB_SCOPED_'+action.toUpperCase()+'_';
   let response;
   try{
    response=await fetcher(base+action,{method:'POST',headers:{'X-API-Key':credential,Accept:'application/json','Content-Type':'application/json','Cache-Control':'no-cache'},body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(20000)});
-   if(response.status!==200)throw Error();
-   const raw=await response.text();if(raw.length>2097152)throw Error();return JSON.parse(raw);
-  }catch{throw Error(unavailable);}
+  }catch{throw Error(prefix+'TRANSPORT');}
+  const status=response?.status;
+  check(Number.isInteger(status)&&status>=100&&status<=599,prefix+'RESPONSE_INVALID');
+  check(status===200,prefix+'HTTP_'+status);
+  let raw;
+  try{raw=await response.text();}catch{throw Error(prefix+'TRANSPORT');}
+  check(typeof raw==='string',prefix+'RESPONSE_INVALID');
+  check(raw.length<=2097152,prefix+'RESPONSE_LIMIT');
+  try{return JSON.parse(raw);}catch{throw Error(prefix+'RESPONSE_INVALID');}
  }
  return async scope=>{
   check(scope&&[scope.workspaceId,scope.workspaceEnvironmentId,scope.sourceId].every(uuid)&&typeof scope.workspaceBindingGeneration==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(scope.workspaceBindingGeneration),conflict);
@@ -54,7 +62,7 @@ export function createScopedMaterializer({target,credential,fetcher}){
   const v=await post('materialize',{environmentId:target.environmentId,serviceId:target.serviceId,sourceRef:resolved.context.sourceRef,purpose:'EXEC',selectionSource:'EXPLICIT'});
   check(bound(v)&&v.context.sourceRef===resolved.context.sourceRef&&v.snapshot?.source==='DESIRED_STATE'&&v.snapshot.deploymentId===null&&
    /^v1:[a-f0-9]{64}$/i.test(v.snapshot.fingerprint??'')&&present(v.snapshot.resolvedAt)&&Number.isFinite(Date.parse(v.snapshot.resolvedAt)),conflict);
-  check(Array.isArray(v.secretKeys)&&v.secretKeys.includes(key)&&v.variables&&Object.hasOwn(v.variables,key)&&present(v.variables[key]),unavailable);
+  check(Array.isArray(v.secretKeys)&&v.secretKeys.includes(key)&&v.variables&&Object.hasOwn(v.variables,key)&&present(v.variables[key]),'DIRECT_DB_SCOPED_MATERIALIZE_SECRET_MISSING');
   return v.variables[key];
  };
 }

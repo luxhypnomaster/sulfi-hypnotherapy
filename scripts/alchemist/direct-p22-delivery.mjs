@@ -38,7 +38,7 @@ export function directConfig(v,sourceId){
  check(map.has('P22_GOOGLE_OWNER_SUBJECTS'),'DIRECT_CONFIG_OWNER');
  return {database:p.database,databaseValue:db.value,databaseScope:{sourceId,workspaceId:c.workspaceId,workspaceEnvironmentId:e.workspaceEnvironmentId,workspaceBindingGeneration:e.workspaceBindingGeneration}};
 }
-export function createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,attempts=180}){
+export function createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,attempts=180,probeOnly=false}){
  check([candidate,previousRef,previousLive].every(sha)&&candidate!==previousRef&&candidate!==previousLive,'DIRECT_SOURCE_PIN');
  check([read,git,sqlCheck,ready,wait].every(f=>typeof f==='function'),'DIRECT_PORT_REQUIRED');
  async function source(){
@@ -101,6 +101,7 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
   if(sql.namespace==='EMPTY')check(sql.otherClientSessions===0,'DIRECT_DB_WRITER_PRESENT');
   check(await refRead()===previousRef,'DIRECT_REF_CONFLICT');
   check(same(before,await serving()),'DIRECT_LIVE_CHANGED');
+  if(probeOnly===true)return {state:'DB_PROOF_PASS',sqlNamespace:sql.namespace};
   const update=await git('PATCH','/git/refs/heads/'+target.branch,{sha:candidate,force:false});
   check(update?.ref===ref&&update.object?.sha===candidate&&await refRead()===candidate,'DIRECT_PROMOTE_UNKNOWN');
   // One FF only. Failed or uncertain native delivery is reported, not replayed.

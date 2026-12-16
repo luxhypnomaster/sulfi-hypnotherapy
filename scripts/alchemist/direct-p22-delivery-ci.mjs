@@ -15,6 +15,7 @@ try{
   e.GITHUB_REF_PROTECTED==='true'&&e.GITHUB_ACTOR==='luxhypnomaster'&&e.GITHUB_TRIGGERING_ACTOR==='luxhypnomaster'&&
   e.GITHUB_EVENT_NAME==='workflow_dispatch'&&e.GITHUB_WORKFLOW_REF==='luxhypnomaster/sulfi-hypnotherapy/.github/workflows/alchemist-server-deploy.yml@refs/heads/main'&&temp,'DIRECT_TRUSTED_MAIN');
  const {P22_SOURCE_SHA:candidate,P22_PREVIOUS_REF:previousRef,P22_PREVIOUS_LIVE:previousLive}=e;
+ const probeOnly=e.DIRECT_DB_PROBE_ONLY==='true';
  check([candidate,previousRef,previousLive].every(sha),'DIRECT_SOURCE_PIN');
  const config=e.P22_ONREZA_CONFIG_TOKEN,reader=e.P22_ONREZA_READER_TOKEN||config,gh=e.DIRECT_GITHUB_TOKEN;
  delete e.P22_ONREZA_CONFIG_TOKEN;delete e.P22_ONREZA_READER_TOKEN;delete e.DIRECT_GITHUB_TOKEN;
@@ -40,8 +41,8 @@ try{
   const r=await fetch('https://protocol22-staging-protokol22.onreza.app/readyz',{method:'GET',headers:{'Cache-Control':'no-cache'},redirect:'error',signal:AbortSignal.timeout(15000)});
   const raw=await r.text();check(raw.length<=8192,'DIRECT_READY_RESPONSE');return {status:r.status,body:JSON.parse(raw)};
  }
- const result=await createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait}).run();
- report={...report,...result};console.log('DIRECT_P22_READY');
+ const result=await createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,probeOnly}).run();
+ report={...report,...result};console.log(probeOnly?'DIRECT_DB_PROOF_PASS':'DIRECT_P22_READY');
 }catch(error){
  report.code=typeof error?.message==='string'&&/^(DIRECT_|SQL_|DATABASE_|CREDENTIAL_|HTTP_|TRANSPORT_|RESPONSE_)[A-Z0-9_]{1,100}$/.test(error.message)?error.message:'DIRECT_EXECUTION_UNKNOWN';
  console.error(report.code);process.exitCode=78;
