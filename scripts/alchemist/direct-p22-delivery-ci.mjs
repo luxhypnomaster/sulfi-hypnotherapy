@@ -5,7 +5,7 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import {target,createReadTransport,inspectDatabase} from './p22-preflight.mjs';
 import {inspectStage1Sql} from './p22-sql-check.mjs';
 import {createDirectDelivery} from './direct-p22-delivery.mjs';
-import {createScopedMaterializer,proveScopedDatabase} from './direct-p22-db-proof.mjs';
+import {proveScopedDatabase} from './direct-p22-db-proof.mjs';
 const e=process.env,temp=e.RUNNER_TEMP;
 const check=(v,c)=>{if(!v)throw Error(c);};
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
@@ -32,9 +32,12 @@ try{
  }
  const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
  const {Client}=createRequire(join(temp,'p22-sql-tool','package.json'))('pg');
- const materialize=createScopedMaterializer({target,credential:config,fetcher:fetch});
+ const historical=e.P22_HISTORICAL_DB_EVIDENCE;delete e.P22_HISTORICAL_DB_EVIDENCE;
+ // Exact canonical digest used by the already verified protected readback.
+ const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
+ const digest=v=>createHash('sha256').update(canon(v)).digest('hex');
  const sqlCheck=cfg=>inspectDatabase(read,'config',null,hash,async material=>{
-  const actual=await proveScopedDatabase(cfg,material,{materialize});
+  const actual=await proveScopedDatabase(cfg,material,{historical,digest});
   return inspectStage1Sql(actual,{makeClient:x=>new Client(x),hash,allowOccupied:true});
  });
  async function ready(){

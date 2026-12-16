@@ -1,6 +1,7 @@
 // DIRECT-P22 delivery: exact GitHub FF -> native ONREZA AUTO -> actual READY.
 // No GAS7 admission, effect, approval, workload, receipt or deployment journal.
 import {target} from './p22-preflight.mjs';
+import {canonicalConfigSnapshot} from './direct-p22-db-proof.mjs';
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
 const gen=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(x);
@@ -36,7 +37,7 @@ export function directConfig(v,sourceId){
  check(p?.version===1&&typeof p.database==='string'&&p.database.length>0&&typeof p.readerSubject==='string'&&p.readerSubject.length>0&&p.buildPolicy&&p.ratePolicies,'DIRECT_CONFIG_PROFILE');
  val('P22_GOOGLE_WEB_AUDIENCE');val('P22_DRIVE_CLIENT_ID');val('P22_DRIVE_PROBE_FOLDER_ID');
  check(map.has('P22_GOOGLE_OWNER_SUBJECTS'),'DIRECT_CONFIG_OWNER');
- return {database:p.database,databaseValue:db.value,databaseScope:{sourceId,workspaceId:c.workspaceId,workspaceEnvironmentId:e.workspaceEnvironmentId,workspaceBindingGeneration:e.workspaceBindingGeneration}};
+ return {database:p.database,databaseValue:db.value,databaseSnapshot:canonicalConfigSnapshot(v)};
 }
 export function createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,attempts=180,probeOnly=false}){
  check([candidate,previousRef,previousLive].every(sha)&&candidate!==previousRef&&candidate!==previousLive,'DIRECT_SOURCE_PIN');
