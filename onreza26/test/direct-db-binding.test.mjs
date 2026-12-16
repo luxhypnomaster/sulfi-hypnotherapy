@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseDirectDatabase,verifyDirectDatabase,verifyDirectSql} from '../core/direct-db-binding.mjs';
+import {parseDirectDatabase,verifyDirectDatabase,verifyDirectSql,directDatabaseIdentityDigest} from '../core/direct-db-binding.mjs';
 const uri='postgresql://test:p%40ss@db.example:5432/db?sslmode=require&connection_limit=5';
 const identity={version:1,host:'db.example',port:5432,database:'db',user:'test',tls:'verify-full'};
-const raw=JSON.stringify(identity);
+const raw=directDatabaseIdentityDigest(identity);
 test('runtime uses actual password and exact provider identity with verified TLS',()=>{
  assert.deepEqual(parseDirectDatabase(uri).identity,identity);
+ assert.equal(directDatabaseIdentityDigest(parseDirectDatabase(uri.replace('p%40ss','other')).identity),raw);
  const a=verifyDirectDatabase('postgres://test:new%40password@DB.EXAMPLE/db?sslmode=require',raw);
  assert.deepEqual(a.identity,identity);assert.equal(a.options.password,'new@password');assert.deepEqual(a.options.ssl,{rejectUnauthorized:true});
  assert.equal(Object.hasOwn(a.options,'connectionString'),false);

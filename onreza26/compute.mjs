@@ -199,7 +199,8 @@ export async function start(env=process.env,{mvpBindings=null,onStartupPhase=()=
    env.P22_E0_PROFILE||env.P22_DRIVE_BOOTSTRAP==='enabled'||env.P22_MIGRATION_MODE==='window'||
    env.P22_ADMIN_IAM_WRITES==='enabled')fail('IAM_R1_HOSTED_ADMISSION_REQUIRED');
   const {verifyDirectDatabase,verifyDirectSql}=await import('./core/direct-db-binding.mjs');
-  const binding=verifyDirectDatabase(env.P22_STAGE26_DATABASE_URL,env.P22_DIRECT_DB_IDENTITY);
+  const {expectedDatabaseIdentityDigest}=await import('./core/direct-db-pin.mjs');
+  const binding=verifyDirectDatabase(env.P22_STAGE26_DATABASE_URL,expectedDatabaseIdentityDigest);
   const expectedDatabase=binding.identity.database;
   onStartupPhase('R1_MODULES');
   const {Pool}=await import('pg');

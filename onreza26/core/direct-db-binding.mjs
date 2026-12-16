@@ -1,8 +1,10 @@
-// Nonsecret expected identity comes from the native, exclusive ONREZA attachment.
+// Expected identity digest comes from the native, exclusive ONREZA attachment.
 // The runtime password never leaves the installed environment. Explicit verified TLS
 // is mandatory regardless of the URI's provider hint.
 const check=(v,c)=>{if(!v)throw Error(c);};
+import {createHash} from 'node:crypto';
 const fields=['version','host','port','database','user','tls'];
+export const directDatabaseIdentityDigest=v=>createHash('sha256').update(JSON.stringify(fields.map(k=>v[k]))).digest('hex');
 const code='DIRECT_DB_RUNTIME_URI_INVALID';
 export function parseDirectDatabase(uri){
  try{
@@ -17,11 +19,10 @@ export function parseDirectDatabase(uri){
   return {identity,password};
  }catch{throw Error(code);}
 }
-export function verifyDirectDatabase(uri,raw){
- let expected;try{expected=JSON.parse(raw);}catch{throw Error('DIRECT_DB_RUNTIME_BINDING_REQUIRED');}
- check(expected&&typeof expected==='object'&&!Array.isArray(expected)&&Object.keys(expected).length===fields.length&&fields.every(k=>Object.hasOwn(expected,k)),'DIRECT_DB_RUNTIME_BINDING_REQUIRED');
+export function verifyDirectDatabase(uri,expected){
+ check(typeof expected==='string'&&/^[a-f0-9]{64}$/.test(expected),'DIRECT_DB_RUNTIME_BINDING_REQUIRED');
  const actual=parseDirectDatabase(uri),v=actual.identity;
- check(fields.every(k=>v[k]===expected[k]),'DIRECT_DB_RUNTIME_BINDING_MISMATCH');
+ check(directDatabaseIdentityDigest(v)===expected,'DIRECT_DB_RUNTIME_BINDING_MISMATCH');
  return {identity:v,options:{host:v.host,port:v.port,database:v.database,user:v.user,password:actual.password,ssl:{rejectUnauthorized:true},options:'',max:2,connectionTimeoutMillis:5000,idleTimeoutMillis:1000}};
 }
 export async function verifyDirectSql(pool,identity){
