@@ -63,12 +63,14 @@ test('real build resolves default bundle root in dist and relocated output',asyn
  const profile=root=>({javaPath:join(root,'jre','bin','java'),classpath:join(root,'lib','*')});
  const builtRoot=join(workspace,'dist',bundlePath);
  const built=await import(pathToFileURL(join(workspace,'dist',modulePath)).href);
- await built.verifyPackagedAttestationPaths(profile(builtRoot));
+ assert.deepEqual(built.packagedAttestationPaths(),profile(builtRoot));
+ await built.verifyPackagedAttestationPaths(built.packagedAttestationPaths());
  await assert.rejects(built.verifyPackagedAttestationPaths(profile(sourceRoot)),/IAM_MVP_ATTESTATION_PACKAGE_REQUIRED/);
  await rename(join(workspace,'dist'),join(workspace,'output'));
  const relocated=await import(pathToFileURL(join(workspace,'output',modulePath)).href);
  const outputRoot=join(workspace,'output',bundlePath);
- await relocated.verifyPackagedAttestationPaths(profile(outputRoot));
+ assert.deepEqual(relocated.packagedAttestationPaths(),profile(outputRoot));
+ await relocated.verifyPackagedAttestationPaths(relocated.packagedAttestationPaths());
  await assert.rejects(relocated.verifyPackagedAttestationPaths(profile(builtRoot)),/IAM_MVP_ATTESTATION_PACKAGE_REQUIRED/);
  await chmod(profile(outputRoot).javaPath,0o600);
  await assert.rejects(relocated.verifyPackagedAttestationPaths(profile(outputRoot)),/IAM_MVP_ATTESTATION_PACKAGE_REQUIRED/);

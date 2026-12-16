@@ -4,6 +4,10 @@ import {access,constants,readFile,readdir,lstat} from 'node:fs/promises';
 import {join,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const fail=()=>{throw Error('IAM_MVP_ATTESTATION_PACKAGE_REQUIRED');};
+export function packagedAttestationPaths(){
+ const root=fileURLToPath(new URL('../../vendor/iam-attestation/',import.meta.url));
+ return {javaPath:join(root,'jre','bin','java'),classpath:join(root,'lib','*')};
+}
 export async function verifyPackagedAttestationPaths({javaPath,classpath,bundleRoot=fileURLToPath(new URL('../../vendor/iam-attestation/',import.meta.url))}){
  const root=bundleRoot,lib=join(root,'lib'),java=join(root,'jre','bin','java');
  if(!isAbsolute(root)||javaPath!==java||classpath!==join(lib,'*'))fail();

@@ -4,7 +4,7 @@ import {GoogleAuth,OAuth2Client} from 'google-auth-library';
 import {isIP} from 'node:net';
 import {createHash} from 'node:crypto';
 import {isAbsolute} from 'node:path';
-import {verifyPackagedAttestationPaths} from './attestation-runtime-paths.mjs';
+import {verifyPackagedAttestationPaths,packagedAttestationPaths} from './attestation-runtime-paths.mjs';
 import archive from '../../../experimental/backup22.cjs';
 import {captureR1StartupEvidence} from '../../adapters/backup_postgres.mjs';
 import {createStagingBackupConfig} from '../../adapters/backup_runtime.mjs';
@@ -39,14 +39,15 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase,direct=
  const deferred=env.P22_BACKUP==='disabled';
  if((direct&&!deferred)||(!deferred&&env.P22_BACKUP!=='enabled'))fail('IAM_MVP_BACKUP_MODE_REQUIRED');
  const p=json(env,'P22_MVP_PROFILE_JSON');
- const common=['version','database','scope','epoch','audience','targetRef','readerSubject','buildPolicy','ratePolicies','javaPath','classpath'];
- const legacy=[...common,'endpoint','machineSubject','machineAudience'];
- if(!(direct?(exact(p,common)||exact(p,legacy)):exact(p,legacy))||
+ const common=['version','database','scope','epoch','audience','targetRef','readerSubject','buildPolicy','ratePolicies'];
+ const withPaths=[...common,'javaPath','classpath'];
+ const legacy=[...withPaths,'endpoint','machineSubject','machineAudience'];
+ if(!(direct?(exact(p,common)||exact(p,withPaths)||exact(p,legacy)):exact(p,legacy))||
   p.version!==1||p.database!==expectedDatabase||!id(p.scope)||!id(p.epoch)||!id(p.audience)||
   !id(p.targetRef)||!id(p.readerSubject)||(!direct&&(!id(p.machineSubject)||p.readerSubject===p.machineSubject||
   typeof p.machineAudience!=='string'||!p.machineAudience||p.machineAudience.length>512||
   typeof p.endpoint!=='string'||!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(p.endpoint)))||
-  !isAbsolute(p.javaPath??'')||!isAbsolute(p.classpath??'')||!deferred&&env.P22_BACKUP_PRIVATE_FOLDER_ID!==folderId)
+  (!direct&&(!isAbsolute(p.javaPath??'')||!isAbsolute(p.classpath??'')))||!deferred&&env.P22_BACKUP_PRIVATE_FOLDER_ID!==folderId)
   fail('IAM_MVP_PROTECTED_CONFIG_REQUIRED');
  const ownerSubjects=[...parseOwnerSubjects(env.P22_GOOGLE_OWNER_SUBJECTS)];
  if(ownerSubjects.length!==1||ownerSubjects.includes(p.readerSubject)||(!direct&&ownerSubjects.includes(p.machineSubject)))
@@ -63,7 +64,9 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase,direct=
   !Number.isSafeInteger(receipt.validUntil)||receipt.validUntil<=now)fail('IAM_MVP_BACKUP_RECEIPT_REQUIRED');
  return receipt;
  }
- await verifyPackagedAttestationPaths({javaPath:p.javaPath,classpath:p.classpath});
+ // DIRECT uses the immutable packaged location, not a provider-specific absolute profile path.
+ const paths=direct?packagedAttestationPaths():{javaPath:p.javaPath,classpath:p.classpath};
+ await verifyPackagedAttestationPaths(paths);
  const readerCredentials=json(env,'P22_GAS7_READER_CREDENTIAL_JSON');
  const machineCredentials=direct?null:json(env,'P22_GAS7_WORKLOAD_CREDENTIAL_JSON');
  // Credentials are separately provisioned. Google must positively report the
@@ -152,7 +155,7 @@ export async function createHostedMvpBindings(env,{pool,expectedDatabase,direct=
  return {authorityConfig:{documentId,scope:p.scope,epoch:p.epoch,readAccessToken,
   ...(direct?{targetRef:p.targetRef}:{effect:{endpoint:p.endpoint,targetRef:p.targetRef,principal:p.machineSubject,readCredential}})},
   runtime:{audience:p.audience,buildPolicy:p.buildPolicy,sessionKey,rateKey,ratePolicies:p.ratePolicies,
-   javaPath:p.javaPath,classpath:p.classpath,peerFromRequest:req=>{
+   ...paths,peerFromRequest:req=>{
     const peer=req?.socket?.remoteAddress;
     // Trust actual transport peer, never unverified forwarded headers. A
     // shared ingress proxy conservatively shares its rate bucket.
