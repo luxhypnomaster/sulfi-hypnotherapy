@@ -1,7 +1,7 @@
 // Test-only populated legacy transition, fixed loopback DB names and synthetic data.
 // Not an installer; no provider credentials, external network requests or deploy effects.
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash,generateKeyPairSync} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -23,6 +23,8 @@ const {digest}=await load('onreza26/core/contracts.mjs');
 const loadNext=p=>import(pathToFileURL(join(process.cwd(),'p22next',p)).href);
 const {createDirectP22Runtime:createV2}=await loadNext('onreza26/research/iam/direct_p22_runtime.mjs');
 const {advanceDirectSchema}=await loadNext('onreza26/research/iam/direct_schema_updates.mjs');
+const {assertBoundSession:boundV1}=await load('onreza26/research/iam/bound_session.mjs');
+const {assertBoundSession:boundV2}=await loadNext('onreza26/research/iam/bound_session.mjs');
 const database='p22_fixture_transition',referenceDb='p22_fixture_reference';
 const profile={driveVault:true,packageAdmission:true,packageMedia:true,capsulesV2:true,adminV1:true};
 const scope='fixture_scope',epoch='fixture_epoch',targetRef='fixture_target',ownerSubject='fixture-owner';
@@ -50,7 +52,7 @@ const clientId='48133443133-fixture.apps.googleusercontent.com',folderId='fixtur
 const env={P22_ENVIRONMENT:'staging',P22_BACKUP:'disabled',P22_GOOGLE_OWNER_SUBJECTS:JSON.stringify([ownerSubject]),P22_GOOGLE_WEB_AUDIENCE:'fixture-web.apps.googleusercontent.com',P22_DRIVE_CLIENT_ID:clientId,P22_DRIVE_PROBE_FOLDER_ID:folderId,P22_DRIVE_CLIENT_SECRET:'fixture-only',P22_DRIVE_VAULT_KEY:vaultKey.toString('base64')};
 const runtime={audience:'fixture-audience',sessionKey:Buffer.alloc(32,1),rateKey:Buffer.alloc(32,2),buildPolicy:{revision:1,builds:[{product:'MASTER',packageName:'com.fixture.master',signerSha256:'a'.repeat(64),minVersionCode:'31'},{product:'CLIENT',packageName:'com.fixture.client',signerSha256:'b'.repeat(64),minVersionCode:'31'}]},ratePolicies:Object.fromEntries(['ENROLL_ISSUE','ENROLL_COMPLETE','RESUME_ISSUE','RESUME_COMPLETE','STEPUP_ISSUE','STEPUP_COMPLETE'].map(k=>[k,{perPeer:10,global:100,windowSec:60}])),javaPath:join(source,'onreza26/vendor/iam-attestation/jre/bin/java'),classpath:join(source,'onreza26/vendor/iam-attestation/lib/*'),peerFromRequest:()=> 'fixture-peer'};
 
-const result={mode:'FIXTURE_ONLY',state:'FAIL',sourceV2:'e44d2924e65f911c167b8e7a9b80f6bf5c6e104a',checks:{}};
+const result={mode:'FIXTURE_ONLY',state:'FAIL',sourceV2:'89be80b0b5f49080d9c29880ba19eafd6434a719',checks:{}};
 const pass=name=>{result.checks[name]='PASS';console.log('PASS',name);};
 const catalog=async p=>(await p.query(schemaInventorySql)).rows.map(x=>JSON.stringify(x)).sort();
 const oidSql="SELECT relname,oid::text AS oid FROM pg_class WHERE relnamespace=to_regnamespace('p22_stage26') AND relkind='r' ORDER BY relname";
@@ -73,6 +75,18 @@ try{
  await pool.query("INSERT INTO p22_stage26.identities VALUES ('fixture-user','https://accounts.google.com','fixture-client')");
  await pool.query("INSERT INTO p22_stage26.authority(uid,role) VALUES ('fixture-user','CLIENT')");
  await pool.query("INSERT INTO p22_stage26.iam_user_security(uid) VALUES ('fixture-user')");
+ const key=generateKeyPairSync('ec',{namedCurve:'prime256v1'}).publicKey.export({format:'der',type:'spki'});
+ const fp=createHash('sha256').update(key).digest('hex');
+ const claim={sid:'fixture-session',sub:'fixture-user',iid:'fixture-device',rv:1};
+ await pool.query("INSERT INTO p22_stage26.installations(iid) VALUES ('fixture-device')");
+ await pool.query("INSERT INTO p22_stage26.installation_security(iid,blocked,generation) VALUES ('fixture-device',false,1)");
+ await pool.query("INSERT INTO p22_stage26.iam_installation_identity(iid,product,device_mode,key_id,public_key_spki,key_fingerprint,verification_method,verification_policy_revision,package_name,signer_sha256,verified_at) VALUES ('fixture-device','CLIENT','PERSONAL','fixture-key',$1,$2,'ANDROID_KEY_ATTESTATION_V1',1,'com.fixture.client',$3,CURRENT_TIMESTAMP)",[key,fp,'b'.repeat(64)]);
+ await pool.query("INSERT INTO p22_stage26.iam_trust_links(uid,iid,product,device_mode,status,confirmed_at) VALUES ('fixture-user','fixture-device','CLIENT','PERSONAL','ACTIVE',CURRENT_TIMESTAMP)");
+ await pool.query("INSERT INTO p22_stage26.iam_session_families(family_id,uid,iid,trust_revision,installation_generation,user_generation,key_version,resume_digest) VALUES ('fixture-family','fixture-user','fixture-device',1,1,1,1,$1)",['c'.repeat(64)]);
+ await pool.query("INSERT INTO p22_stage26.sessions(sid,uid,iid,request_id,expires_at,role_version,scopes,installation_generation) VALUES ('fixture-session','fixture-user','fixture-device','fixture-request',9999999999,1,'[\"client:public\"]',1)");
+ await pool.query("INSERT INTO p22_stage26.iam_access_bindings(sid,family_id,uid,iid) VALUES ('fixture-session','fixture-family','fixture-user','fixture-device')");
+ assert.deepEqual(await repo.transaction(c=>boundV1(c,claim,1000)),{product:'CLIENT'});
+
  const before=await snapshot(pool),baseOids=(await pool.query(oidSql)).rows,baseCatalog=await catalog(pool);
  assert.equal(Object.keys(before).length,51);
  const receipt=(await pool.query("SELECT payload FROM p22_stage26.receipts WHERE key='iam:greenfield-schema:v1'")).rows[0].payload;
@@ -86,6 +100,14 @@ try{
  assert.equal((await pool.query("SELECT to_regclass('p22_stage26.schema_migrations') IS NULL AS absent")).rows[0].absent,true);
  assert.deepEqual(await snapshot(pool),before);assert.deepEqual(await catalog(pool),baseCatalog);
  pass('DDL_HISTORY_ROLLBACK');
+ phase='UNKNOWN_SCHEMA';
+ await pool.query('CREATE TABLE p22_stage26.fixture_unknown (x integer)');
+ const bad=make(createV2,pool,database);
+ await assert.rejects(bad.admit(),/DIRECT_SCHEMA_BASELINE_UNKNOWN/);
+ assert.equal(await bad.readiness(),false);
+ await pool.query('DROP TABLE p22_stage26.fixture_unknown RESTRICT');
+ assert.deepEqual(await snapshot(pool),before);
+ pass('UNKNOWN_SCHEMA_REJECTED');
  phase='UPDATE';const b=make(createV2,pool,database);await b.admit();assert.equal(await b.readiness(),true);
  const history=(await pool.query('SELECT * FROM p22_stage26.schema_migrations ORDER BY version')).rows;
  assert.equal(history.length,1);assert.equal(history[0].version,2);
@@ -93,9 +115,11 @@ try{
  const afterOids=(await pool.query(oidSql)).rows;
  assert.equal(afterOids.length,52);assert.deepEqual(afterOids.filter(x=>x.relname!=='schema_migrations'),baseOids);
  assert.deepEqual(await vault.load(),{ownerPermissionId:'fixture-owner-permission',refreshToken:'fixture-private-grant'});
- pass('V2_PRESERVES_EXISTING_ROWS_AND_OIDS');
+ assert.deepEqual(await repo.transaction(c=>boundV2(c,claim,1000)),{product:'CLIENT'});
+ pass('V2_PRESERVES_EXISTING_ROWS_AND_OIDS_AND_BOUND_SESSION');
  phase='COMPATIBILITY';assert.equal(await a.readiness(),true);
  const prior=make(createDirectP22Runtime,pool,database);await prior.admit();assert.equal(await prior.readiness(),true);
+ assert.deepEqual(await repo.transaction(c=>boundV1(c,claim,1000)),{product:'CLIENT'});
  pass('V1_COMPATIBLE_WITH_V2');
  phase='RESTART';const restarted=make(createV2,pool,database);await restarted.admit();assert.equal(await restarted.readiness(),true);
  assert.deepEqual((await pool.query('SELECT * FROM p22_stage26.schema_migrations ORDER BY version')).rows,history);
@@ -105,6 +129,10 @@ try{
  assert.deepEqual(await catalog(refPool),await catalog(pool));pass('CLEAN_V2_CATALOG_EQUAL');
  phase='DOCS_OFFLINE';docsAvailable=false;assert.equal(await restarted.readiness(),false);docsAvailable=true;
  pass('AUTHORITY_FAIL_CLOSED');
+ phase='CORRUPT_HISTORY';
+ await refPool.query("UPDATE p22_stage26.schema_migrations SET fingerprint=$1 WHERE version=2",['f'.repeat(64)]);
+ const corrupt=make(createV2,refPool,referenceDb);await assert.rejects(corrupt.admit(),/DIRECT_SCHEMA_HISTORY_CONFLICT/);assert.equal(await corrupt.readiness(),false);
+ pass('CORRUPT_HISTORY_REJECTED');
  result.state='PASS';console.log('PG17_REAL_DIRECT_SCHEMA_V1_V2_PASS');
 }catch(e){
  result.phase=phase;result.code=typeof e?.code==='string'&&/^[A-Z0-9_]{1,80}$/.test(e.code)?e.code:typeof e?.message==='string'&&/^[A-Z0-9_]{1,80}$/.test(e.message)?e.message:'FIXTURE_ASSERTION_OR_ERROR';

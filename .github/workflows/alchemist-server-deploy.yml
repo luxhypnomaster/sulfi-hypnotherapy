@@ -191,17 +191,18 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: e44d2924e65f911c167b8e7a9b80f6bf5c6e104a
+          ref: 89be80b0b5f49080d9c29880ba19eafd6434a719
           path: p22next
           persist-credentials: false
       - name: Verify next P22 source and run native tests
         working-directory: p22next
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "e44d2924e65f911c167b8e7a9b80f6bf5c6e104a"
+          test "$(git rev-parse HEAD)" = "89be80b0b5f49080d9c29880ba19eafd6434a719"
           node --input-type=module -e 'import {readFileSync} from "node:fs";import {createHash} from "node:crypto";import {execFileSync} from "node:child_process";const p=JSON.parse(readFileSync("SOURCE_PIN.json"));const files=execFileSync("git",["ls-files","-z"],{encoding:"utf8"}).split("\0").filter(x=>x&&x!=="SOURCE_PIN.json").sort();if(JSON.stringify(files)!==JSON.stringify(Object.keys(p.runtimeFiles).sort()))throw Error("SOURCE_INVENTORY");for(const f of files)if(createHash("sha256").update(readFileSync(f)).digest("hex")!==p.runtimeFiles[f])throw Error("SOURCE_HASH");'
           npm ci --ignore-scripts --no-audit --no-fund
           node --test onreza26/test/*.test.mjs
+          npm run build
       - name: Test DIRECT V1 to V2 on disposable PostgreSQL 17
         run: |
           set -euo pipefail
