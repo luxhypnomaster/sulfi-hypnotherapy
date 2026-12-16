@@ -119,10 +119,8 @@ jobs:
                   assert all(d.get(k) == 'true' for k in ('SULFI_PROJECT22','SULFI_P22_CATALOG_READ','SULFI_P22_PACKAGE_MEDIA','SULFI_P22_FILES_V2')), 'R1_MVP_PROFILE_REQUIRED'
                   assert d.get('SULFI_P22_IAM_ENVIRONMENT') == 'staging' and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', d.get('SULFI_P22_IAM_AUDIENCE','')), 'ACTUAL_R1_CONFIG_REQUIRED'
                   assert all(d.get(k) == 'false' for k in ('SULFI_GAS7_RELEASE_UPDATE','SULFI_P22_ADMIN_IAM_WRITES')), 'DEFERRED_EFFECTS_MUST_BE_DISABLED'
-                  if edition == 'client':
-                      assert d.get('SULFI_GAS7_R1','false') == 'false', 'CLIENT_GAS7_DISABLED'
-                  elif d.get('SULFI_GAS7_R1','false') == 'true':
-                      assert re.fullmatch(r'[A-Za-z0-9_-]{1,128}', d.get('SULFI_GAS7_TARGET_REF','')), 'ACTUAL_GAS7_TARGET_REQUIRED'
+                  assert d.get('SULFI_GAS7_R1','false') == 'false', 'DIRECT_P22_GAS7_DISABLED_FOR_BOTH' 
+                  d['SULFI_GAS7_R1'] = 'false'
               if d.get('SULFI_P22_IAM_R1') != 'true':
                   # Exact internal practical MVP: existing Google session, no GAS7/R1 writes.
                   assert os.environ['SOURCE_SHA'] == 'cdb020bfe23bc4bedea994ca056fafb69b5d5b76', 'R1_REQUIRED'

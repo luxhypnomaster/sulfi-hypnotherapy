@@ -1,0 +1,51 @@
+import {createHash} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {join} from 'node:path';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {target,createReadTransport,inspectDatabase} from './p22-preflight.mjs';
+import {inspectStage1Sql} from './p22-sql-check.mjs';
+import {createDirectDelivery} from './direct-p22-delivery.mjs';
+const e=process.env,temp=e.RUNNER_TEMP;
+const check=(v,c)=>{if(!v)throw Error(c);};
+const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
+let report={version:1,mode:'DIRECT-P22',state:'BLOCKED'};
+try{
+ check(e.GITHUB_REPOSITORY==='luxhypnomaster/sulfi-hypnotherapy'&&e.GITHUB_REF==='refs/heads/main'&&
+  e.GITHUB_REF_PROTECTED==='true'&&e.GITHUB_ACTOR==='luxhypnomaster'&&e.GITHUB_TRIGGERING_ACTOR==='luxhypnomaster'&&
+  e.GITHUB_EVENT_NAME==='workflow_dispatch'&&e.GITHUB_WORKFLOW_REF==='luxhypnomaster/sulfi-hypnotherapy/.github/workflows/alchemist-server-deploy.yml@refs/heads/main'&&temp,'DIRECT_TRUSTED_MAIN');
+ const {P22_SOURCE_SHA:candidate,P22_PREVIOUS_REF:previousRef,P22_PREVIOUS_LIVE:previousLive}=e;
+ check([candidate,previousRef,previousLive].every(sha),'DIRECT_SOURCE_PIN');
+ const config=e.P22_ONREZA_CONFIG_TOKEN,reader=e.P22_ONREZA_READER_TOKEN||config,gh=e.DIRECT_GITHUB_TOKEN;
+ delete e.P22_ONREZA_CONFIG_TOKEN;delete e.P22_ONREZA_READER_TOKEN;delete e.DIRECT_GITHUB_TOKEN;
+ check(typeof gh==='string'&&gh.length>0,'DIRECT_GIT_CREDENTIAL');
+ const wait=()=>new Promise(r=>setTimeout(r,10000));
+ const read=createReadTransport({fetcher:fetch,credentials:{reader,config},wait:n=>new Promise(r=>setTimeout(r,n*1000)),timeoutSignal:n=>AbortSignal.timeout(n)});
+ const path='/git/ref/heads/'+target.branch,update='/git/refs/heads/'+target.branch;
+ async function git(method,p,body){
+  check(method==='GET'&&p===path||method==='PATCH'&&p===update&&body?.sha===candidate&&body?.force===false,'DIRECT_GIT_TARGET');
+  const r=await fetch('https://api.github.com/repos/luxhypnomaster/sulfi-hypnotherapy'+p,{method,headers:{Authorization:'Bearer '+gh,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'},
+   ...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:'error',signal:AbortSignal.timeout(20000)});
+  check(r.status===200,'DIRECT_GIT_READ_OR_WRITE_FAILED');
+  const raw=await r.text();check(raw.length<=65536,'DIRECT_GIT_RESPONSE');return JSON.parse(raw);
+ }
+ const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+ const {Client}=createRequire(join(temp,'p22-sql-tool','package.json'))('pg');
+ const sqlCheck=cfg=>inspectDatabase(read,'config',null,hash,material=>{
+  check(material.database===cfg.database,'DIRECT_DB_IDENTITY_CONFLICT');
+  // A masked value is not equality proof. Existing protected config custody
+  // must expose the actual scoped value; never substitute an old GAS7 approval.
+  check(typeof cfg.databaseValue==='string'&&hash(cfg.databaseValue)===hash(material.connectionUri),'DIRECT_DB_SCOPED_VALUE_UNVERIFIED');
+  return inspectStage1Sql(material,{makeClient:x=>new Client(x),hash,allowOccupied:true});
+ });
+ async function ready(){
+  const r=await fetch('https://protocol22-staging-protokol22.onreza.app/readyz',{method:'GET',headers:{'Cache-Control':'no-cache'},redirect:'error',signal:AbortSignal.timeout(15000)});
+  const raw=await r.text();check(raw.length<=8192,'DIRECT_READY_RESPONSE');return {status:r.status,body:JSON.parse(raw)};
+ }
+ const result=await createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait}).run();
+ report={...report,...result};console.log('DIRECT_P22_READY');
+}catch(error){
+ report.code=typeof error?.message==='string'&&/^(DIRECT_|SQL_|DATABASE_|CREDENTIAL_|HTTP_|TRANSPORT_|RESPONSE_)[A-Z0-9_]{1,100}$/.test(error.message)?error.message:'DIRECT_EXECUTION_UNKNOWN';
+ console.error(report.code);process.exitCode=78;
+}finally{
+ if(temp){const out=join(temp,'direct-p22');mkdirSync(out,{recursive:true,mode:0o700});writeFileSync(join(out,'P22_DIRECT.json'),JSON.stringify(report,null,2),{mode:0o600});}
+}

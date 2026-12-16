@@ -1,133 +1,84 @@
-name: Alchemist production deploy (manual)
+name: Alchemist P22 direct deploy (manual)
 on:
   workflow_dispatch:
     inputs:
       route:
-        description: Protected deployment route
+        description: Native GitHub -> ONREZA delivery or read-only SQL check
         type: choice
         options:
-          - gas7
-          - p22-first-install
-          - p22-preflight
+          - p22-direct
           - p22-sql-check
-        default: gas7
+        default: p22-direct
+      p22_sha:
+        description: Exact tested P22 candidate SHA (direct route)
+        type: string
+      previous_ref:
+        description: Exact current serving branch SHA, including a failed candidate
+        type: string
+      previous_live:
+        description: Exact currently LIVE P22 SHA
+        type: string
 permissions:
   contents: read
 concurrency:
   group: alchemist-production
   cancel-in-progress: false
 jobs:
-  deploy:
-    # Repository secret only. No environments/PR/fork/feature code receives it.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'luxhypnomaster/sulfi-hypnotherapy' && (inputs.route == 'gas7' || inputs.route == '')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: '22'
-      - run: node --test server/alchemist/test/*.test.mjs
-      - run: node scripts/alchemist/build.mjs "$RUNNER_TEMP/alchemist-static-source"
-      - name: Require complete verified source before loading deployment credentials
-        run: node -e 'if(require("./server/alchemist/deployment-readiness.json").fullSourceVerified!==true){console.error("FULL_SOURCE_NOT_VERIFIED");process.exit(78)}'
-      - name: Install pinned clasp without production credentials
-        run: npm install --prefix "$RUNNER_TEMP/clasp-tool" --ignore-scripts --no-audit --no-fund @google/clasp@3.4.1
-      - name: Owner-verified create-once push readback deployment and private bootstrap
-        env:
-          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
-          GAS7_MVP_DEPLOY_APPROVAL: ${{ secrets.GAS7_MVP_DEPLOY_APPROVAL }}
-          GAS7_ONREZA_READER_TOKEN: ${{ secrets.GAS7_ONREZA_READER_TOKEN }}
-          GOOGLE_WEB_CLIENT_ID: ${{ vars.SULFI_GOOGLE_WEB_CLIENT_ID }}
-        run: node scripts/alchemist/deploy.mjs
-      - name: Preserve restricted deployment evidence only
-        continue-on-error: true
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: alchemist-deployment-evidence-${{ github.sha }}
-          path: ${{ runner.temp }}/alchemist-evidence/*.json
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Remove transient OAuth credential
-        if: always()
-        run: rm -f "$RUNNER_TEMP/alchemist.clasprc.json"
-
-  p22-gateway:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'luxhypnomaster/sulfi-hypnotherapy' && inputs.route == 'p22-first-install'
+  p22-direct:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected == true && github.repository == 'luxhypnomaster/sulfi-hypnotherapy' && github.actor == 'luxhypnomaster' && github.triggering_actor == 'luxhypnomaster' && inputs.route == 'p22-direct'
     permissions:
       contents: write
-      actions: read
     runs-on: ubuntu-24.04
-    # Use the normal Actions job timeout; provider delivery is asynchronous.
+    timeout-minutes: 90
+    env:
+      P22_SOURCE_SHA: ${{ inputs.p22_sha }}
+      P22_PREVIOUS_REF: ${{ inputs.previous_ref }}
+      P22_PREVIOUS_LIVE: ${{ inputs.previous_live }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22'
-      - run: node --test server/alchemist/test/*.test.mjs
-      - run: npm install --prefix "$RUNNER_TEMP/clasp-tool" --ignore-scripts --no-audit --no-fund @google/clasp@3.4.1
-      - name: Protected P22 native AUTO gateway
+          node-version: '24.19.0'
+      - name: Validate exact candidate and delivery tests
+        run: |
+          node -e 'for(const k of ["P22_SOURCE_SHA","P22_PREVIOUS_REF","P22_PREVIOUS_LIVE"])if(!/^[a-f0-9]{40}$/.test(process.env[k]||""))process.exit(78)'
+          node --test server/alchemist/test/direct-p22-delivery.test.mjs
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.p22_sha }}
+          path: p22source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source hashes, ancestry and actual P22 tests
+        working-directory: p22source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$P22_SOURCE_SHA"
+          git merge-base --is-ancestor "$P22_PREVIOUS_REF" HEAD
+          node --input-type=module -e 'import {readFileSync} from "node:fs";import {createHash} from "node:crypto";import {execFileSync} from "node:child_process";const p=JSON.parse(readFileSync("SOURCE_PIN.json"));const files=execFileSync("git",["ls-files","-z"],{encoding:"utf8"}).split("\0").filter(x=>x&&x!=="SOURCE_PIN.json").sort();if(JSON.stringify(files)!==JSON.stringify(Object.keys(p.runtimeFiles).sort()))throw Error("SOURCE_INVENTORY");for(const f of files)if(createHash("sha256").update(readFileSync(f)).digest("hex")!==p.runtimeFiles[f])throw Error("SOURCE_HASH");'
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test onreza26/test/*.test.mjs
+          npm run build
+          (cd dist/onreza26/vendor/iam-attestation && sha256sum -c SHA256SUMS && ./jre/bin/java -version)
+          node --input-type=module -e 'import {packagedAttestationPaths,verifyPackagedAttestationPaths} from "./dist/onreza26/research/iam/attestation-runtime-paths.mjs";await verifyPackagedAttestationPaths(packagedAttestationPaths());'
+      - name: Install existing pinned SQL driver without credentials
+        run: npm install --prefix "$RUNNER_TEMP/p22-sql-tool" --ignore-scripts --no-audit --no-fund pg@8.23.1
+      - name: Direct P22 native AUTO, one nonforce promotion and actual READY
         env:
-          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
-          GAS7_GATEWAY_APPROVAL: ${{ secrets.GAS7_GATEWAY_APPROVAL }}
-          GAS7_MVP_DEPLOY_APPROVAL: ${{ secrets.GAS7_MVP_DEPLOY_APPROVAL }}
-          GAS7_ONREZA_READER_TOKEN: ${{ secrets.GAS7_ONREZA_READER_TOKEN }}
           P22_ONREZA_CONFIG_TOKEN: ${{ secrets.P22_ONREZA_CONFIG_TOKEN }}
-          GATEWAY_GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/alchemist/deployment-gateway-ci.mjs
-      - name: Preserve redacted evidence (not the durable journal)
+          P22_ONREZA_READER_TOKEN: ${{ secrets.GAS7_ONREZA_READER_TOKEN }}
+          DIRECT_GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/alchemist/direct-p22-delivery-ci.mjs
+      - name: Preserve redacted direct delivery result
         if: always()
-        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: p22-gateway-evidence-${{ github.sha }}
-          path: ${{ runner.temp }}/alchemist-evidence/P22_GATEWAY.json
+          name: p22-direct-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/direct-p22/P22_DIRECT.json
           if-no-files-found: ignore
           retention-days: 14
-      - name: Remove transient OAuth credential
-        if: always()
-        run: rm -f "$RUNNER_TEMP/alchemist.clasprc.json"
-
-  p22-preflight:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'luxhypnomaster/sulfi-hypnotherapy' && inputs.route == 'p22-preflight'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: '22'
-      - run: node --test server/alchemist/test/*.test.mjs
-      - run: npm install --prefix "$RUNNER_TEMP/clasp-tool" --ignore-scripts --no-audit --no-fund @google/clasp@3.4.1
-      - name: P22 read-only diagnostics (no deployment)
-        env:
-          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
-          GAS7_MVP_DEPLOY_APPROVAL: ${{ secrets.GAS7_MVP_DEPLOY_APPROVAL }}
-          GAS7_GATEWAY_APPROVAL: ${{ secrets.GAS7_GATEWAY_APPROVAL }}
-          GAS7_ONREZA_READER_TOKEN: ${{ secrets.GAS7_ONREZA_READER_TOKEN }}
-          P22_ONREZA_CONFIG_TOKEN: ${{ secrets.P22_ONREZA_CONFIG_TOKEN }}
-          GOOGLE_WEB_CLIENT_ID: ${{ vars.SULFI_GOOGLE_WEB_CLIENT_ID }}
-        run: node scripts/alchemist/p22-preflight-ci.mjs
-      - name: Preserve redacted diagnostic report
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: p22-preflight-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/alchemist-preflight/P22_PREFLIGHT.json
-          if-no-files-found: error
-          retention-days: 14
-      - name: Remove transient OAuth credential
-        if: always()
-        run: rm -f "$RUNNER_TEMP/alchemist-preflight.clasprc.json"
 
   p22-sql-check:
     # Separate read-only network route; no GAS7 or deployment credentials.
