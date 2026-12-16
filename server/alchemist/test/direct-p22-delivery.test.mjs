@@ -23,7 +23,7 @@ function fixture({busy=false,fail=false,sqlOk=true,refConflict=false,competingLi
   throw Error('UNEXPECTED_READ');
  };
  const git=async(method,p,body)=>{if(method==='PATCH'){assert.deepEqual(body,{sha:candidate,force:false});promotions++;head=candidate;}return {ref:'refs/heads/'+target.branch,object:{sha:head}};};
- const run=createDirectDelivery({candidate,previousRef:failedRef,previousLive:old,read,git,sqlCheck:async()=>sqlOk?{readOnly:true,databaseIdentity:'MATCH',transport:'TLS_VERIFIED',exclusiveAttachment:true,namespace:'EMPTY',otherClientSessions:0}:null,ready:async()=>({status:200,body:{status:'ready',profile:'iam-r1-direct',backup:'DEFERRED'}}),wait:async()=>{if(!fail)live=true;},attempts:2,probeOnly}).run;
+ const run=createDirectDelivery({candidate,previousRef:failedRef,previousLive:old,read,git,sqlCheck:async()=>sqlOk?{readOnly:true,databaseIdentity:'MATCH',transport:'TLS_VERIFIED',exclusiveAttachment:true,namespace:'EMPTY',otherClientSessions:0,databaseIdentityDigest:'a'.repeat(64)}:null,ready:async()=>({status:200,body:{status:'ready',profile:'iam-r1-direct',backup:'DEFERRED'}}),wait:async()=>{if(!fail)live=true;},attempts:2,probeOnly}).run;
  return {run,promotions:()=>promotions};
 }
 test('DIRECT promotes exactly once from failed ref, not previous LIVE, and observes real READY',async()=>{const f=fixture();assert.equal((await f.run()).state,'READY');assert.equal(f.promotions(),1);});
@@ -32,4 +32,4 @@ test('DIRECT failed native deployment is not replayed',async()=>{const f=fixture
 
 test('DIRECT refuses READY when previous writer remains active',async()=>{const f=fixture({competingLive:true});await assert.rejects(f.run(),/DIRECT_COMPETING_EXECUTOR/);assert.equal(f.promotions(),1);});
 
-test('DB proof only does not promote or report READY',async()=>{const f=fixture({probeOnly:true});assert.equal((await f.run()).state,'DB_PROOF_PASS');assert.equal(f.promotions(),0);});
+test('DB proof only does not promote or report READY',async()=>{const f=fixture({probeOnly:true});assert.deepEqual(await f.run(),{state:'DB_PROVIDER_PROOF_PASS',sqlNamespace:'EMPTY',databaseIdentityDigest:'a'.repeat(64)});assert.equal(f.promotions(),0);});

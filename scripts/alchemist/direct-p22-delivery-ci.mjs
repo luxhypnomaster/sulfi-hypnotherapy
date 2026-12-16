@@ -1,11 +1,11 @@
 import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
-import {mkdirSync,writeFileSync} from 'node:fs';
+import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {target,createReadTransport,inspectDatabase} from './p22-preflight.mjs';
 import {inspectStage1Sql} from './p22-sql-check.mjs';
 import {createDirectDelivery} from './direct-p22-delivery.mjs';
-import {proveScopedDatabase} from './direct-p22-db-proof.mjs';
+import {parseDirectDatabase,directDatabaseIdentityDigest} from './direct-db-binding.mjs';
 const e=process.env,temp=e.RUNNER_TEMP;
 const check=(v,c)=>{if(!v)throw Error(c);};
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
@@ -32,20 +32,29 @@ try{
  }
  const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
  const {Client}=createRequire(join(temp,'p22-sql-tool','package.json'))('pg');
- const historical=e.P22_HISTORICAL_DB_EVIDENCE;delete e.P22_HISTORICAL_DB_EVIDENCE;
- // Exact canonical digest used by the already verified protected readback.
- const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
- const digest=v=>createHash('sha256').update(canon(v)).digest('hex');
+ let expectedDigest=null;
+ if(!probeOnly){
+  const source=readFileSync(join(process.cwd(),'p22source/onreza26/core/direct-db-pin.mjs'),'utf8');
+  expectedDigest=/^export const expectedDatabaseIdentityDigest='([a-f0-9]{64})';$/m.exec(source)?.[1];
+  check(expectedDigest,'DIRECT_DB_RUNTIME_BINDING_REQUIRED');
+ }
  const sqlCheck=cfg=>inspectDatabase(read,'config',null,hash,async material=>{
-  const actual=await proveScopedDatabase(cfg,material,{historical,digest});
-  return inspectStage1Sql(actual,{makeClient:x=>new Client(x),hash,allowOccupied:true});
+  const provider=parseDirectDatabase(material.connectionUri);
+  check(provider.identity.database===cfg.database&&material.database===cfg.database,'DIRECT_DB_PROVIDER_IDENTITY_MISMATCH');
+  const databaseIdentityDigest=directDatabaseIdentityDigest(provider.identity);
+  if(cfg.databaseValue!==null&&cfg.databaseValue!==undefined&&cfg.databaseValue!==''){
+   check(directDatabaseIdentityDigest(parseDirectDatabase(cfg.databaseValue).identity)===databaseIdentityDigest,'DIRECT_DB_SCOPED_VALUE_MISMATCH');
+  }
+  if(!probeOnly)check(databaseIdentityDigest===expectedDigest,'DIRECT_DB_RUNTIME_BINDING_MISMATCH');
+  const sql=await inspectStage1Sql(material,{makeClient:x=>new Client(x),hash,allowOccupied:true});
+  return {...sql,databaseIdentityDigest};
  });
  async function ready(){
   const r=await fetch('https://protocol22-staging-protokol22.onreza.app/readyz',{method:'GET',headers:{'Cache-Control':'no-cache'},redirect:'error',signal:AbortSignal.timeout(15000)});
   const raw=await r.text();check(raw.length<=8192,'DIRECT_READY_RESPONSE');return {status:r.status,body:JSON.parse(raw)};
  }
  const result=await createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,probeOnly}).run();
- report={...report,...result};console.log(probeOnly?'DIRECT_DB_PROOF_PASS':'DIRECT_P22_READY');
+ report={...report,...result};console.log(probeOnly?'DIRECT_DB_PROVIDER_PROOF_PASS':'DIRECT_P22_READY');
 }catch(error){
  report.code=typeof error?.message==='string'&&/^(DIRECT_|SQL_|DATABASE_|CREDENTIAL_|HTTP_|TRANSPORT_|RESPONSE_)[A-Z0-9_]{1,100}$/.test(error.message)?error.message:'DIRECT_EXECUTION_UNKNOWN';
  console.error(report.code);process.exitCode=78;

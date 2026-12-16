@@ -1,7 +1,6 @@
 // DIRECT-P22 delivery: exact GitHub FF -> native ONREZA AUTO -> actual READY.
 // No GAS7 admission, effect, approval, workload, receipt or deployment journal.
 import {target} from './p22-preflight.mjs';
-import {canonicalConfigSnapshot} from './direct-p22-db-proof.mjs';
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
 const gen=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(x);
@@ -37,7 +36,7 @@ export function directConfig(v,sourceId){
  check(p?.version===1&&typeof p.database==='string'&&p.database.length>0&&typeof p.readerSubject==='string'&&p.readerSubject.length>0&&p.buildPolicy&&p.ratePolicies,'DIRECT_CONFIG_PROFILE');
  val('P22_GOOGLE_WEB_AUDIENCE');val('P22_DRIVE_CLIENT_ID');val('P22_DRIVE_PROBE_FOLDER_ID');
  check(map.has('P22_GOOGLE_OWNER_SUBJECTS'),'DIRECT_CONFIG_OWNER');
- return {database:p.database,databaseValue:db.value,databaseSnapshot:canonicalConfigSnapshot(v)};
+ return {database:p.database,databaseValue:db.value};
 }
 export function createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,attempts=180,probeOnly=false}){
  check([candidate,previousRef,previousLive].every(sha)&&candidate!==previousRef&&candidate!==previousLive,'DIRECT_SOURCE_PIN');
@@ -97,12 +96,12 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
   const config=directConfig(await read('config',configPath),sourceId);
   const sql=await sqlCheck(config);
   check(sql?.readOnly===true&&sql.databaseIdentity==='MATCH'&&sql.transport==='TLS_VERIFIED'&&sql.exclusiveAttachment===true&&
-   ['EMPTY','OCCUPIED'].includes(sql.namespace),'DIRECT_SQL_UNVERIFIED');
+   ['EMPTY','OCCUPIED'].includes(sql.namespace)&&/^[a-f0-9]{64}$/.test(sql.databaseIdentityDigest??''),'DIRECT_SQL_UNVERIFIED');
   // Empty database must have no other client sessions before first DDL.
   if(sql.namespace==='EMPTY')check(sql.otherClientSessions===0,'DIRECT_DB_WRITER_PRESENT');
   check(await refRead()===previousRef,'DIRECT_REF_CONFLICT');
   check(same(before,await serving()),'DIRECT_LIVE_CHANGED');
-  if(probeOnly===true)return {state:'DB_PROOF_PASS',sqlNamespace:sql.namespace};
+  if(probeOnly===true)return {state:'DB_PROVIDER_PROOF_PASS',sqlNamespace:sql.namespace,databaseIdentityDigest:sql.databaseIdentityDigest};
   const update=await git('PATCH','/git/refs/heads/'+target.branch,{sha:candidate,force:false});
   check(update?.ref===ref&&update.object?.sha===candidate&&await refRead()===candidate,'DIRECT_PROMOTE_UNKNOWN');
   // One FF only. Failed or uncertain native delivery is reported, not replayed.

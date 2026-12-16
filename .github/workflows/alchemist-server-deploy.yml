@@ -61,6 +61,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$P22_SOURCE_SHA"
           git merge-base --is-ancestor "$P22_PREVIOUS_REF" HEAD
+          cmp onreza26/core/direct-db-binding.mjs ../scripts/alchemist/direct-db-binding.mjs
+          grep -Eq "^export const expectedDatabaseIdentityDigest='[a-f0-9]{64}';$" onreza26/core/direct-db-pin.mjs
           node --input-type=module -e 'import {readFileSync} from "node:fs";import {createHash} from "node:crypto";import {execFileSync} from "node:child_process";const p=JSON.parse(readFileSync("SOURCE_PIN.json"));const files=execFileSync("git",["ls-files","-z"],{encoding:"utf8"}).split("\0").filter(x=>x&&x!=="SOURCE_PIN.json").sort();if(JSON.stringify(files)!==JSON.stringify(Object.keys(p.runtimeFiles).sort()))throw Error("SOURCE_INVENTORY");for(const f of files)if(createHash("sha256").update(readFileSync(f)).digest("hex")!==p.runtimeFiles[f])throw Error("SOURCE_HASH");'
           npm ci --ignore-scripts --no-audit --no-fund
           node --test onreza26/test/*.test.mjs
@@ -74,8 +76,6 @@ jobs:
           P22_ONREZA_CONFIG_TOKEN: ${{ secrets.P22_ONREZA_CONFIG_TOKEN }}
           P22_ONREZA_READER_TOKEN: ${{ secrets.GAS7_ONREZA_READER_TOKEN }}
           DIRECT_GITHUB_TOKEN: ${{ github.token }}
-          # Reuse only the prior protected factual readback; not a GAS7 approval.
-          P22_HISTORICAL_DB_EVIDENCE: ${{ secrets.GAS7_GATEWAY_APPROVAL }}
         run: node scripts/alchemist/direct-p22-delivery-ci.mjs
       - name: Preserve redacted direct delivery result
         if: always()
