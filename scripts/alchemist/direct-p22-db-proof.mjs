@@ -95,7 +95,7 @@ export function verifyHistoricalScopedDatabase(cfg,material,{historical,digest,n
  // be identical to the actual protected readback. Never trust a masked
  // row by itself. Expiry of the former deployment permission is irrelevant:
  // this is a factual prior measurement, not permission to run.
- check(Array.isArray(cfg.databaseSnapshot.rows)&&cfg.databaseSnapshot.rows.every(z=>typeof z.updatedAt==='string'&&z.updatedAt.length>0)&&
+ check(Array.isArray(cfg.databaseSnapshot.rows)&&cfg.databaseSnapshot.rows.some(z=>z.key===key&&z.isSecret===true&&typeof z.updatedAt==='string'&&z.updatedAt.length>0)&&
   digest(cfg.databaseSnapshot)===e.snapshotDigest,stale);
  return material.connectionUri;
 }
