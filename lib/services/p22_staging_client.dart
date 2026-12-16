@@ -119,7 +119,9 @@ class P22StagingClient implements CatalogSnapshotTransport {
   };
   final P22R1Credentials? r1Credentials;
   final Gas7PassiveClient? Function()? gas7Roles;
+  static const gas7AuthorityEnabled = bool.fromEnvironment('SULFI_GAS7_R1');
   Gas7PassiveClient _roleClient(){
+    if(!gas7AuthorityEnabled)throw AlchemistFailure.server(403,'GAS7_DISABLED');
     final gas=gas7Roles?.call();
     if(gas==null||!gas.allowed())throw AlchemistFailure.server(503,'GAS7_ROLE_BINDING_REQUIRED');
     return gas;
@@ -166,6 +168,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
   static const adminEnabled = bool.fromEnvironment('SULFI_P22_ADMIN_READ');
   static const adminV1Enabled = bool.fromEnvironment('SULFI_P22_ADMIN_V1');
   static const iamWritesEnabled = bool.fromEnvironment('SULFI_P22_ADMIN_IAM_WRITES') &&
+      (!r1Enabled || gas7AuthorityEnabled) &&
       String.fromEnvironment('SULFI_EDITION') != 'client';
   static const transferEnabled = bool.fromEnvironment(
     'SULFI_P22_PACKAGE_MEDIA',
@@ -705,7 +708,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
       decodeP22AdminOverview(await _authorized('admin/overview-v1', {}), _clock());
 
   Future<Map<String, dynamic>> adminDetail(P22AdminDetail detail, Map<String, dynamic> body) async {
-    final roleBinding=r1Enabled&&iamWritesEnabled&&detail==P22AdminDetail.lookup?_backupBinding():null;
+    final roleBinding=r1Enabled&&gas7AuthorityEnabled&&iamWritesEnabled&&detail==P22AdminDetail.lookup?_backupBinding():null;
     final result = await _authorized('admin/${detail.path}', body);
     if(roleBinding!=null)_check(roleBinding);
     if (result['source'] != 'authoritative-sql') {
@@ -738,11 +741,11 @@ class P22StagingClient implements CatalogSnapshotTransport {
   /// Current self-lookup through the same authenticated SQL path. Do not
   /// infer lead status from the app edition or a locally selected role.
   Future<P22IamAccount> iamActor() async {
-    if (!iamWritesEnabled) {
+    if (!iamWritesEnabled && !(r1Enabled && !gas7AuthorityEnabled)) {
       throw AlchemistFailure.server(403,'IAM_ROLE_DENIED');
     }
     final binding = _backupBinding();
-    if(r1Enabled){
+    if(r1Enabled&&gas7AuthorityEnabled){
       final current=await _readGas7Role(_roleClient(),binding,null);
       return P22IamAccount(current['actor'] as Map);
     }
@@ -787,7 +790,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
   }
 
   Future<Map<String,dynamic>> confirmStaff(P22IamAccount selected,String iid,String trust,String requestId) async {
-    if(!r1Enabled||!iamWritesEnabled||_r1Product!='MASTER'||!p22AdminId(iid)||!p22AdminId(requestId))throw const FormatException('STAFF_ACTION');
+    if(!r1Enabled||!gas7AuthorityEnabled||!iamWritesEnabled||_r1Product!='MASTER'||!p22AdminId(iid)||!p22AdminId(requestId))throw const FormatException('STAFF_ACTION');
     final binding=_backupBinding(),gas=_roleClient();
     final current=await _readGas7Role(gas,binding,selected.accountId);
     final actor=P22IamAccount(current['actor'] as Map),target=P22IamAccount(current['account'] as Map);
@@ -832,7 +835,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
     });
     _adminCommandBusy = true;
     try {
-      if(r1Enabled&&intent.command==P22AdminCommand.iamRole){
+      if(r1Enabled&&gas7AuthorityEnabled&&intent.command==P22AdminCommand.iamRole){
         return await _runGas7Role(intent,binding,key);
       }
       if (intent.command == P22AdminCommand.iamRole) {
@@ -981,7 +984,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
   }
 
   Future<Map<String,dynamic>> prepareReleaseArchive(String operationId,String commitSha) {
-    if(!r1Enabled||_r1Product!='MASTER'||!const bool.fromEnvironment('SULFI_GAS7_RELEASE_UPDATE'))
+    if(!r1Enabled||!gas7AuthorityEnabled||_r1Product!='MASTER'||!const bool.fromEnvironment('SULFI_GAS7_RELEASE_UPDATE'))
       throw const FormatException('GAS7_RELEASE_PREPARATION_DISABLED');
     return _authorized('admin/release-prepare',{'operationId':operationId,'commitSha':commitSha},retry401:false);
   }
