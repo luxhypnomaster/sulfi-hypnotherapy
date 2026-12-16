@@ -48,6 +48,16 @@ jobs:
       MASTER_DEFINES: ${{ inputs.master_defines }}
       CLIENT_DEFINES: ${{ inputs.client_defines }}
     steps:
+      - name: Require actual DIRECT P22 readiness before APK build
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request
+          url = 'https://protocol22-staging-protokol22.onreza.app/readyz'
+          with urllib.request.urlopen(url, timeout=15) as response:
+              assert response.status == 200 and response.geturl() == url, 'DIRECT_P22_NOT_READY'
+              data = json.loads(response.read(8192))
+          assert data.get('status') == 'ready' and data.get('profile') == 'iam-r1-direct' and data.get('backup') == 'DEFERRED', 'DIRECT_P22_NOT_READY'
+          PY
       - name: Validate release coordinates
         run: |
           python3 - <<'PY'

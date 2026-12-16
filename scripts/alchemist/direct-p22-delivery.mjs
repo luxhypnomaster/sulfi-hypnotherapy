@@ -111,6 +111,9 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
    check(current.every(r=>!busy.has(r.status)||r.commitSha===candidate),'DIRECT_COMPETING_EXECUTOR');
    const observed=await serving();
    if(observed.commitSha===candidate&&observed.converged&&BigInt(observed.generation)>BigInt(before.generation)){
+    const active=current.filter(r=>r.isActive);
+    check(active.length===1&&active[0].id===observed.deploymentId&&active[0].commitSha===candidate,'DIRECT_COMPETING_EXECUTOR');
+    check(await refRead()===candidate,'DIRECT_REF_CONFLICT');
     const r=await ready();
     if(r?.status===200&&r.body?.status==='ready'&&r.body?.profile==='iam-r1-direct'&&r.body?.backup==='DEFERRED')
      return {state:'READY',sourceSha:candidate,deploymentId:observed.deploymentId,generation:observed.generation,sqlNamespace:sql.namespace};
