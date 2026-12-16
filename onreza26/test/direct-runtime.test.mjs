@@ -9,8 +9,8 @@ const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==='object'?Object.fro
 const digest=v=>createHash('sha256').update(JSON.stringify(stable(v))).digest('hex');
 const owner={role:'OWNER',subject:'owner',blocked:false};
 const head={scope:'s',epoch:'e',sequence:1,digest:'a'.repeat(64),operationId:'genesis'};
-function fixture({occupied=false,mode='QUARANTINED',bad=false,docsDown=false}={}){
- let state={revision:'0',recovery_status:mode},rows=new Map(),ddl=0,available=!docsDown;
+function fixture({occupied=false,mode='QUARANTINED',bad=false,docsDown=false,updateFails=false}={}){
+ let state={revision:'0',recovery_status:mode},rows=new Map(),ddl=0,updates=0,available=!docsDown;
  const copy=v=>JSON.parse(JSON.stringify(v));
  const schema=b=>({version:1,...b,migrations:['pinned']});
  const c={async query(sql,args=[]){
@@ -35,10 +35,10 @@ function fixture({occupied=false,mode='QUARANTINED',bad=false,docsDown=false}={}
   createDirectAuthority:({acceptHead})=>({withCurrent:async(_p,f)=>{const s=await reader.readCurrent();await acceptHead(s.head,s.record.previous);return f();}}),
   createStrictIamHandler:()=>()=>{},assertR1Inventory:async()=>{if(bad)throw Error('BAD_INVENTORY');},
   emptyGreenfieldNamespace:async()=>!occupied,greenfieldReceipt:schema,assertVirginTarget:async()=>{if(bad)throw Error('NOT_VIRGIN');},
-  assertGreenfieldTriggers:async()=>{}};
+  assertGreenfieldTriggers:async()=>{},advanceDirectSchema:async()=>{updates++;if(updateFails)throw Error('UPDATE_FAIL');}};
  const create=Function(...Object.keys(deps),source+'\nreturn createDirectP22Runtime;')(...Object.values(deps));
  const make=()=>create({P22_ENVIRONMENT:'staging',P22_BACKUP:'disabled',P22_GOOGLE_OWNER_SUBJECTS:'["owner"]'},{pool:{},expectedDatabase:'db',authorityConfig:{documentId:'1CoUcj9w8ckWN7CvphAKUH0Zi-PTUhk7G7zoyQuH0jN4',scope:'s',epoch:'e',targetRef:'t'},runtime:{}});
- return {make,ddl:()=>ddl,state:()=>state.recovery_status,offline:()=>{available=false;}};
+ return {make,ddl:()=>ddl,updates:()=>updates,state:()=>state.recovery_status,offline:()=>{available=false;}};
 }
 test('DIRECT empty DB migrates once and restarts without GAS7',async()=>{
  const f=fixture(),a=f.make();assert.equal(await a.readiness(),false);
@@ -52,5 +52,18 @@ test('DIRECT adopts only known virgin committed schema, never repeats DDL',async
 test('DIRECT does not reopen unknown READY or corrupt occupied schema',async()=>{
  for(const opts of [{occupied:true,mode:'READY'},{occupied:true,bad:true},{docsDown:true}]){
   const f=fixture(opts),a=f.make();await assert.rejects(a.admit());assert.equal(f.ddl(),0);assert.equal(await a.readiness(),false);
+ }
+});
+
+test('DIRECT schema update failure does not admit or commit the initial READY state',async()=>{
+ const f=fixture({occupied:true,updateFails:true}),a=f.make();
+ await assert.rejects(a.admit(),/UPDATE_FAIL/);
+ assert.equal(f.updates(),1);
+ assert.equal(f.state(),'QUARANTINED');
+ assert.equal(await a.readiness(),false);
+});
+test('DIRECT does not invoke schema update before authority and initial proof checks',async()=>{
+ for(const opts of [{occupied:true,mode:'READY'},{occupied:true,bad:true},{docsDown:true}]){
+  const f=fixture(opts),a=f.make();await assert.rejects(a.admit());assert.equal(f.updates(),0);
  }
 });

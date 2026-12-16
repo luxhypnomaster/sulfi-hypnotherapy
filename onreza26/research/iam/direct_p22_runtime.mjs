@@ -11,6 +11,7 @@ import {createGas7R1Bindings} from './gas7_r1_bindings.mjs';
 import {createDirectAuthority,checkDirectHead} from './direct_authority.mjs';
 import {createStrictIamHandler} from './strict_runtime.mjs';
 import {assertR1Inventory} from './p22_iam_candidate.mjs';
+import {advanceDirectSchema} from './direct_schema_updates.mjs';
 import {emptyGreenfieldNamespace,greenfieldReceipt,assertVirginTarget,assertGreenfieldTriggers} from './greenfield_target.mjs';
 const key='iam:direct-registry:v1',schemaKey='iam:greenfield-schema:v1';
 const err=code=>{throw Error(code);};
@@ -100,6 +101,7 @@ export function createDirectP22Runtime(env,{pool,expectedDatabase,authorityConfi
     // Only a previously admitted DIRECT database may resume automatically.
     const prior=floor(rows);if(checkDirectHead(prior.head,snapshot.head,snapshot.record.previous))await save(c,snapshot.head,false);
    }else err('IAM_DIRECT_DB_STATE');
+   await advanceDirectSchema(c,receipt);
   });
   admitted=true;
  }
