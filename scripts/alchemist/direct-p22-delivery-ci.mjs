@@ -24,7 +24,7 @@ try{
  const read=createReadTransport({fetcher:fetch,credentials:{reader,config},wait:n=>new Promise(r=>setTimeout(r,n*1000)),timeoutSignal:n=>AbortSignal.timeout(n)});
  const path='/git/ref/heads/'+target.branch,update='/git/refs/heads/'+target.branch;
  async function git(method,p,body){
-  check(method==='GET'&&p===path||method==='PATCH'&&p===update&&body?.sha===candidate&&body?.force===false,'DIRECT_GIT_TARGET');
+  check(method==='GET'&&p===path||!probeOnly&&method==='PATCH'&&p===update&&body?.sha===candidate&&body?.force===false,'DIRECT_GIT_TARGET');
   const r=await fetch('https://api.github.com/repos/luxhypnomaster/sulfi-hypnotherapy'+p,{method,headers:{Authorization:'Bearer '+gh,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'},
    ...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:'error',signal:AbortSignal.timeout(20000)});
   check(r.status===200,'DIRECT_GIT_READ_OR_WRITE_FAILED');
