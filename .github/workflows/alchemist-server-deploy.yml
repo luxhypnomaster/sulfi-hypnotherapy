@@ -203,6 +203,17 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           node --test onreza26/test/*.test.mjs
           npm run build
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 0421b3aeae771080f92d4d222f8fe80c1fa1be8d
+          path: p22installer
+          persist-credentials: false
+      - name: Native installer delivery regression (mocked ports only)
+        working-directory: p22installer
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "0421b3aeae771080f92d4d222f8fe80c1fa1be8d"
+          node --test server/alchemist/test/direct-p22-delivery.test.mjs server/alchemist/test/direct-db-binding.test.mjs server/alchemist/test/p22-sql-check.test.mjs
       - name: Test DIRECT V1 to V2 on disposable PostgreSQL 17
         run: |
           set -euo pipefail
