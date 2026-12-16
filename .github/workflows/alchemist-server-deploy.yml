@@ -8,6 +8,7 @@ on:
         options:
           - p22-direct
           - p22-db-proof
+          - p22-transition-test
           - p22-sql-check
         default: p22-direct
       p22_sha:
@@ -111,6 +112,54 @@ jobs:
           name: p22-direct-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/direct-p22/P22_DIRECT.json
           if-no-files-found: ignore
+          retention-days: 14
+
+  p22-transition-test:
+    # Only a disposable, loopback PostgreSQL fixture. No ONREZA or GitHub write credentials.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected == true && github.repository == 'luxhypnomaster/sulfi-hypnotherapy' && github.actor == 'luxhypnomaster' && github.triggering_actor == 'luxhypnomaster' && inputs.route == 'p22-transition-test'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.19.0'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7e983d2a91658eb027dbcaf857db7b4020b85a25
+          path: p22source
+          persist-credentials: false
+      - name: Verify exact P22 source and install pinned dependencies
+        working-directory: p22source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "7e983d2a91658eb027dbcaf857db7b4020b85a25"
+          node --input-type=module -e 'import {readFileSync} from "node:fs";import {createHash} from "node:crypto";import {execFileSync} from "node:child_process";const p=JSON.parse(readFileSync("SOURCE_PIN.json"));const files=execFileSync("git",["ls-files","-z"],{encoding:"utf8"}).split("\0").filter(x=>x&&x!=="SOURCE_PIN.json").sort();if(JSON.stringify(files)!==JSON.stringify(Object.keys(p.runtimeFiles).sort()))throw Error("SOURCE_INVENTORY");for(const f of files)if(createHash("sha256").update(readFileSync(f)).digest("hex")!==p.runtimeFiles[f])throw Error("SOURCE_HASH");'
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run populated legacy-to-DIRECT transition on disposable PostgreSQL 17
+        run: |
+          set -euo pipefail
+          name="p22-transition-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run --rm -d --name "$name" -e POSTGRES_PASSWORD=p22_fixture_only -e POSTGRES_DB=p22_fixture_transition -p 127.0.0.1::5432 postgres:17 >/dev/null
+          for i in $(seq 1 30); do
+            if docker exec "$name" pg_isready -h 127.0.0.1 -U postgres -d p22_fixture_transition >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$name" psql -U postgres -d p22_fixture_transition -v ON_ERROR_STOP=1 -c 'CREATE DATABASE p22_fixture_reference' >/dev/null
+          port=$(docker port "$name" 5432/tcp | sed -n 's/^127\.0\.0\.1://p')
+          P22_FIXTURE_PORT="$port" node scripts/alchemist/p22-transition-pg17.mjs
+      - name: Preserve fixture-only test result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: p22-transition-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/p22-transition/RESULT.json
+          if-no-files-found: warn
           retention-days: 14
 
   p22-sql-check:
