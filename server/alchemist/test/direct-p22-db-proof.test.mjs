@@ -26,34 +26,8 @@ test('masked value uses exact desired EXEC scope and actual URI for SQL probe',a
 });
 test('unavailable materialization is not a mismatch or success',async()=>{
  for(const status of [401,403,404,429,503]){
-  await assert.rejects(proveScopedDatabase(cfg,material,fixture({status})),new RegExp('^Error: DIRECT_DB_SCOPED_RESOLVE_HTTP_'+status+'
- await assert.rejects(proveScopedDatabase(cfg,material,{materialize:async()=>{throw Error('sensitive fixture')}}),/^Error: DIRECT_DB_SCOPED_VALUE_UNAVAILABLE$/);
-});
-test('wrong scope, generation, source or snapshot cannot authorize DB access',async()=>{
- for(const change of [{serviceId:scope.sourceId},{productEnvironmentId:scope.sourceId},{workspaceBindingGeneration:'8'},{sourceId:target.serviceId},{sourceRef:'other'}])await assert.rejects(proveScopedDatabase(cfg,material,fixture({change})),/DIRECT_DB_SCOPED_CONTEXT_CONFLICT/);
- await assert.rejects(proveScopedDatabase(cfg,material,fixture({snapshotChange:{source:'DEPLOYMENT'}})),/DIRECT_DB_SCOPED_CONTEXT_CONFLICT/);
-});
-test('actual mismatch distinguishes host, port, db, credentials and security options',async()=>{
- for(const value of [uri.replace('db.example','else.example'),uri.replace(':5432',':5433'),uri.replace('/db?','/other?'),uri.replace('test:','other:'),uri.replace('p%40ss','other'),uri.replace('require','verify-full'),uri.replace('&connection_limit=5','')])await assert.rejects(proveScopedDatabase(cfg,material,fixture({value})),/DIRECT_DB_SCOPED_VALUE_MISMATCH/);
-});
-test('unsafe, malformed or unsupported actual URI is refused without printing it',async()=>{
- for(const value of [uri.replace('require','disable'),uri+'&sslmode=require',uri+'&options=bad','*****','postgres://test:bad@db.example/db#secret'])await assert.rejects(proveScopedDatabase(cfg,material,fixture({value})),/^Error: DIRECT_DB_SCOPED_VALUE_INVALID$/);
-});
-));
-  await assert.rejects(proveScopedDatabase(cfg,material,fixture({materializeStatus:status})),new RegExp('^Error: DIRECT_DB_SCOPED_MATERIALIZE_HTTP_'+status+'
- await assert.rejects(proveScopedDatabase(cfg,material,{materialize:async()=>{throw Error('sensitive fixture')}}),/^Error: DIRECT_DB_SCOPED_VALUE_UNAVAILABLE$/);
-});
-test('wrong scope, generation, source or snapshot cannot authorize DB access',async()=>{
- for(const change of [{serviceId:scope.sourceId},{productEnvironmentId:scope.sourceId},{workspaceBindingGeneration:'8'},{sourceId:target.serviceId},{sourceRef:'other'}])await assert.rejects(proveScopedDatabase(cfg,material,fixture({change})),/DIRECT_DB_SCOPED_CONTEXT_CONFLICT/);
- await assert.rejects(proveScopedDatabase(cfg,material,fixture({snapshotChange:{source:'DEPLOYMENT'}})),/DIRECT_DB_SCOPED_CONTEXT_CONFLICT/);
-});
-test('actual mismatch distinguishes host, port, db, credentials and security options',async()=>{
- for(const value of [uri.replace('db.example','else.example'),uri.replace(':5432',':5433'),uri.replace('/db?','/other?'),uri.replace('test:','other:'),uri.replace('p%40ss','other'),uri.replace('require','verify-full'),uri.replace('&connection_limit=5','')])await assert.rejects(proveScopedDatabase(cfg,material,fixture({value})),/DIRECT_DB_SCOPED_VALUE_MISMATCH/);
-});
-test('unsafe, malformed or unsupported actual URI is refused without printing it',async()=>{
- for(const value of [uri.replace('require','disable'),uri+'&sslmode=require',uri+'&options=bad','*****','postgres://test:bad@db.example/db#secret'])await assert.rejects(proveScopedDatabase(cfg,material,fixture({value})),/^Error: DIRECT_DB_SCOPED_VALUE_INVALID$/);
-});
-));
+  await assert.rejects(proveScopedDatabase(cfg,material,fixture({status})),new RegExp('^Error: DIRECT_DB_SCOPED_RESOLVE_HTTP_'+status+'$'));
+  await assert.rejects(proveScopedDatabase(cfg,material,fixture({materializeStatus:status})),new RegExp('^Error: DIRECT_DB_SCOPED_MATERIALIZE_HTTP_'+status+'$'));
  }
  for(const opts of [{value:''},{secretKeys:[]}])await assert.rejects(proveScopedDatabase(cfg,material,fixture(opts)),/^Error: DIRECT_DB_SCOPED_MATERIALIZE_SECRET_MISSING$/);
  await assert.rejects(proveScopedDatabase(cfg,material,{materialize:async()=>{throw Error('sensitive fixture')}}),/^Error: DIRECT_DB_SCOPED_VALUE_UNAVAILABLE$/);
