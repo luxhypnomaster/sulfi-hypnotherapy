@@ -208,7 +208,8 @@ export async function start(env=process.env,{mvpBindings=null,onStartupPhase=()=
   const pool=new Pool(binding.options);
   try{
    onStartupPhase('R1_DB_PROOF');
-   await verifyDirectSql(pool,binding.identity);
+   const dbProof=await verifyDirectSql(pool,binding.identity);
+   console.info('DIRECT_DB_BACKEND_TLS_'+dbProof.backendTls);
    // The ordinary compute entry uses protected deployment configuration.
    // Explicit internal bindings remain available to the controlled executor.
    onStartupPhase('R1_BINDINGS');
