@@ -18,13 +18,24 @@ test('runtime rejects missing binding and endpoint or user drift before opening 
 test('runtime rejects unsafe and ambiguous URI options',()=>{
  for(const changed of [uri.replace('require','disable'),uri+'&sslmode=require',uri+'&options=bad','not-a-uri'])assert.throws(()=>verifyDirectDatabase(changed,raw),/^Error: DIRECT_DB_RUNTIME_URI_INVALID$/);
 });
-function pool(row){const calls=[];return {calls,connect:async()=>({query:async sql=>{calls.push(sql);return {rows:[row]};},release:broken=>calls.push(broken?'destroy':'release')})};}
+function pool(row,{encrypted=true,authorized=true,subjectaltname='DNS:db.example'}={}){const calls=[];return {calls,connect:async()=>({connection:{stream:{encrypted,authorized,getPeerCertificate:()=>({subjectaltname})}},query:async sql=>{calls.push(sql);return {rows:[row]};},release:broken=>calls.push(broken?'destroy':'release')})};}
 const actual={database:'db',role:'test',login:'test',readonly:'on',tls:true};
 test('SQL proof performs only read-only transaction and closes it before admission',async()=>{
  const p=pool(actual);await verifyDirectSql(p,identity);assert.match(p.calls[0],/^BEGIN .* READ ONLY$/);assert.match(p.calls[1],/^SELECT /);assert.deepEqual(p.calls.slice(2),['ROLLBACK','release']);
 });
-test('incorrect SQL role, database or TLS closes transaction and prevents admission',async()=>{
- for(const change of [{database:'other'},{role:'other'},{login:'other'},{readonly:'off'},{tls:false},{tls:null}]){
+test('incorrect SQL role or database closes transaction and prevents admission',async()=>{
+ for(const change of [{database:'other'},{role:'other'},{login:'other'},{readonly:'off'}]){
   const p=pool({...actual,...change});await assert.rejects(verifyDirectSql(p,identity),/DIRECT_DB_RUNTIME_SQL_IDENTITY/);assert.deepEqual(p.calls.slice(2),['ROLLBACK','release']);
+ }
+});
+
+test('provider endpoint TLS must be encrypted, trusted and match the pinned host',async()=>{
+ for(const opts of [{encrypted:false},{authorized:false},{subjectaltname:'DNS:wrong.example'}]){
+  const p=pool(actual,opts);await assert.rejects(verifyDirectSql(p,identity),/DIRECT_DB_RUNTIME_ENDPOINT_TLS/);assert.deepEqual(p.calls,['destroy']);
+ }
+});
+test('backend TLS is diagnostic only after endpoint TLS and SQL identity are verified',async()=>{
+ for(const [tls,backendTls] of [[true,'MATCH'],[false,'FALSE'],[null,'NULL'],[undefined,'UNKNOWN']]){
+  const p=pool({...actual,tls});assert.deepEqual(await verifyDirectSql(p,identity),{backendTls});assert.deepEqual(p.calls.slice(2),['ROLLBACK','release']);
  }
 });

@@ -95,13 +95,13 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
   check(!rows.some(r=>r.commitSha===candidate),'DIRECT_CANDIDATE_ALREADY_ATTEMPTED');
   const config=directConfig(await read('config',configPath),sourceId);
   const sql=await sqlCheck(config);
-  check(sql?.readOnly===true&&sql.databaseIdentity==='MATCH'&&sql.transport==='TLS_VERIFIED'&&sql.exclusiveAttachment===true&&
+  check(sql?.readOnly===true&&sql.databaseIdentity==='MATCH'&&sql.transport==='TLS_VERIFIED'&&['MATCH','FALSE','NULL','UNKNOWN'].includes(sql.backendTls)&&sql.exclusiveAttachment===true&&
    ['EMPTY','OCCUPIED'].includes(sql.namespace)&&/^[a-f0-9]{64}$/.test(sql.databaseIdentityDigest??''),'DIRECT_SQL_UNVERIFIED');
   // Empty database must have no other client sessions before first DDL.
   if(sql.namespace==='EMPTY')check(sql.otherClientSessions===0,'DIRECT_DB_WRITER_PRESENT');
   check(await refRead()===previousRef,'DIRECT_REF_CONFLICT');
   check(same(before,await serving()),'DIRECT_LIVE_CHANGED');
-  if(probeOnly===true)return {state:'DB_PROVIDER_PROOF_PASS',sqlNamespace:sql.namespace,databaseIdentityDigest:sql.databaseIdentityDigest};
+  if(probeOnly===true)return {state:'DB_PROVIDER_PROOF_PASS',sqlNamespace:sql.namespace,databaseIdentityDigest:sql.databaseIdentityDigest,backendTls:sql.backendTls};
   const update=await git('PATCH','/git/refs/heads/'+target.branch,{sha:candidate,force:false});
   check(update?.ref===ref&&update.object?.sha===candidate&&await refRead()===candidate,'DIRECT_PROMOTE_UNKNOWN');
   // One FF only. Failed or uncertain native delivery is reported, not replayed.
@@ -117,7 +117,7 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
     check(await refRead()===candidate,'DIRECT_REF_CONFLICT');
     const r=await ready();
     if(r?.status===200&&r.body?.status==='ready'&&r.body?.profile==='iam-r1-direct'&&r.body?.backup==='DEFERRED')
-     return {state:'READY',sourceSha:candidate,deploymentId:observed.deploymentId,generation:observed.generation,sqlNamespace:sql.namespace};
+     return {state:'READY',sourceSha:candidate,deploymentId:observed.deploymentId,generation:observed.generation,sqlNamespace:sql.namespace,backendTls:sql.backendTls};
     check(r?.status===503&&r.body?.status==='not_ready','DIRECT_READINESS_UNCONFIRMED');
    }else check(observed.commitSha===previousLive||observed.commitSha===candidate,'DIRECT_UNEXPECTED_LIVE');
   }

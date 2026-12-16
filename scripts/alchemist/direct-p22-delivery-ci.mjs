@@ -46,7 +46,7 @@ try{
    check(directDatabaseIdentityDigest(parseDirectDatabase(cfg.databaseValue).identity)===databaseIdentityDigest,'DIRECT_DB_SCOPED_VALUE_MISMATCH');
   }
   if(!probeOnly)check(databaseIdentityDigest===expectedDigest,'DIRECT_DB_RUNTIME_BINDING_MISMATCH');
-  const sql=await inspectStage1Sql(material,{makeClient:x=>new Client(x),hash,allowOccupied:true});
+  const sql=await inspectStage1Sql(material,{makeClient:x=>new Client(x),hash,allowOccupied:true,allowBackendTlsTermination:true});
   return {...sql,databaseIdentityDigest};
  });
  async function ready(){
