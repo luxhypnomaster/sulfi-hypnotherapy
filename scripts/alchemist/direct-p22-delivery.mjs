@@ -76,7 +76,7 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
      (terminal.has(r.status)||busy.has(r.status)),'DIRECT_INVENTORY_UNKNOWN');seen.add(r.id);
     // Inspect only current or candidate-related rows. Historical terminal
     // unreferenced rows cannot authorize a writer.
-    if(!busy.has(r.status)&&!r.isActive&&r.commitSha!==candidate)continue;
+    if(!busy.has(r.status)&&!r.isActive&&r.commitSha!==candidate&&r.commitSha!==previousRef)continue;
     const d=await read('reader',deploymentPath(r.id));
     check(d?.id===r.id&&d.projectId===target.projectId&&uuid(d.environmentId)&&uuid(d.serviceId)&&d.isPreview===false&&
      d.status===r.status&&d.isActive===r.isActive&&d.commitSha===r.commitSha,'DIRECT_INVENTORY_CHANGED');
@@ -116,8 +116,17 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
  async function run(){
   if(failedAudit)return audit();
   const sourceId=await source(),before=await serving();
-  check(before.commitSha===previousLive&&(before.converged||['FAILED','CANCELLED'].includes(before.phase)),'DIRECT_PREVIOUS_LIVE_CONFLICT');
+  check(before.commitSha===previousLive,'DIRECT_PREVIOUS_LIVE_CONFLICT');
   const rows=await inventory();
+  // FINISHED alone is not proof of convergence or of the preceding failure.
+  // Distinguish the exact failed branch predecessor from the actual LIVE.
+  const failedPredecessor=(observed,inventoryRows)=>{
+   const prior=inventoryRows.filter(r=>r.commitSha===previousRef);
+   return observed.phase==='FINISHED'&&previousRef!==previousLive&&
+    prior.length===1&&prior.every(r=>!r.isActive&&['FAILED','CANCELLED'].includes(r.status));
+  };
+  const settled=before.converged||['FAILED','CANCELLED'].includes(before.phase);
+  check(settled||failedPredecessor(before,rows),'DIRECT_PREVIOUS_LIVE_CONFLICT');
   check(rows.every(r=>!busy.has(r.status)&&(!r.isActive||r.id===before.deploymentId)),'DIRECT_COMPETING_EXECUTOR');
   check(!rows.some(r=>r.commitSha===candidate),'DIRECT_CANDIDATE_ALREADY_ATTEMPTED');
   const config=directConfig(await read('config',configPath),sourceId);
@@ -128,6 +137,11 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
   if(sql.namespace==='EMPTY')check(sql.otherClientSessions===0,'DIRECT_DB_WRITER_PRESENT');
   check(await refRead()===previousRef,'DIRECT_REF_CONFLICT');
   check(same(before,await serving()),'DIRECT_LIVE_CHANGED');
+  if(!settled){
+   const current=await inventory();
+   check(failedPredecessor(before,current)&&current.every(r=>!busy.has(r.status)&&(!r.isActive||r.id===before.deploymentId)),'DIRECT_PREVIOUS_LIVE_CONFLICT');
+   check(same(before,await serving())&&await refRead()===previousRef,'DIRECT_LIVE_CHANGED');
+  }
   if(probeOnly===true)return {state:'DB_PROVIDER_PROOF_PASS',sqlNamespace:sql.namespace,databaseIdentityDigest:sql.databaseIdentityDigest,backendTls:sql.backendTls};
   const update=await git('PATCH','/git/refs/heads/'+target.branch,{sha:candidate,force:false});
   check(update?.ref===ref&&update.object?.sha===candidate&&await refRead()===candidate,'DIRECT_PROMOTE_UNKNOWN');
