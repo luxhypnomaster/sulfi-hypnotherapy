@@ -2,11 +2,13 @@ import {readFileSync} from 'node:fs';
 import {verifyDirectDatabase,verifyEndpointTls} from './direct-db-binding.mjs';
 
 export function checkCleanInstallPins({probeOnly,candidate,previousRef,previousLive}){
- if(probeOnly || candidate!=='89be80b0b5f49080d9c29880ba19eafd6434a719' ||
-  previousRef!=='7e983d2a91658eb027dbcaf857db7b4020b85a25' ||
-  previousLive!=='e7715b77fb4003cf61632aeee0221d94288449b6'){
-  throw Error('DIRECT_CLEAN_PINS');
+ if(!probeOnly && previousLive==='e7715b77fb4003cf61632aeee0221d94288449b6'){
+  if(candidate==='89be80b0b5f49080d9c29880ba19eafd6434a719' &&
+     previousRef==='7e983d2a91658eb027dbcaf857db7b4020b85a25')return 'prepare';
+  if(candidate==='2968f95c82d24e4c6c4e6b2b60bbbc21deb5f182' &&
+     previousRef==='89be80b0b5f49080d9c29880ba19eafd6434a719')return 'prepared';
  }
+ throw Error('DIRECT_CLEAN_PINS');
 }
 
 const closedWindowUrl='https://protocol22-staging-protokol22.onreza.app/_staging/catalog/sql-head';
