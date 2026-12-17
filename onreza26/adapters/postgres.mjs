@@ -32,6 +32,19 @@ export class PostgresRepository {
    await client.query('SELECT pg_advisory_xact_lock(2726001)');
    if(nativeReceipt!==null&&!await emptyGreenfieldNamespace(client))fail('IAM_GREENFIELD_NOT_VIRGIN');
    for (const migration of sql) await client.query(migration);
+   if(nativeReceipt!==null){
+    // Migration 001 has a database-wide trigger name check. After a clean
+    // namespace preparation, the retired table may still carry that name.
+    await client.query(`DO $$
+    BEGIN
+     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+        WHERE tgrelid='p22_stage26.snapshots'::regclass
+        AND tgname='p22_stage26_immutable') THEN
+      CREATE TRIGGER p22_stage26_immutable BEFORE UPDATE OR DELETE ON p22_stage26.snapshots
+       FOR EACH ROW EXECUTE FUNCTION p22_stage26.prevent_snapshot_mutation();
+     END IF;
+    END $$`);
+   }
    if (adminV1) await client.query(`INSERT INTO p22_stage26.admin_tracking VALUES('client:public',$1)
     ON CONFLICT DO NOTHING`,[this.clock()*1000]);
    const observed=await probeSchema(client,profile);

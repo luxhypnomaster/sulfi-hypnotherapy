@@ -35,7 +35,7 @@
     "onreza26/adapters/kv.mjs": "7054750327354218412df0d282b03127d581cde6ec4c66aad11f86cd51b7571c",
     "onreza26/adapters/package_admission.mjs": "3fb500019d4b349556134de81744f9f42f0aeda2c04b2cab969c63c3e873ead1",
     "onreza26/adapters/package_media.mjs": "ddcba8ad40bafa9c0458e0fb7720e6962541b6d5df06da42942acc56d8dd6461",
-    "onreza26/adapters/postgres.mjs": "7e547c49eea632295c4ed4935fb8863c0d2ab2a6635702950d37ad1a37b537c9",
+    "onreza26/adapters/postgres.mjs": "04bdfb068db4987a39afd3fab5ff02599007f766c2bbf0a639a2a58e9754c258",
     "onreza26/adapters/staging_admin.mjs": "37d7c2f1b46484cf192736ff8a7cbcae216cea59770846ce35d3742d74d9c8d7",
     "onreza26/adapters/staging_target26.mjs": "3051fcb2456e880a61b96437b69714cda409ab372796e0c91dc4fdeea00c2c7b",
     "onreza26/adapters/versioned_head.mjs": "d6e7f41142fe1e3dfd57c92207e8bbc55697b11f19062bc39a1bf726193549d3",
