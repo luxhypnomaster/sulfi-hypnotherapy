@@ -40,7 +40,7 @@ export function directConfig(v,sourceId,{auditOnly=false}={}){
  check(map.has('P22_GOOGLE_OWNER_SUBJECTS'),'DIRECT_CONFIG_OWNER');}
  return {database:p.database,databaseValue:db.value,profileBinding:{database:p.database,scope:p.scope,epoch:p.epoch,targetRef:p.targetRef}};
 }
-export function createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,attempts=180,probeOnly=false,prepareClean=null,restoreVault=null}){
+export function createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,attempts=180,probeOnly=false,prepareClean=null,restoreVault=null,usePreparedSchema=false}){
  const failedAudit=probeOnly===true&&candidate===previousRef;
  check([candidate,previousRef,previousLive].every(sha)&&(candidate!==previousRef||failedAudit)&&candidate!==previousLive,'DIRECT_SOURCE_PIN');
  check([read,git,sqlCheck,ready,wait].every(f=>typeof f==='function'),'DIRECT_PORT_REQUIRED');
@@ -143,6 +143,7 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
    check(same(before,await serving())&&await refRead()===previousRef,'DIRECT_LIVE_CHANGED');
   }
   if(probeOnly===true)return {state:'DB_PROVIDER_PROOF_PASS',sqlNamespace:sql.namespace,databaseIdentityDigest:sql.databaseIdentityDigest,backendTls:sql.backendTls};
+  if(usePreparedSchema)check(sql.namespace==='EMPTY'&&sql.otherClientSessions===0,'DIRECT_CLEAN_PREPARED_STATE');
   if(prepareClean){
    check(sql.namespace==='OCCUPIED'&&sql.otherClientSessions===0,'DIRECT_CLEAN_SOURCE_STATE');
    const checkPriorWriter=async()=>{
@@ -159,7 +160,10 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
   // One FF only. Failed or uncertain native delivery is reported, not replayed.
   for(let i=0;i<attempts;i++){
    await wait();
-   const current=await inventory(),failed=current.filter(r=>r.commitSha===candidate&&['FAILED','CANCELLED'].includes(r.status));
+   let current;
+   try{current=await inventory();}
+   catch(error){if(error?.message==='DIRECT_INVENTORY_CHANGED')continue;throw error;}
+   const failed=current.filter(r=>r.commitSha===candidate&&['FAILED','CANCELLED'].includes(r.status));
    check(!failed.length,'DIRECT_NATIVE_DEPLOY_FAILED');
    check(current.every(r=>!busy.has(r.status)||r.commitSha===candidate),'DIRECT_COMPETING_EXECUTOR');
    const observed=await serving();

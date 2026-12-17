@@ -20,7 +20,7 @@ try{
  const {P22_SOURCE_SHA:candidate,P22_PREVIOUS_REF:previousRef,P22_PREVIOUS_LIVE:previousLive}=e;
  const probeOnly=e.DIRECT_DB_PROBE_ONLY==='true',failedAudit=probeOnly&&candidate===previousRef;
  const clean=e.DIRECT_CLEAN_SCHEMA==='true';
- if(clean)checkCleanInstallPins({probeOnly,candidate,previousRef,previousLive});
+ const cleanPhase=clean?checkCleanInstallPins({probeOnly,candidate,previousRef,previousLive}):null;
  let cleanOperations;
  const sourceRoot=join(process.cwd(),'p22source');
  check([candidate,previousRef,previousLive].every(sha),'DIRECT_SOURCE_PIN');
@@ -72,7 +72,8 @@ try{
   const raw=await r.text();check(raw.length<=8192,'DIRECT_READY_RESPONSE');return {status:r.status,body:JSON.parse(raw)};
  }
  const result=await createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,probeOnly,
-  prepareClean:clean?recheck=>cleanOperations.prepare(recheck):null,
+  prepareClean:cleanPhase==='prepare'?recheck=>cleanOperations.prepare(recheck):null,
+  usePreparedSchema:cleanPhase==='prepared',
   restoreVault:clean?()=>cleanOperations.restore():null}).run();
  report={...report,...result};
  if(failedAudit){console.log(result.state);if(result.state!=='DB_SCHEMA_AUDIT_COMPLETE')process.exitCode=78;}
