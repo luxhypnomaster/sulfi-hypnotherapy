@@ -11,6 +11,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'services/diary_media_store.dart';
 import 'services/diary_audio.dart';
@@ -65,6 +66,7 @@ class _BootstrapState extends State<_Bootstrap> {
   SqliteLibraryRepository? _repository;
   SessionController? _controller;
   bool _failed = false;
+  String _diagnostic = '';
 
   @override
   void initState() {
@@ -74,21 +76,26 @@ class _BootstrapState extends State<_Bootstrap> {
 
   Future<void> _initialize() async {
     setState(() => _failed = false);
+    var stage = 'BOOT-01';
     try {
       final root = await getApplicationSupportDirectory();
       await root.create(recursive: true);
       final cache = await getTemporaryDirectory();
       final capsuleWorkspace = Directory(p.join(cache.path, 'sulfi-capsules'));
+      stage = 'BOOT-02';
       final repository = await SqliteLibraryRepository.open(
         p.join(root.path, 'library.sqlite'),
       );
       _repository = repository;
+      stage = 'BOOT-03';
       await CapsuleService.cleanWorkspace(cache);
       await CapsuleService.cleanWorkspace(capsuleWorkspace);
+      stage = 'BOOT-04';
       final policy = AccessPolicy(database: repository.database);
       await policy.load();
       final sessions = SqliteSessionRepository(repository.database, policy);
       final modules = ModuleCatalog(repository.database, policy);
+      stage = 'BOOT-05';
       final library = LibraryService(
         repository: repository,
         policy: policy,
@@ -133,11 +140,14 @@ class _BootstrapState extends State<_Bootstrap> {
         },
       );
       await library.initialize();
+      stage = 'BOOT-03';
       await FilePicker.clearTemporaryFiles();
+      stage = 'BOOT-06';
       final player = LocalPreviewPlayer();
       _player = player;
       player.sessionActive = () => sessionAudioHandler?.engine?.active ?? false;
       await player.initialize();
+      stage = 'BOOT-07';
       const diaryUrl = String.fromEnvironment('SULFI_DIARY_API');
       const googleClientId = String.fromEnvironment(
         'SULFI_GOOGLE_WEB_CLIENT_ID',
@@ -223,6 +233,7 @@ class _BootstrapState extends State<_Bootstrap> {
       // Startup never reclaims audio/diary/history media. Visibility, cache
       // completeness or a missing row is not ownership evidence for deletion.
       if (diary.api != null && !diary.api!.usesR1Identity) unawaited(diary.sync());
+      stage = 'BOOT-08';
       final historyMedia = DiaryMediaStore(
         Directory(p.join(root.path, 'history_media')),
         stripImageMetadata: true,
@@ -245,6 +256,7 @@ class _BootstrapState extends State<_Bootstrap> {
       );
       _controller = controller;
       await controller.initialize();
+      stage = 'BOOT-09';
       sessionAudioHandler = await AudioService.init<SessionAudioHandler>(
         builder: () => SessionAudioHandler(controller),
         config: const AudioServiceConfig(
@@ -254,13 +266,27 @@ class _BootstrapState extends State<_Bootstrap> {
           androidStopForegroundOnPause: false,
         ),
       );
+      stage = 'BOOT-10';
       await markStorageReady(p.join(root.path, 'library.sqlite'));
       if (mounted) setState(() => _library = library);
-    } catch (_) {
-      await _player?.close();
-      _controller?.dispose();
+    } catch (error) {
+      final kind = error is PlatformException
+          ? 'PlatformException'
+          : error is MissingPluginException
+          ? 'MissingPluginException'
+          : error is FileSystemException
+          ? 'FileSystemException'
+          : error is FormatException
+          ? 'FormatException'
+          : error is StateError
+          ? 'StateError'
+          : 'Other';
+      _diagnostic = '$stage / $kind';
+      // Cleanup must not mask the original startup failure.
+      try { await _player?.close(); } catch (_) {}
+      try { _controller?.dispose(); } catch (_) {}
       _controller = null;
-      await _repository?.database.close();
+      try { await _repository?.database.close(); } catch (_) {}
       _player = null;
       _repository = null;
       if (mounted) setState(() => _failed = true);
@@ -300,9 +326,14 @@ class _BootstrapState extends State<_Bootstrap> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         const Text(
-                          'Не удалось безопасно открыть локальные данные. Автоматический сброс и очистка не выполняются. Не удаляйте приложение. Проверьте свободное место и повторите попытку.',
+                          'Не удалось завершить запуск приложения. Автоматический сброс и очистка не выполняются. Не удаляйте приложение.',
                         ),
                         const SizedBox(height: 16),
+                        SelectableText(_diagnostic),
+                        TextButton(
+                          onPressed: () => Clipboard.setData(ClipboardData(text: _diagnostic)),
+                          child: const Text('Копировать диагностику'),
+                        ),
                         FilledButton(
                           onPressed: _initialize,
                           child: const Text('Повторить'),
