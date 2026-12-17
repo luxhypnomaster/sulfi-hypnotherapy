@@ -38,6 +38,7 @@ class AlchemistApi implements AlchemistReadApi {
     this.endpoint, {
     DiaryRequest? connection,
     this.credential,
+    this.r1IdentityOnly = false,
     this.identityScope,
     this.identityEpoch,
     this.onUnauthorized,
@@ -49,10 +50,16 @@ class AlchemistApi implements AlchemistReadApi {
   }) : connection = connection ?? const AlchemistHttp().request,
        delay = delay ?? Future<void>.delayed,
        diagnostics = diagnostics ?? AlchemistDiagnostics.instance {
-    if (!AppsScriptDiaryTransport.supports(endpoint)) {
+    if (r1IdentityOnly) {
+      if (endpoint != Uri.parse('https://protocol22-staging-protokol22.onreza.app')) {
+        throw const FormatException('P22_ENDPOINT_REQUIRED');
+      }
+    } else if (!AppsScriptDiaryTransport.supports(endpoint)) {
       throw const FormatException('Требуется проверенный адрес сервера /exec');
     }
   }
+  // R1 uses the existing P22 client for RPC; this object carries identity binding only.
+  final bool r1IdentityOnly;
   final String Function()? identityScope;
   @override
   final int Function()? identityEpoch;
@@ -170,6 +177,9 @@ class AlchemistApi implements AlchemistReadApi {
     Map<String, dynamic> parameters, {
     Future<void> Function()? beforeRetry,
   }) async {
+    if (r1IdentityOnly) {
+      throw AlchemistFailure.server(403, 'GAS_LEGACY_IDENTITY_UNBOUND');
+    }
     var originalScope = identityScope?.call();
     final originalEpoch = identityEpoch?.call(), trace = diagnostics.begin();
     var initialBinding = originalScope == 'public';
