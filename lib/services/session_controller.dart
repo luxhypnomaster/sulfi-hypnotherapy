@@ -167,7 +167,8 @@ class SessionController extends ChangeNotifier {
           clientEvents: p22ClientEvents,
         );
   Project22Runtime? get project22 {
-    if (!project22Enabled || capsules == null || catalog.api == null) {
+    if (diary?.api?.usesR1Identity == true ||
+        !project22Enabled || capsules == null || catalog.api == null) {
       return null;
     }
     if (_project22 != null) return _project22;
@@ -186,7 +187,8 @@ class SessionController extends ChangeNotifier {
 
   MetadataRuntime? _metadataRuntime;
   MetadataRuntime? get metadata {
-    if (!metadataEnabled || capsules == null || catalog.api == null) {
+    if (diary?.api?.usesR1Identity == true ||
+        !metadataEnabled || capsules == null || catalog.api == null) {
       return null;
     }
     if (_metadataRuntime != null) return _metadataRuntime;
@@ -764,6 +766,7 @@ class SessionController extends ChangeNotifier {
     }
     return AlchemistApi(
       Uri.parse(endpoint),
+      r1IdentityOnly: diary?.api?.usesR1Identity == true,
       connection: diary?.api is AlchemistDiaryApi
           ? (diary!.api as AlchemistDiaryApi).connection
           : null,
