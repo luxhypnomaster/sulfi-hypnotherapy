@@ -94,7 +94,7 @@ object R1Native {
             else -> throw Fault("IAM_R1_PRODUCT_REQUIRED")
         }
         demand((b.owner.matches(hashPattern) || opening && b.owner.isEmpty()) && b.product == actual &&
-            b.endpoint.matches(Regex("^https://script\\.google\\.com/macros/s/[\\w-]+/exec$")) &&
+            b.endpoint == host &&
             b.environment.matches(id) && b.audience.matches(id) &&
             b.googleAudience.matches(Regex("^[A-Za-z0-9_-]+\\.apps\\.googleusercontent\\.com$")) &&
             b.minValidity in 0..140000,"IAM_R1_CONFIG_REQUIRED")
