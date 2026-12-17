@@ -40,7 +40,7 @@ export function directConfig(v,sourceId,{auditOnly=false}={}){
  check(map.has('P22_GOOGLE_OWNER_SUBJECTS'),'DIRECT_CONFIG_OWNER');}
  return {database:p.database,databaseValue:db.value,profileBinding:{database:p.database,scope:p.scope,epoch:p.epoch,targetRef:p.targetRef}};
 }
-export function createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,attempts=180,probeOnly=false}){
+export function createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,attempts=180,probeOnly=false,prepareClean=null,restoreVault=null}){
  const failedAudit=probeOnly===true&&candidate===previousRef;
  check([candidate,previousRef,previousLive].every(sha)&&(candidate!==previousRef||failedAudit)&&candidate!==previousLive,'DIRECT_SOURCE_PIN');
  check([read,git,sqlCheck,ready,wait].every(f=>typeof f==='function'),'DIRECT_PORT_REQUIRED');
@@ -143,6 +143,17 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
    check(same(before,await serving())&&await refRead()===previousRef,'DIRECT_LIVE_CHANGED');
   }
   if(probeOnly===true)return {state:'DB_PROVIDER_PROOF_PASS',sqlNamespace:sql.namespace,databaseIdentityDigest:sql.databaseIdentityDigest,backendTls:sql.backendTls};
+  if(prepareClean){
+   check(sql.namespace==='OCCUPIED'&&sql.otherClientSessions===0,'DIRECT_CLEAN_SOURCE_STATE');
+   const checkPriorWriter=async()=>{
+    const current=await inventory();
+    check(same(before,await serving())&&await refRead()===previousRef&&failedPredecessor(before,current)&&
+     current.every(r=>!busy.has(r.status)&&(!r.isActive||r.id===before.deploymentId)),
+     'DIRECT_CLEAN_WRITER_FENCE');
+   };
+   await prepareClean(checkPriorWriter);
+   await checkPriorWriter();
+  }
   const update=await git('PATCH','/git/refs/heads/'+target.branch,{sha:candidate,force:false});
   check(update?.ref===ref&&update.object?.sha===candidate&&await refRead()===candidate,'DIRECT_PROMOTE_UNKNOWN');
   // One FF only. Failed or uncertain native delivery is reported, not replayed.
@@ -157,8 +168,10 @@ export function createDirectDelivery({candidate,previousRef,previousLive,read,gi
     check(active.length===1&&active[0].id===observed.deploymentId&&active[0].commitSha===candidate,'DIRECT_COMPETING_EXECUTOR');
     check(await refRead()===candidate,'DIRECT_REF_CONFLICT');
     const r=await ready();
-    if(r?.status===200&&r.body?.status==='ready'&&r.body?.profile==='iam-r1-direct'&&r.body?.backup==='DEFERRED')
-     return {state:'READY',sourceSha:candidate,deploymentId:observed.deploymentId,generation:observed.generation,sqlNamespace:sql.namespace,backendTls:sql.backendTls};
+    if(r?.status===200&&r.body?.status==='ready'&&r.body?.profile==='iam-r1-direct'&&r.body?.backup==='DEFERRED'){
+     if(restoreVault)await restoreVault();
+     return {state:'READY',sourceSha:candidate,deploymentId:observed.deploymentId,generation:observed.generation,sqlNamespace:sql.namespace,backendTls:sql.backendTls,...(restoreVault?{vault:'RESTORED'}:{})};
+    }
     check(r?.status===503&&r.body?.status==='not_ready','DIRECT_READINESS_UNCONFIRMED');
    }else check(observed.commitSha===previousLive||observed.commitSha===candidate,'DIRECT_UNEXPECTED_LIVE');
   }

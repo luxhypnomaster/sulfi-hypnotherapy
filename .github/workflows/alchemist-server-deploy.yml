@@ -12,6 +12,10 @@ on:
           - p22-schema-update-test
           - p22-sql-check
         default: p22-direct
+      prepare_clean_schema:
+        description: One-time preparation of the retired P22 test schema
+        type: boolean
+        default: false
       p22_sha:
         description: Exact tested P22 candidate SHA (direct route)
         type: string
@@ -37,6 +41,7 @@ jobs:
       P22_SOURCE_SHA: ${{ inputs.p22_sha }}
       P22_PREVIOUS_REF: ${{ inputs.previous_ref }}
       P22_PREVIOUS_LIVE: ${{ inputs.previous_live }}
+      DIRECT_CLEAN_SCHEMA: ${{ inputs.prepare_clean_schema }}
       DIRECT_DB_PROBE_ONLY: ${{ inputs.route == 'p22-db-proof' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -49,6 +54,9 @@ jobs:
         run: |
           node -e 'for(const k of ["P22_SOURCE_SHA","P22_PREVIOUS_REF","P22_PREVIOUS_LIVE"])if(!/^[a-f0-9]{40}$/.test(process.env[k]||""))process.exit(78)'
           node --test server/alchemist/test/direct-p22-delivery.test.mjs server/alchemist/test/direct-db-binding.test.mjs server/alchemist/test/p22-sql-check.test.mjs
+      - name: Verify one-time schema preparation controls
+        if: inputs.prepare_clean_schema
+        run: node --test server/alchemist/test/direct-p22-clean-install.test.mjs
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         if: inputs.route == 'p22-direct' || inputs.p22_sha == inputs.previous_ref
         with:

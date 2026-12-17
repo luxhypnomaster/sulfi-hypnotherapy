@@ -6,6 +6,7 @@ import {target,createReadTransport,inspectDatabase} from './p22-preflight.mjs';
 import {inspectStage1Sql} from './p22-sql-check.mjs';
 import {createDirectDelivery} from './direct-p22-delivery.mjs';
 import {parseDirectDatabase,directDatabaseIdentityDigest} from './direct-db-binding.mjs';
+import {cleanInstallOperations, checkCleanInstallPins} from './direct-p22-clean-install.mjs';
 import {inspectDirectAdmission,compareReference} from './p22-sql-admit-audit.mjs';
 const e=process.env,temp=e.RUNNER_TEMP;
 const check=(v,c)=>{if(!v)throw Error(c);};
@@ -18,6 +19,9 @@ try{
   e.GITHUB_EVENT_NAME==='workflow_dispatch'&&e.GITHUB_WORKFLOW_REF==='luxhypnomaster/sulfi-hypnotherapy/.github/workflows/alchemist-server-deploy.yml@refs/heads/main'&&temp,'DIRECT_TRUSTED_MAIN');
  const {P22_SOURCE_SHA:candidate,P22_PREVIOUS_REF:previousRef,P22_PREVIOUS_LIVE:previousLive}=e;
  const probeOnly=e.DIRECT_DB_PROBE_ONLY==='true',failedAudit=probeOnly&&candidate===previousRef;
+ const clean=e.DIRECT_CLEAN_SCHEMA==='true';
+ if(clean)checkCleanInstallPins({probeOnly,candidate,previousRef,previousLive});
+ let cleanOperations;
  const sourceRoot=join(process.cwd(),'p22source');
  check([candidate,previousRef,previousLive].every(sha),'DIRECT_SOURCE_PIN');
  const config=e.P22_ONREZA_CONFIG_TOKEN,reader=e.P22_ONREZA_READER_TOKEN||config,gh=e.DIRECT_GITHUB_TOKEN;
@@ -57,13 +61,19 @@ try{
     report.admission=admission;
     return admission;
    }:null});
+  if(clean)cleanOperations=cleanInstallOperations({
+   makeClient:options=>new Client(options),connectionUri:material.connectionUri,expectedDigest,
+   onStage:stage=>{report.maintenanceStage=stage;console.log(stage);}
+  });
   return {...sql,databaseIdentityDigest};
  });
  async function ready(){
   const r=await fetch('https://protocol22-staging-protokol22.onreza.app/readyz',{method:'GET',headers:{'Cache-Control':'no-cache'},redirect:'error',signal:AbortSignal.timeout(15000)});
   const raw=await r.text();check(raw.length<=8192,'DIRECT_READY_RESPONSE');return {status:r.status,body:JSON.parse(raw)};
  }
- const result=await createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,probeOnly}).run();
+ const result=await createDirectDelivery({candidate,previousRef,previousLive,read,git,sqlCheck,ready,wait,probeOnly,
+  prepareClean:clean?recheck=>cleanOperations.prepare(recheck):null,
+  restoreVault:clean?()=>cleanOperations.restore():null}).run();
  report={...report,...result};
  if(failedAudit){console.log(result.state);if(result.state!=='DB_SCHEMA_AUDIT_COMPLETE')process.exitCode=78;}
  else console.log(probeOnly?'DIRECT_DB_PROVIDER_PROOF_PASS':'DIRECT_P22_READY');
