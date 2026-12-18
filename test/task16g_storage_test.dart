@@ -173,12 +173,12 @@ void main() {
   );
 
   test('personal audio bytes and module references survive repeated opens', () async {
+    var db = await openAppDatabase(path, factory: databaseFactoryFfi);
     final audio = Directory('${root.path}/audio');
     await audio.create();
     final file = File('${audio.path}/personal.wav');
     await file.writeAsBytes(List<int>.generate(4096, (i) => i % 256));
     final hash = sha256.convert(await file.readAsBytes());
-    var db = await openAppDatabase(path, factory: databaseFactoryFfi);
     await db.insert('audio_assets', {
       'id': 'personal-audio', 'title': 'Personal', 'filePath': 'personal.wav',
       'durationMs': 1000, 'format': 'wav', 'createdAt': '2026-12-18',
