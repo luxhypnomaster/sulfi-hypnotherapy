@@ -1,0 +1,31 @@
+name: IAM-FIX-01 isolated tests
+on:
+  push:
+    branches: ['fix/iam-fix-01']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server/alchemist/onreza26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+      - run: npm ci --ignore-scripts
+      - run: node --test test/iam_fix01_device_proof.test.mjs test/e0_r1.test.mjs
+  client:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-flutter
+      - run: flutter pub get
+      - run: flutter test test/p22_r1_wire_test.dart test/p22_r1_worker_scope_test.dart
