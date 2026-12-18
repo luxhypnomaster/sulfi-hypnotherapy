@@ -13,12 +13,22 @@ Future<Database> openAppDatabase(
   bool allowMigrations = true,
 }) async {
   final backend = factory ?? databaseFactory;
-  await preflightStorage(
-    path,
-    backend,
-    allowCreate: allowMigrations,
-    requiredVersion: allowMigrations ? null : 9,
-  );
+  // A concurrent writer may invalidate a disposable snapshot. Retry only
+  // that explicit transient condition; never bypass integrity or schema checks.
+  for (var attempt = 0; ; attempt++) {
+    try {
+      await preflightStorage(
+        path,
+        backend,
+        allowCreate: allowMigrations,
+        requiredVersion: allowMigrations ? null : 9,
+      );
+      break;
+    } on StorageChangingException {
+      if (attempt >= 2) rethrow;
+      await Future<void>.delayed(Duration(milliseconds: 150 * (attempt + 1)));
+    }
+  }
   return backend.openDatabase(
     path,
     options: OpenDatabaseOptions(
