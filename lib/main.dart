@@ -65,6 +65,7 @@ class _BootstrapState extends State<_Bootstrap> {
   SqliteLibraryRepository? _repository;
   SessionController? _controller;
   bool _failed = false;
+  String _failureCode = 'LD-00';
 
   @override
   void initState() {
@@ -74,17 +75,21 @@ class _BootstrapState extends State<_Bootstrap> {
 
   Future<void> _initialize() async {
     setState(() => _failed = false);
+    var stage = 'LD-01';
     try {
       final root = await getApplicationSupportDirectory();
       await root.create(recursive: true);
       final cache = await getTemporaryDirectory();
       final capsuleWorkspace = Directory(p.join(cache.path, 'sulfi-capsules'));
+      stage = 'LD-02';
       final repository = await SqliteLibraryRepository.open(
         p.join(root.path, 'library.sqlite'),
       );
       _repository = repository;
+      stage = 'LD-03';
       await CapsuleService.cleanWorkspace(cache);
       await CapsuleService.cleanWorkspace(capsuleWorkspace);
+      stage = 'LD-04';
       final policy = AccessPolicy(database: repository.database);
       await policy.load();
       final sessions = SqliteSessionRepository(repository.database, policy);
@@ -132,12 +137,16 @@ class _BootstrapState extends State<_Bootstrap> {
           await sessions.reset();
         },
       );
+      stage = 'LD-05';
       await library.initialize();
+      stage = 'LD-06';
       await FilePicker.clearTemporaryFiles();
+      stage = 'LD-07';
       final player = LocalPreviewPlayer();
       _player = player;
       player.sessionActive = () => sessionAudioHandler?.engine?.active ?? false;
       await player.initialize();
+      stage = 'LD-08';
       const diaryUrl = String.fromEnvironment('SULFI_DIARY_API');
       const googleClientId = String.fromEnvironment(
         'SULFI_GOOGLE_WEB_CLIENT_ID',
@@ -219,10 +228,12 @@ class _BootstrapState extends State<_Bootstrap> {
           return audio;
         },
       );
+      stage = 'LD-09';
       await diary.load();
       // Startup never reclaims audio/diary/history media. Visibility, cache
       // completeness or a missing row is not ownership evidence for deletion.
       if (diary.api != null && !diary.api!.usesR1Identity) unawaited(diary.sync());
+      stage = 'LD-10';
       final historyMedia = DiaryMediaStore(
         Directory(p.join(root.path, 'history_media')),
         stripImageMetadata: true,
@@ -244,7 +255,9 @@ class _BootstrapState extends State<_Bootstrap> {
         capsules: capsules,
       );
       _controller = controller;
+      stage = 'LD-11';
       await controller.initialize();
+      stage = 'LD-12';
       sessionAudioHandler = await AudioService.init<SessionAudioHandler>(
         builder: () => SessionAudioHandler(controller),
         config: const AudioServiceConfig(
@@ -254,13 +267,18 @@ class _BootstrapState extends State<_Bootstrap> {
           androidStopForegroundOnPause: false,
         ),
       );
+      stage = 'LD-13';
       await markStorageReady(p.join(root.path, 'library.sqlite'));
       if (mounted) setState(() => _library = library);
-    } catch (_) {
-      await _player?.close();
-      _controller?.dispose();
+    } catch (error) {
+      final kind = error is StorageChangingException ? 'BUSY' :
+          error is FileSystemException ? 'IO' :
+          error is FormatException ? 'FORMAT' : 'OTHER';
+      _failureCode = '$stage-$kind';
+      try { await _player?.close(); } catch (_) {}
+      try { _controller?.dispose(); } catch (_) {}
       _controller = null;
-      await _repository?.database.close();
+      try { await _repository?.database.close(); } catch (_) {}
       _player = null;
       _repository = null;
       if (mounted) setState(() => _failed = true);
@@ -302,6 +320,7 @@ class _BootstrapState extends State<_Bootstrap> {
                         const Text(
                           'Не удалось безопасно открыть локальные данные. Автоматический сброс и очистка не выполняются. Не удаляйте приложение. Проверьте свободное место и повторите попытку.',
                         ),
+                        Text('Код диагностики: $_failureCode'),
                         const SizedBox(height: 16),
                         FilledButton(
                           onPressed: _initialize,
