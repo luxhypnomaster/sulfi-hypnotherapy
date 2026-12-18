@@ -257,7 +257,7 @@ class _BootstrapState extends State<_Bootstrap> {
       );
       _controller = controller;
       stage = 'LD-11';
-      await controller.initialize();
+      await controller.initialize(onStage: (value) => stage = value);
       stage = 'LD-12';
       sessionAudioHandler = await AudioService.init<SessionAudioHandler>(
         builder: () => SessionAudioHandler(controller),
