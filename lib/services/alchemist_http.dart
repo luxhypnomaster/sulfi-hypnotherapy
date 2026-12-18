@@ -52,7 +52,7 @@ class AlchemistHttp {
     String? envelope,
   }) async {
     HttpClient create() => HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15)
+      ..connectionTimeout = const Duration(seconds: 30)
       ..idleTimeout = const Duration(seconds: 30)
       ..maxConnectionsPerHost = 2;
     final client = reuseConnections
@@ -82,7 +82,7 @@ class AlchemistHttp {
     try {
       request = await client
           .openUrl(method, uri)
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 30));
       measure('connect_including_dns_tls');
       request.followRedirects = false;
       headers.forEach(request.headers.set);
