@@ -11,6 +11,7 @@ Future<Database> openAppDatabase(
   DatabaseFactory? factory,
   bool independentConnection = false,
   bool allowMigrations = true,
+  Future<void> Function()? afterSnapshotCopy,
 }) async {
   final backend = factory ?? databaseFactory;
   // A concurrent writer may invalidate a disposable snapshot. Retry only
@@ -22,6 +23,7 @@ Future<Database> openAppDatabase(
         backend,
         allowCreate: allowMigrations,
         requiredVersion: allowMigrations ? null : 9,
+        afterSnapshotCopy: afterSnapshotCopy,
       );
       break;
     } on StorageChangingException {
