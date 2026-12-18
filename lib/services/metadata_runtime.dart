@@ -67,6 +67,9 @@ class MetadataRuntime extends ChangeNotifier {
       return;
     } on TypeError {
       return;
+    } on ArgumentError {
+      // Unknown enum in an older or newer cache format.
+      return;
     }
     if (owner() == a && !_closed) applyConfig(config);
   }
