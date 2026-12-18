@@ -254,7 +254,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
       route == 'capsules/v2/run' ||
       route == '/_iam/r1/p22/capsules/v2/run'
       ? const Duration(seconds: 135)
-      : const Duration(seconds: 20);
+      : const Duration(seconds: 30);
 
   Future<Map<String, dynamic>> _post(
     String route,
