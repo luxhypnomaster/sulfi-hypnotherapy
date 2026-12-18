@@ -540,6 +540,7 @@ class DiaryController extends ChangeNotifier {
         await restoreSignIn();
       }
       if (_closed || api!.readerAuthenticated) return;
+      if (api!.usesR1Identity && !interactive) return;
     }
     if (!canSignIn || authorBusy) {
       throw const DiaryApiException('Вход автора недоступен');
