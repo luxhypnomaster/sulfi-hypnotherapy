@@ -17,6 +17,7 @@ Future<void> preflightStorage(
   DatabaseFactory factory, {
   bool allowCreate = true,
   int? requiredVersion,
+  Future<void> Function()? afterSnapshotCopy,
 }) async {
   if (path == inMemoryDatabasePath) {
     if (!allowCreate) {
@@ -84,6 +85,7 @@ Future<void> preflightStorage(
     for (final suffix in before.keys) {
       await File('$path$suffix').copy('$target$suffix');
     }
+    await afterSnapshotCopy?.call();
     if (jsonEncode(before) != jsonEncode(await _fingerprints(path))) {
       throw const StorageChangingException();
     }
