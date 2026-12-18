@@ -224,8 +224,12 @@ class AlchemistDiaryApi extends DiaryApi {
         if (!await _singleRefresh(force: true)) {
           throw AlchemistFailure.server(401,'AUTH_REQUIRED');
         }
-      } catch (_) {
-        if (generation == _accountGeneration) {
+      } catch (error) {
+        // Temporary transport failures must not destroy the last verified identity.
+        // The failed online operation still throws; server authority is unchanged.
+        final transient = error is AlchemistFailure &&
+            (error.status == 429 || error.status >= 500);
+        if (!transient && generation == _accountGeneration) {
           _r1Verified = false;
           _identityRejected = true;
           _verifiedRole = null;
