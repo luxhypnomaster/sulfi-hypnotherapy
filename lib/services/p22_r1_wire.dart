@@ -100,9 +100,9 @@ class P22R1Wire {
     if (action == null || challenge['uid'] != uid ||
         challenge['iid'] != iid ||
         challenge['actionHash'] != contentDigest(action) ||
-        proof.length != 3 ||
+        proof.length != (challenge['deviceProof'] == true ? 2 : 3) ||
         proof['challengeId'] != challenge['challengeId'] ||
-        proof['challengeId'] is! String || proof['idToken'] is! String ||
+        proof['challengeId'] is! String || (challenge['deviceProof'] == true ? proof.containsKey('idToken') : proof['idToken'] is! String) ||
         proof['signature'] is! String) {
       throw const FormatException('IAM_R1_PROOF_MISMATCH');
     }
