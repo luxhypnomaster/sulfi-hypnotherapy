@@ -94,7 +94,7 @@ object R1Native {
             else -> throw Fault("IAM_R1_PRODUCT_REQUIRED")
         }
         demand((b.owner.matches(hashPattern) || opening && b.owner.isEmpty()) && b.product == actual &&
-            b.endpoint.matches(Regex("^https://script\\.google\\.com/macros/s/[\\w-]+/exec$")) &&
+            b.endpoint == host &&
             b.environment.matches(id) && b.audience.matches(id) &&
             b.googleAudience.matches(Regex("^[A-Za-z0-9_-]+\\.apps\\.googleusercontent\\.com$")) &&
             b.minValidity in 0..140000,"IAM_R1_CONFIG_REQUIRED")
@@ -177,7 +177,7 @@ object R1Native {
         val conn = URL(host+"/_iam/r1/"+path).openConnection() as HttpsURLConnection
         try {
             conn.instanceFollowRedirects=false; conn.requestMethod="POST"
-            conn.connectTimeout=15000; conn.readTimeout=25000; conn.doOutput=true; conn.useCaches=false
+            conn.connectTimeout=30000; conn.readTimeout=30000; conn.doOutput=true; conn.useCaches=false
             conn.setRequestProperty("Content-Type","application/json")
             conn.setRequestProperty("Cache-Control","no-store")
             if(bearer!=null)conn.setRequestProperty("Authorization","Bearer "+bearer)
