@@ -56,10 +56,19 @@ class MetadataRuntime extends ChangeNotifier {
       whereArgs: [_configKey(a)],
     );
     if (rows.isEmpty || owner() != a || _closed) return;
-    final v = Map<String, dynamic>.from(
-      jsonDecode(rows.single['value'] as String),
-    );
-    applyConfig(verifyVitrineView(v, 'vitrine:public'));
+    final VitrineConfig config;
+    try {
+      final v = Map<String, dynamic>.from(
+        jsonDecode(rows.single['value'] as String),
+      );
+      config = verifyVitrineView(v, 'vitrine:public');
+    } on FormatException {
+      // Derived cache is not authority over personal storage. Preserve bytes.
+      return;
+    } on TypeError {
+      return;
+    }
+    if (owner() == a && !_closed) applyConfig(config);
   }
 
   Future<List<Map<String, dynamic>>?> cachedCards() async {
