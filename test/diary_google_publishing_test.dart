@@ -31,6 +31,20 @@ class FakeIdentity implements DiaryIdentity {
   }
 }
 
+class SilentR1Fixture extends DiaryApi {
+  SilentR1Fixture():super(Uri.parse('https://fixture.invalid'));
+  int restores=0, interactiveCalls=0;
+  bool offline=false;
+  @override bool get supportsServerIdentity=>true;
+  @override bool get usesR1Identity=>true;
+  @override Future<bool> restoreIdentity() async {
+    restores++;
+    if(offline) throw const SocketException('offline');
+    return false;
+  }
+  @override Future<bool> signInR1() async { interactiveCalls++; return false; }
+}
+
 DiaryEntry draft(
   String id, {
   int version = 0,
@@ -139,6 +153,18 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('R1 silent restore never escalates to chooser, including offline', () async {
+    controller.dispose();
+    final api=SilentR1Fixture();
+    controller=DiaryController(DiaryRepository(db),authorRepository:DiaryAuthorRepository(db),identity:identity,api:api);
+    await controller.signInAuthor();
+    api.offline=true;
+    await controller.signInAuthor();
+    expect(api.restores,2);
+    expect(api.interactiveCalls,0);
+    expect(identity.signIns,0);
+    expect(controller.authenticated,false);
+  });
   test(
     'ordinary startup never signs in or exposes persisted private drafts',
     () async {
