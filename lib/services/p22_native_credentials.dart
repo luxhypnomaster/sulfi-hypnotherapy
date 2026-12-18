@@ -82,7 +82,11 @@ class P22NativeCredentials implements P22R1Credentials {
     required Map<String,dynamic> challenge,required Map<String,dynamic> action}) async {
     final q=await _invoke<Map>('prove',{..._binding(owner,epoch,product),
       'challenge':challenge,'actionHash':contentDigest(action)});
-    if(q==null)throw const FormatException('IAM_R1_PROOF_MISMATCH');
+    final device=challenge['deviceProof']==true;
+    if(q==null||q.length!=(device?2:3)||q['challengeId']!=challenge['challengeId']||
+      (device?q.containsKey('idToken'):q['idToken'] is! String)||q['signature'] is! String) {
+      throw const FormatException('IAM_R1_PROOF_MISMATCH');
+    }
     return Map<String,dynamic>.from(q);
   }
   // No P22 restore or access token prerequisite. Only the existing
@@ -102,9 +106,8 @@ class P22NativeCredentials implements P22R1Credentials {
   }) async {
     final q=await _invoke<Map>('proveGas7',{..._binding(owner,epoch,'MASTER'),
       'challenge':challenge,'actionHash':contentDigest(action)});
-    final device=challenge['deviceProof']==true;
-    if(q==null||q.length!=(device?2:3)||q['challengeId']!=challenge['challengeId']||
-      (device?q.containsKey('idToken'):q['idToken'] is! String)||q['signature'] is! String) {
+    if(q==null||q.length!=3||q['challengeId']!=challenge['challengeId']||
+      q['idToken'] is! String||q['signature'] is! String) {
       throw const FormatException('IAM_R1_PROOF_MISMATCH');
     }
     return Map<String,dynamic>.from(q);
