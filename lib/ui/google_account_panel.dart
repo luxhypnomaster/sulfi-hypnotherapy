@@ -73,7 +73,7 @@ class _GoogleAccountPanelState extends State<GoogleAccountPanel> {
             children: [
               if (!signed)
                 TextButton(
-                  onPressed: waiting ? null : () => act(d.signInAuthor),
+                  onPressed: waiting ? null : () => act(() => d.signInAuthor(interactive: true)),
                   child: const Text('Войти через Google'),
                 ),
               if (signed) ...[
