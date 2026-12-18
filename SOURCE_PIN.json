@@ -135,6 +135,8 @@
     "onreza26/test/direct-runtime.test.mjs": "fa292397c45f81e7b390a4f952e62c6e218d54674cd48b226d237fc76f2ceed4",
     "onreza26/test/direct-schema-updates.test.mjs": "c4b7b908276d6719e0b0759400a027cbcd007d6a3e36718a221f4f13d3755ed1",
     "onreza26/test/greenfield-first-start.test.mjs": "248bf61d3d7119b04e6af468df9e11a88c939f7f8c4ee9cdea0bed61fcc29938",
+    "onreza26/test/iam_fix01_device_proof.test.mjs": "8f708872559757e19e26a6fb0b65944df1b43a7c7bf1c46521d114aae4908b2f",
+    "onreza26/test/iam_fix01_pg.test.mjs": "f622aec223e238fcd31661bdfb111f4c7310b4f624a19e4061e3a164e851c1ad",
     "onreza26/test/mvp-reader-token-info.test.mjs": "002175b0d81e7248069f3773ef6aa86e590d0181e4c0e6c9ad20bbe7d8237290",
     "onreza26/test/normal_plane.test.mjs": "e43226ca0d6c0d8c58fad1756f284429442f9e76e763d70475d6aad07cbc62ab",
     "onreza26/test/stage1-deferred-backup.test.mjs": "2e07728a92f9460d95012f15611f3de0b6a1fd8fcffcae1bd8183c94ff5ad0cb",
