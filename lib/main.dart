@@ -1,5 +1,6 @@
 import 'services/transfer_worker.dart';
 import 'data/storage_preflight.dart';
+import 'data/startup_diagnostics.dart';
 
 import 'data/alchemist_diary_repository.dart';
 import 'services/alchemist_diary_api.dart';
@@ -271,10 +272,7 @@ class _BootstrapState extends State<_Bootstrap> {
       await markStorageReady(p.join(root.path, 'library.sqlite'));
       if (mounted) setState(() => _library = library);
     } catch (error) {
-      final kind = error is StorageChangingException ? 'BUSY' :
-          error is FileSystemException ? 'IO' :
-          error is FormatException ? 'FORMAT' : 'OTHER';
-      _failureCode = '$stage-$kind';
+      _failureCode = startupFailureCode(stage, error);
       try { await _player?.close(); } catch (_) {}
       try { _controller?.dispose(); } catch (_) {}
       _controller = null;
