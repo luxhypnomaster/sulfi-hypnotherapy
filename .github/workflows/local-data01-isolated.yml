@@ -1,7 +1,7 @@
 name: LOCAL-DATA-01 isolated
 on:
   push:
-    branches: ['prep/local-data01-app-80-1']
+    branches: ['prep/local-data01-ld11-80-1']
 permissions:
   contents: read
 jobs:
@@ -13,7 +13,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-flutter
       - run: flutter pub get
-      - run: flutter test test/startup_diagnostics_test.dart test/task16g_storage_test.dart test/task4_migration_test.dart test/v42_migration_test.dart test/session_storage_test.dart
+      - run: flutter test test/ld11_metadata_cache_test.dart test/startup_diagnostics_test.dart test/task16g_storage_test.dart test/task4_migration_test.dart test/v42_migration_test.dart test/session_storage_test.dart
   android:
     runs-on: ubuntu-latest
     strategy:
