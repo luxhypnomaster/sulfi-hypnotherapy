@@ -9,6 +9,10 @@ void main() {
     expect(startupFailureCode('LD-05', const FileSystemException('secret', '/private/audio')), 'LD-05-IO');
     expect(startupFailureCode('LD-09', const FormatException('private diary')), 'LD-09-FORMAT');
     expect(startupFailureCode('LD-12', StateError('token')), 'LD-12-OTHER');
+    for (final suffix in 'ABCDEFGHI'.split('')) {
+      expect(startupFailureCode('LD-11$suffix', const FormatException('private')), 'LD-11$suffix-FORMAT');
+    }
+    expect(startupFailureCode('LD-11J', StateError('token')), 'LD-00-OTHER');
     expect(startupFailureCode('private path', StateError('token')), 'LD-00-OTHER');
   });
 }
