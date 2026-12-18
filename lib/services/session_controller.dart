@@ -1530,9 +1530,11 @@ class SessionController extends ChangeNotifier {
             );
   }
 
-  Future<void> initialize() async {
+  Future<void> initialize({void Function(String)? onStage}) async {
+    onStage?.call('LD-11A');
     if (!isEditor) await repository.interruptUnfinished();
-    await reload();
+    await reload(onStage: onStage);
+    onStage?.call('LD-11H');
     final extension = project22;
     if (extension != null) {
       await extension.restore();
@@ -1546,6 +1548,7 @@ class SessionController extends ChangeNotifier {
       diary?.addListener(_recoverP22EventIdentity);
       _recoverP22EventIdentity();
     }
+    onStage?.call('LD-11I');
     final runtime = metadata;
     if (runtime != null) {
       await runtime.restoreConfig();
@@ -1559,11 +1562,15 @@ class SessionController extends ChangeNotifier {
     }
   }
 
-  Future<void> reload() async {
+  Future<void> reload({void Function(String)? onStage}) async {
     await flush();
+    onStage?.call('LD-11B');
     await modules.load();
+    onStage?.call('LD-11C');
     assets = await library.repository.list();
+    onStage?.call('LD-11D');
     templates = await repository.templates();
+    onStage?.call('LD-11E');
     if (repository is SqliteSessionRepository) {
       _templateRevisions.clear();
       for (final r in await ContentRevisionStore(
@@ -1574,6 +1581,7 @@ class SessionController extends ChangeNotifier {
         }
       }
     }
+    onStage?.call('LD-11F');
     runs = await repository.history();
     nextNumber = await repository.nextNumber();
     if (isEditor) {
@@ -1595,6 +1603,7 @@ class SessionController extends ChangeNotifier {
       _notify();
       return;
     }
+    onStage?.call('LD-11G');
     final stored = await repository.loadDraft();
     if (stored != null) {
       draft = stored;
