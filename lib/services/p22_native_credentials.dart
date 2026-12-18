@@ -27,7 +27,7 @@ class P22NativeCredentials implements P22R1Credentials {
       final failure=AlchemistFailure.server(
         const {'AUTH_REQUIRED','ACCOUNT_CHANGED','IAM_R1_DENIED',
           'IAM_R1_INTERACTIVE_REQUIRED','IAM_R1_LOGOUT_PENDING','IAM_ENROLLMENT_PENDING'}.contains(code)
-          ? 401 : 503,code);
+          ? 401 : const {'SESSION_REVOKED','IAM_RESUME_DENIED','IAM_EXTERNAL_GRANT_DENIED'}.contains(code) ? 403 : 503,code);
       throw AlchemistFailure('Protocol22 R1: ${failure.message} (код: $code)',
         failure.status,code,failure.kind,failure.retryable);
     } on MissingPluginException {
@@ -82,7 +82,11 @@ class P22NativeCredentials implements P22R1Credentials {
     required Map<String,dynamic> challenge,required Map<String,dynamic> action}) async {
     final q=await _invoke<Map>('prove',{..._binding(owner,epoch,product),
       'challenge':challenge,'actionHash':contentDigest(action)});
-    if(q==null)throw const FormatException('IAM_R1_PROOF_MISMATCH');
+    final device=challenge['deviceProof']==true;
+    if(q==null||q.length!=(device?2:3)||q['challengeId']!=challenge['challengeId']||
+      (device?q.containsKey('idToken'):q['idToken'] is! String)||q['signature'] is! String) {
+      throw const FormatException('IAM_R1_PROOF_MISMATCH');
+    }
     return Map<String,dynamic>.from(q);
   }
   // No P22 restore or access token prerequisite. Only the existing
