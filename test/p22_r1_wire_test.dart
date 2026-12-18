@@ -3,6 +3,18 @@ import '../lib/models/content_revision.dart';
 import '../lib/services/p22_r1_wire.dart';
 
 void main() {
+  test('device proof accepted only for matching challenge format', () {
+    final request = <String,dynamic>{'requestId':'one'};
+    final wire = P22R1Wire.resolve('catalog/publish-committed',request);
+    final challenge = <String,dynamic>{'uid':'u','iid':'i','actionHash':contentDigest(wire.action),
+      'challengeId':'challenge','deviceProof':true};
+    final proof = <String,dynamic>{'challengeId':'challenge','signature':'fixture'};
+    expect(wire.wrap(request,challenge,proof,uid:'u',iid:'i'),{'request':request,'proof':proof});
+    expect(()=>wire.wrap(request,{...challenge,'deviceProof':false},proof,uid:'u',iid:'i'),throwsFormatException);
+    expect(()=>wire.wrap(request,challenge,{...proof,'idToken':'fixture'},uid:'u',iid:'i'),throwsFormatException);
+    expect(()=>wire.wrap(request,challenge,proof,uid:'u',iid:'other'),throwsFormatException);
+  });
+
   test('exact protected route and action-bound proof', () {
     expect(P22R1Wire.resolve('catalog/sql-head', {}).path, '/_iam/r1/catalog/head');
     final request = <String, dynamic>{'requestId': 'one', 'expectedRevision': 1};
