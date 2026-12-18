@@ -457,6 +457,11 @@ object R1Native {
         val t=listOf("P22_STEPUP_V1")+fields(q,"environment","audience","challengeId","nonce","sid","uid","iid","actionHash","createdAt","expiresAt")
         val nonce=derived("P22_STEPUP_GOOGLE_V1",t)
         demand(q.getString("googleNonce")==nonce)
+        if(q.optBoolean("deviceProof",false)){
+            checkSession(c,b,g,false,store,s.getString("token"));demand(q.getLong("expiresAt")>now())
+            return mapOf("challengeId" to q.getString("challengeId"),
+                "signature" to sign(iid,listOf("P22_DEVICE_PROOF_V1")+t.drop(1)))
+        }
         val token=google(a,b,nonce,g)
         checkSession(c,b,g,false,store,s.getString("token"));demand(q.getLong("expiresAt")>now())
         return mapOf("challengeId" to q.getString("challengeId"),"idToken" to token,
