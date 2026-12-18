@@ -172,6 +172,37 @@ void main() {
     },
   );
 
+  test('concurrent WAL commit invalidates first snapshot then retries', () async {
+    final writer = await openAppDatabase(path, factory: databaseFactoryFfi);
+    await writer.rawQuery('PRAGMA journal_mode=WAL');
+    await writer.rawQuery('PRAGMA wal_autocheckpoint=0');
+    var attempts = 0;
+    final reader = await openAppDatabase(path, factory: databaseFactoryFfi,
+      independentConnection: true, afterSnapshotCopy: () async {
+        if (++attempts == 1) {
+          await writer.insert('app_settings', {'name':'concurrent','value':'kept'});
+        }
+      });
+    expect(attempts, 2);
+    expect((await reader.query('app_settings')).single['value'], 'kept');
+    await reader.close();
+    await writer.close();
+  });
+
+  test('continuous concurrent commits fail closed after three attempts', () async {
+    final writer = await openAppDatabase(path, factory: databaseFactoryFfi);
+    await writer.rawQuery('PRAGMA journal_mode=WAL');
+    await writer.rawQuery('PRAGMA wal_autocheckpoint=0');
+    var attempts = 0;
+    await expectLater(openAppDatabase(path, factory: databaseFactoryFfi,
+      independentConnection: true, afterSnapshotCopy: () async {
+        await writer.insert('app_settings', {'name':'write-${++attempts}','value':'kept'});
+      }), throwsA(isA<StorageChangingException>()));
+    expect(attempts, 3);
+    expect(await writer.query('app_settings'), hasLength(3));
+    await writer.close();
+  });
+
   test('personal audio bytes and module references survive repeated opens', () async {
     var db = await openAppDatabase(path, factory: databaseFactoryFfi);
     final audio = Directory('${root.path}/audio');
