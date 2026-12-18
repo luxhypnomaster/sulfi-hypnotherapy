@@ -29,3 +29,19 @@ jobs:
       - uses: ./.github/actions/setup-flutter
       - run: flutter pub get
       - run: flutter test test/p22_r1_wire_test.dart test/p22_r1_worker_scope_test.dart
+  android:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        edition: [master, client]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: ./.github/actions/setup-flutter
+      - run: flutter pub get
+      - run: flutter build apk --debug --dart-define=SULFI_P22_IAM_R1=true --dart-define=SULFI_EDITION=${{ matrix.edition }} --dart-define=SULFI_GAS7_R1=false
