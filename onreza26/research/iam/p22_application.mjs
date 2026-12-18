@@ -78,7 +78,7 @@ export function createP22Application({repository,catalog,rolePublication,stepUp,
   const wrapped=exact(body,['request','proof'])&&plain(body.request);
   const q=wrapped?body.request:body;
   const needsProof=route.proof===true||route.proof==='upload'&&(route.action==='admit'?q.direction==='upload':wrapped);
-  if((needsProof||wrapped)&&(!route.proof||!wrapped||!exact(body.proof,['challengeId','idToken','signature'])))proofRequired();
+  if((needsProof||wrapped)&&(!route.proof||!wrapped||!(exact(body.proof,['challengeId','idToken','signature'])||exact(body.proof,['challengeId','signature']))))proofRequired();
   let consume=null,action=null;
   if(needsProof||wrapped){
    if(claims.product!=='MASTER')denied();
