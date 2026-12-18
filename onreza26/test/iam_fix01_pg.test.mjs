@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign,createHash} from 'node:crypto';
 import pg from 'pg';
 import {StepUpRepository,deviceProofBytes} from '../research/iam/stepup_repository.mjs';
-test('real PostgreSQL transaction rejects revoked and consumed proof',async()=>{
+test('real PostgreSQL transaction rejects revoked and consumed proof',{skip:!process.env.IAM_FIX_TEST_DATABASE},async()=>{
  const pool=new pg.Pool({connectionString:process.env.IAM_FIX_TEST_DATABASE});
  assert.ok(process.env.IAM_FIX_TEST_DATABASE?.startsWith('postgresql://iamtest:iamtest@127.0.0.1:5432/iamtest'));
  try {
