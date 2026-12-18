@@ -45,3 +45,29 @@ jobs:
       - uses: ./.github/actions/setup-flutter
       - run: flutter pub get
       - run: flutter build apk --debug --dart-define=SULFI_P22_IAM_R1=true --dart-define=SULFI_EDITION=${{ matrix.edition }} --dart-define=SULFI_GAS7_R1=false
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: iamtest
+          POSTGRES_PASSWORD: iamtest
+          POSTGRES_DB: iamtest
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U iamtest" --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: server/alchemist/onreza26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+      - run: npm ci --ignore-scripts
+      - run: node --test test/iam_fix01_pg.test.mjs
+        env:
+          IAM_FIX_TEST_DATABASE: postgresql://iamtest:iamtest@127.0.0.1:5432/iamtest
