@@ -102,8 +102,9 @@ class P22NativeCredentials implements P22R1Credentials {
   }) async {
     final q=await _invoke<Map>('proveGas7',{..._binding(owner,epoch,'MASTER'),
       'challenge':challenge,'actionHash':contentDigest(action)});
-    if(q==null||q.length!=3||q['challengeId']!=challenge['challengeId']||
-      q['idToken'] is! String||q['signature'] is! String) {
+    final device=challenge['deviceProof']==true;
+    if(q==null||q.length!=(device?2:3)||q['challengeId']!=challenge['challengeId']||
+      (device?q.containsKey('idToken'):q['idToken'] is! String)||q['signature'] is! String) {
       throw const FormatException('IAM_R1_PROOF_MISMATCH');
     }
     return Map<String,dynamic>.from(q);
