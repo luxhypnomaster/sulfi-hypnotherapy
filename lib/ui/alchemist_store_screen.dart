@@ -44,11 +44,19 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
   bool get directCatalog => widget.controller.diary?.api?.usesR1Identity == true;
   List<Map<String,dynamic>> p22Items = [];
   bool p22SnapshotReady = false;
+  int? _identityGeneration;
+  int _p22ReadSerial = 0;
+  Set<String> _p22Capabilities = {};
   Future<void> p22Changed() async {
     final generation = _loadGeneration;
+    final serial = ++_p22ReadSerial;
+    final owner = widget.controller.transferOwner;
+    final identity = widget.controller.diary?.api?.identityGeneration;
     final view = await widget.controller.p22Catalog?.lastGood(P22StagingClient.scope);
-    if (!mounted || generation != _loadGeneration) return;
+    final capabilities = await widget.controller.p22V2?.client.contentCapabilities() ?? <String>{};
+    if (!mounted || generation != _loadGeneration || serial != _p22ReadSerial || owner != widget.controller.transferOwner || identity != widget.controller.diary?.api?.identityGeneration) return;
     setState(() {
+      _p22Capabilities = capabilities;
       p22SnapshotReady = view != null;
       p22Items = view == null ? [] : (view['snapshot']['items'] as List).map((x) => Map<String,dynamic>.from(x as Map)).toList();
     });
@@ -363,18 +371,22 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
   void accountChanged() {
     final current = widget.controller.diary?.api?.readerScope ?? 'public';
     final signedIn = widget.controller.diary?.authenticated ?? false;
-    if (current == _scope && authenticated == signedIn) return;
+    final identity = widget.controller.diary?.api?.identityGeneration;
+    if (current == _scope && authenticated == signedIn && identity == _identityGeneration) return;
+    _identityGeneration = identity;
     _scope = current;
     _loadGeneration++;
     if (mounted) {
       setState(() {
         cards = [];
         p22Items = [];
+        _p22Capabilities = {};
         p22SnapshotReady = false;
         cursor = null;
         authenticated = signedIn;
         loading = false;
       });
+      if (directCatalog && signedIn) unawaited(load());
     }
   }
 
@@ -386,6 +398,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
     WidgetsBinding.instance.addObserver(this);
     kind = widget.productKind;
     _scope = widget.controller.diary?.api?.readerScope ?? 'public';
+    _identityGeneration = widget.controller.diary?.api?.identityGeneration;
     authenticated = widget.controller.diary?.authenticated ?? false;
     widget.controller.diary?.addListener(accountChanged);
     widget.controller.metadata?.addListener(metadataChanged);
@@ -763,10 +776,10 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
           if (directCatalog && p22SnapshotReady && p22Items.isEmpty)
             const ListTile(title: Text('Опубликованных материалов пока нет')),
           if (directCatalog)
-            for (final item in p22Items.where((x) => (x['title'] ?? x['contentId']).toString().toLowerCase().contains(query.text.trim().toLowerCase())))
+            for (final item in p22Items.where((x) => p22MatchesFilters(x, kind: kind, query: query.text, category: category.text, tag: tag.text)))
               ListTile(title: Text((item['title'] ?? item['contentId']).toString()),
-                trailing: IconButton(icon: const Icon(Icons.download_outlined), tooltip: 'Установить материал',
-                  onPressed: () => chooseP22Package(contentId: item['contentId'] as String))),
+                trailing: p22CanInstall(item, _p22Capabilities) ? IconButton(icon: const Icon(Icons.download_outlined), tooltip: 'Установить материал',
+                  onPressed: busyId != null ? null : () => chooseP22Package(contentId: item['contentId'] as String)) : null),
           for (final c in cards.where((c) => widget.productKind == null || c['type'] == widget.productKind))
             ListTile(
               leading: c['card']['coverAssetId'] == null
@@ -906,4 +919,19 @@ class _AlchemistCoverState extends State<AlchemistCover> {
             icon: const Icon(Icons.refresh),
           ),
         );
+}
+
+// Shared predicates for the direct catalogue UI and regression tests.
+bool p22CanInstall(Map item, Set<String> capabilities) {
+  if (item['contentId'] is! String) return false;
+  if (item['course']?['schemaVersion'] == 2) return capabilities.contains(p22CoursesCapability);
+  if (item['capsuleV2'] != null) return capabilities.contains(p22FilesCapability);
+  return item['course'] == null;
+}
+bool p22MatchesFilters(Map item, {String? kind, String query = '', String category = '', String tag = ''}) {
+  final card = item['card'] is Map ? item['card'] as Map : item;
+  final type = item['type'] ?? card['type'] ?? (item['course'] != null ? 'course' : null);
+  final title = '${card['title'] ?? item['title'] ?? ''} ${card['shortAnnotation'] ?? item['shortAnnotation'] ?? ''}';
+  bool matches(Object? values, String value) => value.trim().isEmpty || (values is List && values.contains(value.trim()));
+  return (kind == null || type == kind) && title.toLowerCase().contains(query.trim().toLowerCase()) && matches(card['categoryIds'] ?? item['categoryIds'], category) && matches(card['tags'] ?? item['tags'], tag);
 }
