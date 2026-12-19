@@ -41,6 +41,19 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
   bool paused = false, loading = false, authenticated = false;
   int _loadGeneration = 0;
   String _scope = 'public';
+  bool get directCatalog => widget.controller.diary?.api?.usesR1Identity == true;
+  List<Map<String,dynamic>> p22Items = [];
+  bool p22SnapshotReady = false;
+  Future<void> p22Changed() async {
+    final generation = _loadGeneration;
+    final view = await widget.controller.p22Catalog?.lastGood(P22StagingClient.scope);
+    if (!mounted || generation != _loadGeneration) return;
+    setState(() {
+      p22SnapshotReady = view != null;
+      p22Items = view == null ? [] : (view['snapshot']['items'] as List).map((x) => Map<String,dynamic>.from(x as Map)).toList();
+    });
+  }
+  void onP22Changed() { unawaited(p22Changed().catchError((Object _) {})); }
   P22RatingViewBinding? _visibleRatingView;
   bool get _ratingForeground => mounted &&
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
@@ -350,6 +363,8 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
     if (mounted) {
       setState(() {
         cards = [];
+        p22Items = [];
+        p22SnapshotReady = false;
         cursor = null;
         authenticated = signedIn;
         loading = false;
@@ -368,6 +383,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
     authenticated = widget.controller.diary?.authenticated ?? false;
     widget.controller.diary?.addListener(accountChanged);
     widget.controller.metadata?.addListener(metadataChanged);
+    widget.controller.p22Catalog?.addListener(onP22Changed);
     widget.controller.project22?.addListener(projectChanged);
     load();
   }
@@ -379,6 +395,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
     paused = true;
     widget.controller.diary?.removeListener(accountChanged);
     widget.controller.metadata?.removeListener(metadataChanged);
+    widget.controller.p22Catalog?.removeListener(onP22Changed);
     widget.controller.project22?.removeListener(projectChanged);
     query.dispose();
     category.dispose();
@@ -404,6 +421,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
       if (widget.controller.diary?.api?.usesR1Identity == true) {
         final staging = widget.controller.p22Catalog;
         if (staging == null) throw const FormatException('P22_CATALOG_UNAVAILABLE');
+        await p22Changed();
         if (widget.controller.transferOwner != null && widget.controller.transferOwner != 'public') {
           await staging.request(P22StagingClient.scope, widget.controller.cloudQueue);
         }
@@ -734,6 +752,13 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
             ),
           if (error != null)
             Text(error!, style: const TextStyle(color: neonPink)),
+          if (directCatalog && !p22SnapshotReady)
+            const ListTile(title: Text('Ожидается подтверждённый снимок каталога P22')),
+          if (directCatalog && p22SnapshotReady && p22Items.isEmpty)
+            const ListTile(title: Text('Опубликованных материалов пока нет')),
+          if (directCatalog)
+            for (final item in p22Items.where((x) => (x['title'] ?? x['contentId']).toString().toLowerCase().contains(query.text.trim().toLowerCase())))
+              ListTile(title: Text((item['title'] ?? item['contentId']).toString())),
           for (final c in cards.where((c) => widget.productKind == null || c['type'] == widget.productKind))
             ListTile(
               leading: c['card']['coverAssetId'] == null
