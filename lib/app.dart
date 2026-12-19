@@ -175,13 +175,10 @@ class _SulfiAppState extends State<SulfiApp> {
                   : 0.0;
               return Padding(
                 padding: EdgeInsets.only(bottom: inset),
-                child: Column(
+                child: Stack(
+                  fit: StackFit.expand,
                   children: [
-                    if (controller.capsules != null)
-                      AlchemistQueueIndicator(
-                        controller: controller,
-                        navigatorKey: navigatorKey,
-                      ),
+                    Column(children: [
                     Expanded(
                       child: active
                           ? MediaQuery.removeViewInsets(
@@ -200,6 +197,14 @@ class _SulfiAppState extends State<SulfiApp> {
                           library: library,
                           compact: true,
                           global: true,
+                          navigatorKey: navigatorKey,
+                        ),
+                      ),
+                    ]),
+                    if (controller.capsules != null)
+                      Positioned(top: 0, left: 0, right: 0,
+                        child: AlchemistQueueIndicator(
+                          controller: controller,
                           navigatorKey: navigatorKey,
                         ),
                       ),
