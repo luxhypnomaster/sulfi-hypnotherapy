@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-flutter
       - run: flutter pub get
-      - run: flutter test test/p22_boot_transport_test.dart test/p22_r1_wire_test.dart test/diary_google_publishing_test.dart test/ld11_metadata_cache_test.dart test/startup_diagnostics_test.dart test/task16g_storage_test.dart test/task4_migration_test.dart test/v42_migration_test.dart test/session_storage_test.dart
+      - run: flutter test test/p22_catalog_filters_test.dart test/p22_boot_transport_test.dart test/p22_r1_wire_test.dart test/diary_google_publishing_test.dart test/ld11_metadata_cache_test.dart test/startup_diagnostics_test.dart test/task16g_storage_test.dart test/task4_migration_test.dart test/v42_migration_test.dart test/session_storage_test.dart
   android:
     runs-on: ubuntu-latest
     strategy:
