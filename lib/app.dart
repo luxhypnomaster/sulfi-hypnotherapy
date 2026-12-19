@@ -1,6 +1,7 @@
 import 'ui/alchemist_queue_indicator.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'services/library_service.dart';
@@ -86,7 +87,11 @@ class _SulfiAppState extends State<SulfiApp> {
     if (diary == null) return;
     try {
       await diary.restoreSignIn();
-      if (!mounted || !await diary.shouldOfferInitialSignIn()) return;
+      final info = await const MethodChannel('ru.sulfi/device_files').invokeMapMethod<String, dynamic>('diagnostics');
+      final code = info?['versionCode'];
+      if (code is! int) return;
+      final version = 'apk:$code';
+      if (!mounted || !await diary.shouldOfferInitialSignIn(version: version)) return;
       final context = navigatorKey.currentContext;
       if (!mounted || context == null || !context.mounted ||
           diary.authenticated || diary.authorBusy) return;
@@ -111,7 +116,7 @@ class _SulfiAppState extends State<SulfiApp> {
         ),
       );
       if (!mounted) return;
-      await diary.markInitialSignInOffered();
+      await diary.markInitialSignInOffered(version: version);
       while (signIn == true && mounted && !diary.authenticated) {
         try {
           await diary.signInAuthor(interactive: true);
