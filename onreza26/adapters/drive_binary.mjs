@@ -111,7 +111,17 @@ export class DriveBinaryStore {
   if (row?.id !== id || row.trashed !== false || row.shared !== publicRead ||
       !owner || permissions.length !== (publicRead ? 2 : 1) ||
       links.length !== (publicRead ? 1 : 0)) {
-   fail('DRIVE_PRIVATE_SCOPE');
+   const scopeReasons = [
+    ...(row?.id !== id ? ['FILE_ID'] : []),
+    ...(row?.trashed !== false ? ['TRASH_STATE'] : []),
+    ...(row?.shared !== publicRead ? ['SHARED_STATE'] : []),
+    ...(!owner ? ['OWNER_PERMISSION'] : []),
+    ...(permissions.length !== (publicRead ? 2 : 1) ? ['PERMISSION_COUNT'] : []),
+    ...(links.length !== (publicRead ? 1 : 0) ? ['LINK_PERMISSION'] : []),
+   ];
+   throw Object.assign(new Error('DRIVE_PRIVATE_SCOPE'), {
+    code:'DRIVE_PRIVATE_SCOPE',status:503,scopeReasons,
+   });
   }
   return row;
  }
