@@ -1,3 +1,4 @@
+import 'alchemist_sync_screen.dart';
 import 'package:flutter/material.dart';
 
 import '../models/audio_asset.dart';
@@ -225,6 +226,14 @@ class HomeComposition extends StatelessWidget {
                         )
                       else
                         const HomeReferenceHeader(),
+                      if (previewEntry == null && controller.capsules != null)
+                        Positioned(top: 0, left: 4, child: IconButton(
+                          key: const Key('home-transfer-queue'),
+                          tooltip: 'Очередь передач',
+                          icon: const Icon(Icons.sync, color: transferYellow),
+                          onPressed: () => AlchemistSyncScreen.open(
+                            navigator: Navigator.of(context), controller: controller),
+                        )),
                       Positioned(
                         top: 0,
                         right: 4,
