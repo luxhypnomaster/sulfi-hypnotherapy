@@ -119,6 +119,7 @@ export class DriveBinaryStore {
     ...(permissions.length !== (publicRead ? 2 : 1) ? ['PERMISSION_COUNT'] : []),
     ...(links.length !== (publicRead ? 1 : 0) ? ['LINK_PERMISSION'] : []),
    ];
+   console.warn(JSON.stringify({event:'DRIVE_PRIVATE_SCOPE',scopeReasons}));
    throw Object.assign(new Error('DRIVE_PRIVATE_SCOPE'), {
     code:'DRIVE_PRIVATE_SCOPE',status:503,scopeReasons,
    });
