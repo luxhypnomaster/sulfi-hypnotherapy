@@ -109,7 +109,7 @@ class _AlchemistQueueIndicatorState extends State<AlchemistQueueIndicator>
         return const SizedBox.shrink();
       }
       return Material(
-        color: ink,
+        color: ink.withValues(alpha: 0.65),
         child: SafeArea(
           bottom: false,
           child: InkWell(
