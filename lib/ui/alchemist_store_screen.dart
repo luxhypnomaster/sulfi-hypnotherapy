@@ -401,6 +401,14 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
               .catchError((Object _) {}),
         );
       }
+      if (widget.controller.diary?.api?.usesR1Identity == true) {
+        final staging = widget.controller.p22Catalog;
+        if (staging == null) throw const FormatException('P22_CATALOG_UNAVAILABLE');
+        if (widget.controller.transferOwner != null && widget.controller.transferOwner != 'public') {
+          await staging.request(P22StagingClient.scope, widget.controller.cloudQueue);
+        }
+        return; // Direct R1 must never fall back to legacy GAS RPC.
+      }
       final runtime = widget.controller.metadata;
       if (runtime != null && !more) {
         final cached = await runtime.cachedCards();
@@ -567,7 +575,8 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
         children: [
           Text(
             widget.controller.metadata?.gateway.label ??
-                'Каталог: прежний API; новый протокол выключен',
+                (widget.controller.diary?.api?.usesR1Identity == true
+                    ? 'Каталог P22' : 'Каталог: прежний API; новый протокол выключен'),
             key: const Key('metadata-capability-status'),
             style: const TextStyle(fontSize: 11),
           ),
@@ -583,7 +592,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
               widget.controller.p22Catalog != null)
             TextButton.icon(
               icon: const Icon(Icons.download_outlined),
-              label: const Text('Файлы каталога P22'),
+              label: const Text('Открыть материалы каталога P22'),
               onPressed: busyId != null ? null : chooseP22Package,
             ),
           Wrap(
@@ -790,7 +799,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
                     )
                   : null,
             ),
-          if (!loading && cards.isEmpty && error == null)
+          if (!loading && cards.isEmpty && error == null && widget.controller.diary?.api?.usesR1Identity != true)
             ListTile(
               title: Text(
                 cursor == null
