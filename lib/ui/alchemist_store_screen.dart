@@ -54,7 +54,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
     final identity = widget.controller.diary?.api?.identityGeneration;
     final view = await widget.controller.p22Catalog?.lastGood(P22StagingClient.scope);
     final capabilities = await widget.controller.p22V2?.client.contentCapabilities() ?? <String>{};
-    if (!mounted || generation != _loadGeneration || serial != _p22ReadSerial || owner != widget.controller.transferOwner || identity != widget.controller.diary?.api?.identityGeneration) return;
+    if (!mounted || !p22ReadIsCurrent((generation, serial, owner, identity), (_loadGeneration, _p22ReadSerial, widget.controller.transferOwner, widget.controller.diary?.api?.identityGeneration))) return;
     setState(() {
       _p22Capabilities = capabilities;
       p22SnapshotReady = view != null;
@@ -935,3 +935,6 @@ bool p22MatchesFilters(Map item, {String? kind, String query = '', String catego
   bool matches(Object? values, String value) => value.trim().isEmpty || (values is List && values.contains(value.trim()));
   return (kind == null || type == kind) && title.toLowerCase().contains(query.trim().toLowerCase()) && matches(card['categoryIds'] ?? item['categoryIds'], category) && matches(card['tags'] ?? item['tags'], tag);
 }
+
+// A completed asynchronous read belongs only to its original identity and request.
+bool p22ReadIsCurrent((int, int, String?, int?) started, (int, int, String?, int?) current) => started == current;
