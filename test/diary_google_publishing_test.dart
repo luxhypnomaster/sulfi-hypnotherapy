@@ -153,6 +153,20 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('initial Google offer is version scoped and preserves explicit logout', () async {
+    controller.dispose();
+    final api = SilentR1Fixture();
+    controller = DiaryController(DiaryRepository(db),
+      authorRepository: DiaryAuthorRepository(db), identity: identity, api: api);
+    await db.insert('app_settings', {'name':'alchemist_signin_offer_seen','value':'1'});
+    expect(await controller.shouldOfferInitialSignIn(version:'apk:39'), isTrue);
+    await controller.markInitialSignInOffered(version:'apk:39');
+    expect(await controller.shouldOfferInitialSignIn(version:'apk:39'), isFalse);
+    expect(await controller.shouldOfferInitialSignIn(version:'apk:40'), isTrue);
+    await db.insert('app_settings', {'name':'alchemist_restore_disabled','value':'1'});
+    expect(await controller.shouldOfferInitialSignIn(version:'apk:40'), isFalse);
+    expect(api.interactiveCalls, 0);
+  });
   test('R1 silent restore never escalates to chooser, including offline', () async {
     controller.dispose();
     final api=SilentR1Fixture();
