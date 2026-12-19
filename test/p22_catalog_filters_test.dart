@@ -3,6 +3,18 @@ import '../lib/ui/alchemist_store_screen.dart';
 import '../lib/services/p22_staging_client.dart';
 
 void main() {
+  test('delayed catalogue reads cannot cross account or identity epoch', () async {
+    final started = (1, 1, 'account-A', 7);
+    var current = started;
+    final pending = Future<void>.microtask(() {});
+    current = (2, 2, 'account-B', 8);
+    await pending;
+    expect(p22ReadIsCurrent(started,current),isFalse);
+    expect(p22ReadIsCurrent(started,(1,1,'account-A',8)),isFalse);
+    expect(p22ReadIsCurrent(started,(1,2,'account-A',7)),isFalse);
+    expect(p22ReadIsCurrent(started,(1,1,'account-B',7)),isFalse);
+    expect(p22ReadIsCurrent(started,started),isTrue);
+  });
   final item = <String,dynamic>{
     'contentId':'fixture', 'type':'module',
     'card':{'title':'Дыхание','shortAnnotation':'Релаксация','categoryIds':['breath'],'tags':['calm']},
