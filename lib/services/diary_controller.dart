@@ -462,7 +462,7 @@ class DiaryController extends ChangeNotifier {
   }
 
   Future<void>? _restoring;
-  Future<bool> shouldOfferInitialSignIn() async {
+  Future<bool> shouldOfferInitialSignIn({String version = 'legacy'}) async {
     if (_closed || !(api?.supportsServerIdentity ?? false) ||
         !canSignIn || authenticated || authorBusy) return false;
     final rows = await repository.database.query(
@@ -471,14 +471,14 @@ class DiaryController extends ChangeNotifier {
       whereArgs: ['alchemist_restore_disabled', 'alchemist_signin_offer_seen'],
     );
     return !_closed && !authenticated && !authorBusy &&
-        !rows.any((row) => row['value'] == '1');
+        !rows.any((row) => (row['name'] == 'alchemist_restore_disabled' && row['value'] == '1') || (row['name'] == 'alchemist_signin_offer_seen' && row['value'] == version));
   }
 
-  Future<void> markInitialSignInOffered() async {
+  Future<void> markInitialSignInOffered({String version = 'legacy'}) async {
     if (_closed) return;
     await repository.database.insert('app_settings', {
       'name': 'alchemist_signin_offer_seen',
-      'value': '1',
+      'value': version,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
