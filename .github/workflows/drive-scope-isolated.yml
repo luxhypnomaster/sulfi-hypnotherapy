@@ -1,0 +1,29 @@
+name: Drive scope isolated
+on:
+  push:
+    branches: [prep/drive-scope-diag-80-1]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+      - run: |
+          python3 - <<'PY'
+          import json, hashlib, subprocess
+          from pathlib import Path
+          p=json.loads(Path('SOURCE_PIN.json').read_text())['runtimeFiles']
+          files=set(subprocess.check_output(['git','ls-files','-z']).decode().split('\0'))-{'','SOURCE_PIN.json'}
+          assert files==set(p), 'inventory mismatch'
+          for f in files:
+              assert hashlib.sha256(Path(f).read_bytes()).hexdigest()==p[f], f
+          PY
+      - run: npm ci
+      - run: node --test onreza26/test/*.test.mjs
+      - run: npm run build
