@@ -201,9 +201,9 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
     } finally { _closeRatingView(ratingView); }
   }
 
-  Future<void> chooseP22Package() async {
+  Future<void> chooseP22Package({String? contentId}) async {
     try {
-      if(P22StagingClient.projectionEffectsEnabled){
+      if(contentId == null && P22StagingClient.projectionEffectsEnabled){
         await showP22ProjectionCatalogue();
         return;
       }
@@ -243,6 +243,11 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
       if (!sameIdentity()) { _closeRatingView(ratingView); return; }
       Map<String,dynamic>? choice;
       try {
+        if (contentId != null) {
+          for (final item in items) {
+            if (item['contentId'] == contentId) { choice = Map<String,dynamic>.from(item); break; }
+          }
+        } else {
         choice = await showDialog<Map<String, dynamic>>(
         context: context,
         builder: (dialog) => ListenableBuilder(
@@ -266,6 +271,7 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
           ),
         ),
         );
+        }
       } finally { _closeRatingView(ratingView); }
       if (!mounted || choice == null || !sameIdentity()) return;
       if (choice['course']?['schemaVersion'] == 2) {
@@ -758,7 +764,9 @@ class _AlchemistStoreScreenState extends State<AlchemistStoreScreen>
             const ListTile(title: Text('Опубликованных материалов пока нет')),
           if (directCatalog)
             for (final item in p22Items.where((x) => (x['title'] ?? x['contentId']).toString().toLowerCase().contains(query.text.trim().toLowerCase())))
-              ListTile(title: Text((item['title'] ?? item['contentId']).toString())),
+              ListTile(title: Text((item['title'] ?? item['contentId']).toString()),
+                trailing: IconButton(icon: const Icon(Icons.download_outlined), tooltip: 'Установить материал',
+                  onPressed: () => chooseP22Package(contentId: item['contentId'] as String))),
           for (final c in cards.where((c) => widget.productKind == null || c['type'] == widget.productKind))
             ListTile(
               leading: c['card']['coverAssetId'] == null
