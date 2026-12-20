@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:sulfi_hypnotherapy/services/alchemist_http.dart';
+import 'package:sulfi_hypnotherapy/services/alchemist_errors.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sulfi_hypnotherapy/services/network_routing.dart';
@@ -81,7 +82,7 @@ void main() {
       expect(requests, 3);
       blocked = true;
       await expectLater(transport.request('POST', url, {}, '{}'),
-          throwsA(isA<PlatformException>()));
+          throwsA(isA<SocketException>()));
       expect(requests, 3); // rejected before socket creation
       blocked = false;
       await expectLater(transport.request('GET', Uri.parse('invalid://host'), {}, null),
@@ -91,6 +92,18 @@ void main() {
       await server.close(force: true);
     }
     }, _RealHttpOverrides());
+  });
+
+  test('Android network refusal uses the existing retryable queue policy', () async {
+    blocked = true;
+    try {
+      await NetworkRouting.instance.begin();
+      fail('A refused network must not obtain a request lease');
+    } on SocketException catch (error) {
+      expect(AlchemistFailure.from(error).retryable, isTrue);
+      expect(AlchemistFailure.from(error).code, 'NETWORK_DNS_OR_SOCKET');
+    }
+    expect(calls.where((c) => c.method == 'network.end'), isEmpty);
   });
 
   testWidgets('network mode and diagnostics are usable without an account', (tester) async {
