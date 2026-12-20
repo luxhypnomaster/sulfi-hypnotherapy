@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'alchemist_diagnostics.dart';
 import 'diary_api.dart';
+import 'network_routing.dart';
 
 typedef AlchemistBytesResponse = ({
   int status,
@@ -21,6 +22,8 @@ class AlchemistHttp {
   final Duration responseTimeout;
   final bool reuseConnections;
   static final Map<HttpOverrides?, HttpClient> _clients = {};
+  static int? _networkRevision;
+
   Future<DiaryResponse> request(
     String method,
     Uri uri,
@@ -51,6 +54,17 @@ class AlchemistHttp {
     int maxBytes = 2 * 1024 * 1024,
     String? envelope,
   }) async {
+    final route = await NetworkRouting.beginForDevice();
+    try {
+    if (route != null && route.revision != _networkRevision) {
+      // Retire idle keep-alives after a mode/network change. Existing requests
+      // may finish; never replay a mutation whose outcome is unknown.
+      for (final client in _clients.values) {
+        client.close(force: false);
+      }
+      _clients.clear();
+      _networkRevision = route.revision;
+    }
     HttpClient create() => HttpClient()
       ..connectionTimeout = const Duration(seconds: 30)
       ..idleTimeout = const Duration(seconds: 30)
@@ -118,6 +132,9 @@ class AlchemistHttp {
       rethrow;
     } finally {
       if (!reuseConnections) client.close(force: true);
+    }
+    } finally {
+      await route?.end();
     }
   }
 }

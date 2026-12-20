@@ -1,0 +1,129 @@
+package ru.sulfi.sulfi_hypnotherapy
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import io.flutter.plugin.common.MethodChannel
+
+/**
+ * NET-VPN-01. One process policy shared by foreground and headless engines.
+ * No VPN service, credentials, proxy, TLS override or automatic request replay.
+ * Network leases prevent a user mode change from racing an in-flight request.
+ */
+object AppNetworkPolicy {
+    private var context: Context? = null
+    private var revision = 0L
+    private var lastRoute = ""
+    private var serial = 0L
+    private val leases = mutableSetOf<Long>()
+    private const val SYSTEM = "system"
+    private const val DIRECT = "direct"
+    private fun prefs(c: Context) = c.getSharedPreferences("sulfi_network_v1", Context.MODE_PRIVATE)
+    private fun manager(c: Context) = c.getSystemService(ConnectivityManager::class.java)
+    private fun mode(c: Context) = if (prefs(c).getString("mode", SYSTEM) == DIRECT) DIRECT else SYSTEM
+    @Synchronized fun initialize(c: Context) { context = c.applicationContext }
+
+    private fun directCap(cm: ConnectivityManager, n: Network): NetworkCapabilities? {
+        val cap = cm.getNetworkCapabilities(n) ?: return null
+        return cap.takeIf {
+            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+    }
+
+    // Reconcile before each request and diagnostic read, including after process
+    // restart, Wi-Fi loss or VPN changes. No polling service/requestNetwork.
+    @Synchronized fun status(): Map<String, Any?> {
+        val c = context ?: throw IllegalStateException("NETWORK_NOT_INITIALIZED")
+        val cm = manager(c)
+        val requested = mode(c)
+        var code = "NETWORK_UNAVAILABLE"
+        var selected: Network? = null
+        var ready = false
+        try {
+            val bound = cm.boundNetworkForProcess
+            if (requested == SYSTEM) {
+                if (bound != null && leases.isNotEmpty()) code = "NETWORK_BUSY"
+                else if (bound == null || cm.bindProcessToNetwork(null)) {
+                    selected = cm.activeNetwork
+                    ready = selected != null
+                    code = if (ready) "SYSTEM" else "NETWORK_UNAVAILABLE"
+                } else code = "NETWORK_BIND_FAILED"
+            } else {
+                @Suppress("DEPRECATION")
+                val candidates = cm.allNetworks.filter { directCap(cm, it) != null }
+                selected = bound?.takeIf { it in candidates }
+                    ?: cm.activeNetwork?.takeIf { it in candidates }
+                    ?: candidates.sortedBy {
+                        if (directCap(cm, it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true) 0 else 1
+                    }.firstOrNull()
+                code = when {
+                    selected == null -> "DIRECT_NETWORK_UNAVAILABLE"
+                    bound != selected && leases.isNotEmpty() -> "NETWORK_BUSY"
+                    bound != selected && !cm.bindProcessToNetwork(selected) -> "NETWORK_BIND_FAILED"
+                    cm.boundNetworkForProcess != selected -> "NETWORK_BIND_FAILED"
+                    else -> { ready = true; "DIRECT_BOUND" }
+                }
+            }
+        } catch (_: SecurityException) { code = "NETWORK_OS_DENIED"; ready = false }
+          catch (_: Exception) { code = "NETWORK_UNAVAILABLE"; ready = false }
+        val cap = selected?.let { cm.getNetworkCapabilities(it) }
+        val defaultCap = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val route = "$requested:$selected:$code:${defaultCap?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}"
+        if (route != lastRoute) { revision++; lastRoute = route }
+        return mapOf(
+            "mode" to requested, "state" to code, "ready" to ready,
+            "revision" to revision,
+            "vpnOnDefault" to (defaultCap?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true),
+            "transport" to when {
+                cap == null -> "none"
+                cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+                cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                else -> "other"
+            },
+            "metered" to (cap?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true),
+            "activeRequests" to leases.size
+        )
+    }
+
+    @Synchronized fun begin(): Map<String, Any?> {
+        val state = status()
+        check(state["ready"] == true) { state["state"].toString() }
+        val id = ++serial
+        leases.add(id)
+        return state + mapOf("lease" to id)
+    }
+    @Synchronized fun end(id: Long) { leases.remove(id) }
+
+    @Synchronized private fun setMode(value: String): Map<String, Any?> {
+        require(value == SYSTEM || value == DIRECT) { "NETWORK_MODE_INVALID" }
+        val c = context ?: throw IllegalStateException("NETWORK_NOT_INITIALIZED")
+        check(leases.isEmpty()) { "NETWORK_BUSY" }
+        check(prefs(c).edit().putString("mode", value).commit()) { "NETWORK_SAVE_FAILED" }
+        // Keep the requested preference even when Android/VPN refuses binding.
+        // DIRECT failure never silently falls back to system/VPN.
+        return status()
+    }
+    fun handle(method: String, arguments: Any?, result: MethodChannel.Result): Boolean {
+        if (!method.startsWith("network.")) return false
+        try {
+            val value: Any? = when (method) {
+                "network.status" -> status()
+                "network.set" -> setMode(arguments as String)
+                "network.begin" -> begin()
+                "network.end" -> { end((arguments as Number).toLong()); null }
+                else -> { result.notImplemented(); return true }
+            }
+            result.success(value)
+        } catch (e: Exception) {
+            val code = e.message?.takeIf { it.matches(Regex("NETWORK_[A-Z_]{1,48}")) } ?: "NETWORK_UNAVAILABLE"
+            result.error(code, code, null)
+        }
+        return true
+    }
+}

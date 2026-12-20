@@ -220,8 +220,8 @@ object TransferPlatform {
                     "status" -> result.success(mapOf("running" to TransferRuntime.running, "needsUserStart" to prefs(c).getBoolean("needsUserStart", false), "stopReason" to TransferRuntime.stopReason, "openQueue" to TransferRuntime.consumeOpen()))
                     "paths" -> result.success(mapOf("support" to c.filesDir.absolutePath, "foregroundService" to TransferRuntime.foregroundService))
                     "network" -> {
-                        val manager = c.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-                        result.success(mapOf("available" to (manager.activeNetwork != null), "metered" to manager.isActiveNetworkMetered))
+                        val state = ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy.status()
+                        result.success(mapOf("available" to state["ready"], "metered" to state["metered"]))
                     }
                     "freeBytes" -> result.success(c.filesDir.usableSpace)
                     "probeAudio", "probeVideo" -> mediaExecutor.execute {
@@ -259,6 +259,7 @@ object TransferRuntime {
     fun consumeOpen(): Boolean { val v = openQueue; openQueue = false; return v }
     fun start(c: Context, finished: () -> Unit): Boolean {
         if (running) { channel?.invokeMethod("wake", null); return false }
+        ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy.initialize(c.applicationContext)
         context = c.applicationContext; complete = finished; stopReason = null; runId++; lastNotice = 0L
         foregroundService = Build.VERSION.SDK_INT < 34 && c is TransferForegroundService
         // Recovery is a new executor too: remove the obsolete WAITING notice
@@ -271,6 +272,9 @@ object TransferRuntime {
         // auto-registration here could disturb an ongoing self-hypnosis session.
         headless.plugins.add(com.tekartik.sqflite.SqflitePlugin())
         engine = headless
+        MethodChannel(headless.dartExecutor.binaryMessenger, "ru.sulfi/device_files").setMethodCallHandler { call, result ->
+            if (!ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy.handle(call.method, call.arguments, result)) result.notImplemented()
+        }
         TransferPlatform.attach(c.applicationContext, headless.dartExecutor.binaryMessenger, true)
         ru.sulfi.sulfi_hypnotherapy.R1NativeBridge.attachWorker(c.applicationContext, headless.dartExecutor.binaryMessenger)
         headless.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint(loader.findAppBundlePath(), "transferMain"))

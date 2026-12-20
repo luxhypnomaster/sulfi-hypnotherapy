@@ -7,6 +7,7 @@ import '../services/alchemist_errors.dart';
 import '../services/device_files.dart';
 import '../services/diary_controller.dart';
 import 'design.dart';
+import 'network_mode_panel.dart';
 
 /// One view of the same session used by the diary, catalog and transfer runner.
 class GoogleAccountPanel extends StatefulWidget {
@@ -44,6 +45,8 @@ class _GoogleAccountPanelState extends State<GoogleAccountPanel> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          const NetworkModePanel(),
+          const Divider(),
           const Text(
             'Google-аккаунт',
             style: TextStyle(

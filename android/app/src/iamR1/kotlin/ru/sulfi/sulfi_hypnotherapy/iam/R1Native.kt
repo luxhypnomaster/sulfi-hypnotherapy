@@ -174,12 +174,15 @@ object R1Native {
     }
     private fun post(path: String, body: JSONObject, bearer: String? = null): JSONObject {
         demand(path in setOf("enroll/challenge","enroll/complete","resume/challenge","resume/complete","session/logout"))
+        val lease = ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy.begin()["lease"] as Long
+        try {
         val conn = URL(host+"/_iam/r1/"+path).openConnection() as HttpsURLConnection
         try {
             conn.instanceFollowRedirects=false; conn.requestMethod="POST"
             conn.connectTimeout=30000; conn.readTimeout=30000; conn.doOutput=true; conn.useCaches=false
             conn.setRequestProperty("Content-Type","application/json")
             conn.setRequestProperty("Cache-Control","no-store")
+            conn.setRequestProperty("Connection","close")
             if(bearer!=null)conn.setRequestProperty("Authorization","Bearer "+bearer)
             val payload=bytes(body.toString()); demand(payload.size<=128*1024)
             conn.setFixedLengthStreamingMode(payload.size)
@@ -207,6 +210,7 @@ object R1Native {
             }
             return JSONObject(String(reply,Charsets.UTF_8))
         } finally { conn.disconnect() }
+        } finally { ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy.end(lease) }
     }
     private fun challenge(q: JSONObject,b: Binding,ttl: Long) {
         demand(q.getString("environment")==b.environment && q.getString("audience")==b.audience)
