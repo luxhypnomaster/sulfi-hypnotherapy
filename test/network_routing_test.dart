@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sulfi_hypnotherapy/services/network_routing.dart';
 import 'package:sulfi_hypnotherapy/ui/network_mode_panel.dart';
 
+class _RealHttpOverrides extends HttpOverrides {}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('ru.sulfi/device_files');
@@ -55,6 +57,7 @@ void main() {
   });
 
   test('HTTP retires old route pools, releases failures, never replays mutations', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final ports = <int>[];
     var requests = 0;
@@ -87,6 +90,7 @@ void main() {
     } finally {
       await server.close(force: true);
     }
+    }, _RealHttpOverrides());
   });
 
   testWidgets('network mode and diagnostics are usable without an account', (tester) async {
