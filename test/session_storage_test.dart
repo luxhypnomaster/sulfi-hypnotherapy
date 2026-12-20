@@ -335,17 +335,28 @@ void main() {
       expect(await audio.list(), hasLength(1));
     },
   );
-  test('reset clears all related entities and private audio but not external sources', () async {
+  test('reset obeys edition permissions and never removes external sources', () async {
     await addSample();
     await controller.saveAsTemplate('Источник', '');
     await sessions.startRun(await controller.snapshotForStart());
     final external = await File(p.join(root.path, 'external.wav'))
         .writeAsBytes([0]);
-    await library.reset();
-    expect(await sessions.history(), isEmpty);
-    expect(await sessions.templates(), isEmpty);
-    expect(await sessions.loadDraft(), isNull);
-    expect(await audio.list(), isEmpty);
+    if (library.policy.clientEdition) {
+      final file = library.fileFor(sampleAsset());
+      final before = await file.readAsBytes();
+      await expectLater(library.reset(), throwsA(isA<LibraryException>()));
+      expect(await sessions.history(), hasLength(1));
+      expect(await sessions.templates(), hasLength(1));
+      expect(await sessions.loadDraft(), isNotNull);
+      expect(await audio.list(), hasLength(1));
+      expect(await file.readAsBytes(), before);
+    } else {
+      await library.reset();
+      expect(await sessions.history(), isEmpty);
+      expect(await sessions.templates(), isEmpty);
+      expect(await sessions.loadDraft(), isNull);
+      expect(await audio.list(), isEmpty);
+    }
     expect(await external.exists(), isTrue);
   });
   test('missing audio and unsupported mic blocks cannot start a run', () async {
