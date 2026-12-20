@@ -18,9 +18,11 @@ class AlchemistHttp {
   const AlchemistHttp({
     this.responseTimeout = const Duration(seconds: 90),
     this.reuseConnections = true,
+    this.routing,
   });
   final Duration responseTimeout;
   final bool reuseConnections;
+  final NetworkRouting? routing;
   static final Map<HttpOverrides?, HttpClient> _clients = {};
   static int? _networkRevision;
 
@@ -54,7 +56,9 @@ class AlchemistHttp {
     int maxBytes = 2 * 1024 * 1024,
     String? envelope,
   }) async {
-    final route = await NetworkRouting.beginForDevice();
+    final route = routing == null
+        ? await NetworkRouting.beginForDevice()
+        : await routing!.begin();
     try {
     if (route != null && route.revision != _networkRevision) {
       // Retire idle keep-alives after a mode/network change. Existing requests

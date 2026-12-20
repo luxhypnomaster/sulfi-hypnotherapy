@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.embedding.engine.FlutterEngine
 
 /**
  * NET-VPN-01. One process policy shared by foreground and headless engines.
@@ -16,13 +17,25 @@ object AppNetworkPolicy {
     private var revision = 0L
     private var lastRoute = ""
     private var serial = 0L
-    private val leases = mutableSetOf<Long>()
+    private val leases = mutableMapOf<Long, String>()
     private const val SYSTEM = "system"
     private const val DIRECT = "direct"
     private fun prefs(c: Context) = c.getSharedPreferences("sulfi_network_v1", Context.MODE_PRIVATE)
     private fun manager(c: Context) = c.getSystemService(ConnectivityManager::class.java)
     private fun mode(c: Context) = if (prefs(c).getString("mode", SYSTEM) == DIRECT) DIRECT else SYSTEM
     @Synchronized fun initialize(c: Context) { context = c.applicationContext }
+
+    fun engineOwner(engine: FlutterEngine): String {
+        val owner = java.util.UUID.randomUUID().toString()
+        engine.addEngineLifecycleListener(object : FlutterEngine.EngineLifecycleListener {
+            override fun onPreEngineRestart() { releaseOwner(owner) }
+            override fun onEngineWillDestroy() { releaseOwner(owner) }
+        })
+        return owner
+    }
+    @Synchronized private fun releaseOwner(owner: String) {
+        leases.entries.removeAll { it.value == owner }
+    }
 
     private fun directCap(cm: ConnectivityManager, n: Network): NetworkCapabilities? {
         val cap = cm.getNetworkCapabilities(n) ?: return null
@@ -91,11 +104,11 @@ object AppNetworkPolicy {
         )
     }
 
-    @Synchronized fun begin(): Map<String, Any?> {
+    @Synchronized fun begin(owner: String = "native-http"): Map<String, Any?> {
         val state = status()
         check(state["ready"] == true) { state["state"].toString() }
         val id = ++serial
-        leases.add(id)
+        leases[id] = owner
         return state + mapOf("lease" to id)
     }
     @Synchronized fun end(id: Long) { leases.remove(id) }
@@ -109,13 +122,13 @@ object AppNetworkPolicy {
         // DIRECT failure never silently falls back to system/VPN.
         return status()
     }
-    fun handle(method: String, arguments: Any?, result: MethodChannel.Result): Boolean {
+    fun handle(method: String, arguments: Any?, result: MethodChannel.Result, owner: String): Boolean {
         if (!method.startsWith("network.")) return false
         try {
             val value: Any? = when (method) {
                 "network.status" -> status()
                 "network.set" -> setMode(arguments as String)
-                "network.begin" -> begin()
+                "network.begin" -> begin(owner)
                 "network.end" -> { end((arguments as Number).toLong()); null }
                 else -> { result.notImplemented(); return true }
             }

@@ -272,8 +272,9 @@ object TransferRuntime {
         // auto-registration here could disturb an ongoing self-hypnosis session.
         headless.plugins.add(com.tekartik.sqflite.SqflitePlugin())
         engine = headless
+        val networkOwner = ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy.engineOwner(headless)
         MethodChannel(headless.dartExecutor.binaryMessenger, "ru.sulfi/device_files").setMethodCallHandler { call, result ->
-            if (!ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy.handle(call.method, call.arguments, result)) result.notImplemented()
+            if (!ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy.handle(call.method, call.arguments, result, networkOwner)) result.notImplemented()
         }
         TransferPlatform.attach(c.applicationContext, headless.dartExecutor.binaryMessenger, true)
         ru.sulfi.sulfi_hypnotherapy.R1NativeBridge.attachWorker(c.applicationContext, headless.dartExecutor.binaryMessenger)

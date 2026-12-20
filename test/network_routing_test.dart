@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
+import 'package:sulfi_hypnotherapy/services/alchemist_http.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sulfi_hypnotherapy/services/network_routing.dart';
@@ -25,7 +28,9 @@ void main() {
         case 'network.set':
           if (blocked) throw PlatformException(code: 'NETWORK_BUSY');
           mode = call.arguments as String; return state();
-        case 'network.begin': return {...state(), 'lease': 71};
+        case 'network.begin':
+          if (blocked) throw PlatformException(code: 'NETWORK_BUSY');
+          return {...state(), 'lease': 71};
         case 'network.end': return null;
       }
       throw MissingPluginException();
@@ -47,6 +52,41 @@ void main() {
     expect(calls.where((c) => c.method == 'network.end').length, 1);
     expect(calls.last.arguments, 71);
     expect(calls.every((c) => c.method.startsWith('network.')), isTrue);
+  });
+
+  test('HTTP retires old route pools, releases failures, never replays mutations', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final ports = <int>[];
+    var requests = 0;
+    server.listen((request) async {
+      requests++;
+      ports.add(request.connectionInfo!.remotePort);
+      await request.drain<void>();
+      request.response.statusCode = 503;
+      await request.response.close();
+    });
+    final url = Uri.parse('http://127.0.0.1:${server.port}/mutation');
+    const transport = AlchemistHttp(routing: NetworkRouting());
+    try {
+      expect((await transport.request('POST', url, {}, '{}')).status, 503);
+      expect(requests, 1);
+      await transport.request('POST', url, {}, '{}');
+      expect(ports[0], ports[1]);
+      await NetworkRouting.instance.setMode('direct');
+      await transport.request('POST', url, {}, '{}');
+      expect(ports[2], isNot(ports[1]));
+      expect(requests, 3);
+      blocked = true;
+      await expectLater(transport.request('POST', url, {}, '{}'),
+          throwsA(isA<PlatformException>()));
+      expect(requests, 3); // rejected before socket creation
+      blocked = false;
+      await expectLater(transport.request('GET', Uri.parse('invalid://host'), {}, null),
+          throwsA(anything));
+      expect(calls.where((c) => c.method == 'network.end').length, 4);
+    } finally {
+      await server.close(force: true);
+    }
   });
 
   testWidgets('network mode and diagnostics are usable without an account', (tester) async {

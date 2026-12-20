@@ -31,6 +31,7 @@ class MainActivity: AudioServiceActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         AppNetworkPolicy.initialize(applicationContext)
+        val networkOwner = AppNetworkPolicy.engineOwner(flutterEngine)
         NotificationPermission.attach(this, flutterEngine.dartExecutor.binaryMessenger)
         R1NativeBridge.attachForeground(this, flutterEngine.dartExecutor.binaryMessenger)
         // A pre-upgrade MASTER headless job must not race the R1 foreground queue.
@@ -47,7 +48,7 @@ class MainActivity: AudioServiceActivity() {
         }
         if (intent?.getBooleanExtra("sulfi_transfer_queue", false) == true) ru.sulfi.sulfi_hypnotherapy.transfer.TransferRuntime.requestOpen()
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ru.sulfi/device_files").setMethodCallHandler { call, result ->
-            if (AppNetworkPolicy.handle(call.method, call.arguments, result)) return@setMethodCallHandler
+            if (AppNetworkPolicy.handle(call.method, call.arguments, result, networkOwner)) return@setMethodCallHandler
             when (call.method) {
                 "capturePhoto" -> {
                     if (cameraResult != null) { result.error("BUSY", "Камера уже открыта", null); return@setMethodCallHandler }
