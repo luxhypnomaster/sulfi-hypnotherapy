@@ -2,6 +2,7 @@ name: LOCAL-DATA-01 isolated
 on:
   push:
     branches: ['prep/apk38-defects-80-1', 'prep/net-vpn01-80-1']
+    paths-ignore: ['reports/**']
 concurrency:
   group: ld11-${{ github.ref }}
   cancel-in-progress: true
@@ -32,4 +33,5 @@ jobs:
           java-version: '21'
       - uses: ./.github/actions/setup-flutter
       - run: flutter pub get
+      - run: flutter test test/network_routing_test.dart test/task4_migration_test.dart test/v42_migration_test.dart test/session_storage_test.dart --dart-define=SULFI_GOOGLE_WEB_CLIENT_ID=325102995568-07pk1fcqvfnkp27kkmv7ple39enin31d.apps.googleusercontent.com --dart-define=SULFI_ALCHEMIST_API=https://protocol22-staging-protokol22.onreza.app --dart-define=SULFI_PROJECT22=true --dart-define=SULFI_P22_IAM_R1=true --dart-define=SULFI_P22_CATALOG_READ=true --dart-define=SULFI_P22_PACKAGE_MEDIA=true --dart-define=SULFI_P22_FILES_V2=true --dart-define=SULFI_P22_IAM_ENVIRONMENT=staging --dart-define=SULFI_P22_IAM_AUDIENCE=protocol22-staging --dart-define=SULFI_GAS7_RELEASE_UPDATE=false --dart-define=SULFI_P22_ADMIN_IAM_WRITES=false --dart-define=SULFI_TRANSFER_PROBE=false --dart-define=SULFI_AUTH19_STAGING=false --dart-define=SULFI_GAS7_R1=false --dart-define=SULFI_EDITION=${{ matrix.edition }} --dart-define=SULFI_P22_ADMIN_READ=${{ matrix.edition == 'master' }} --dart-define=SULFI_P22_ADMIN_V1=${{ matrix.edition == 'master' }}
       - run: flutter build apk --debug --dart-define=SULFI_GOOGLE_WEB_CLIENT_ID=325102995568-07pk1fcqvfnkp27kkmv7ple39enin31d.apps.googleusercontent.com --dart-define=SULFI_ALCHEMIST_API=https://protocol22-staging-protokol22.onreza.app --dart-define=SULFI_PROJECT22=true --dart-define=SULFI_P22_IAM_R1=true --dart-define=SULFI_P22_CATALOG_READ=true --dart-define=SULFI_P22_PACKAGE_MEDIA=true --dart-define=SULFI_P22_FILES_V2=true --dart-define=SULFI_P22_IAM_ENVIRONMENT=staging --dart-define=SULFI_P22_IAM_AUDIENCE=protocol22-staging --dart-define=SULFI_GAS7_RELEASE_UPDATE=false --dart-define=SULFI_P22_ADMIN_IAM_WRITES=false --dart-define=SULFI_TRANSFER_PROBE=false --dart-define=SULFI_AUTH19_STAGING=false --dart-define=SULFI_GAS7_R1=false --dart-define=SULFI_EDITION=${{ matrix.edition }} --dart-define=SULFI_P22_ADMIN_READ=${{ matrix.edition == 'master' }} --dart-define=SULFI_P22_ADMIN_V1=${{ matrix.edition == 'master' }}

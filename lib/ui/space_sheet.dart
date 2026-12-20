@@ -8,6 +8,7 @@ import '../services/preview_player.dart';
 import '../services/access_policy.dart';
 import 'backup_screen.dart';
 import 'google_account_panel.dart';
+import 'network_mode_panel.dart';
 import 'content_catalog_screen.dart';
 import 'notification_permission.dart';
 
@@ -34,6 +35,8 @@ Future<void> showSpaceSheet(
             style: Theme.of(context).textTheme.headlineSmall,
           ),
           const SizedBox(height: 16),
+          const NetworkModePanel(),
+          const Divider(),
           if (controller?.diary != null) ...[
             GoogleAccountPanel(diary: controller!.diary!),
             const Divider(),
