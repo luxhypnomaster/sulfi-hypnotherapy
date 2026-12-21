@@ -17,7 +17,7 @@ class NetTlsTunnel {
 
   HttpClient createClient({SecurityContext? context}) {
     final client = HttpClient(context: context)
-      ..findProxy = (_) => 'DIRECT'
+      ..findProxy = ((_) => 'DIRECT')
       ..connectionTimeout = const Duration(seconds: 30)
       ..idleTimeout = const Duration(seconds: 30)
       ..maxConnectionsPerHost = 2;
