@@ -111,6 +111,7 @@ flutter {
 }
 
 dependencies {
+    implementation("computer.iroh:iroh-android:1.2.0")
     testImplementation("junit:junit:4.13.2")
     if (sulfiIamR1) {
         implementation("androidx.credentials:credentials:1.5.0")
