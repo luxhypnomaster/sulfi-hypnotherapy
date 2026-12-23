@@ -1,6 +1,6 @@
 package ru.sulfi.sulfi_hypnotherapy.net
 
-import iroh.*
+import computer.iroh.*
 
 /** Experimental transport only. No HTTP framing or TLS termination. */
 internal class IrohByteStream private constructor(
