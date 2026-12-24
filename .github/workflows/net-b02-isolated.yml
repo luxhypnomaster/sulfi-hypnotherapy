@@ -17,3 +17,4 @@ jobs:
       - run: cargo +stable test
       - run: cargo +stable build --release
       - run: env -u ALCHEMIC_IROH_ENABLED ./target/release/alchemic-iroh-gateway
+      - run: node --test p22-identity.test.mjs
