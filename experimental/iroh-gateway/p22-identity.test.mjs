@@ -18,13 +18,13 @@ function fixture() {
       assert.equal(record.virgin,true);
       assert.equal(record.secret,null);
       installs++;
-      record = {virgin:false,secret,pin:structuredClone(pin)};
+      record = {virgin:false,secret,pin:structuredClone(pin),independentCustodyVerified:true};
       recovery = structuredClone(record);
       return {committed:true,independentCustodyVerified:true};
     },
     restoreAuthorized: async (_,pin) => {
       assert.deepEqual(pin,recovery.pin);
-      return recovery.secret;
+      return {secret:recovery.secret,authorized:true,independentCustodyVerified:recovery.independentCustodyVerified,endpointId:recovery.pin.endpointId};
     },
     restoreMissingAtomically: async (_,secret,pin) => {
       assert.equal(record.secret,null);
@@ -107,4 +107,16 @@ test('protected materialization and real fail-closed serving process, no key reg
     await restarted.dispose();
     await exec(binary,[],{env:{...env,ALCHEMIC_IROH_ENABLED:'0'},timeout:5000});
   } finally {await rm(root,{recursive:true,force:true});}
+});
+
+test('unverified independent custody cannot be silently accepted after ambiguous installation', async () => {
+  const f=fixture(); await f.run('FIRST_INSTALL');
+  f.patch({independentCustodyVerified:false});
+  await assert.rejects(f.run('FIRST_INSTALL'),/IROH_CUSTODY_UNVERIFIED/);
+  await assert.rejects(f.run('UPDATE'),/IROH_CUSTODY_UNVERIFIED/);
+  assert.deepEqual(f.counts(),[1,0]);
+  f.patch({independentCustodyVerified:true,secret:null});
+  f.recoveryPatch({independentCustodyVerified:false});
+  await assert.rejects(f.run('EXISTING_AUTHORIZED_RECOVERY'),/IROH_RECOVERY_UNVERIFIED/);
+  assert.deepEqual(f.counts(),[1,0]);
 });
