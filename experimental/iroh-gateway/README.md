@@ -32,16 +32,18 @@ p22-identity.mjs provides a narrow lifecycle contract for existing scoped
 protected configuration and independently verified recovery ports.
 FIRST_INSTALL requires positively confirmed virgin scope and explicit
 admission; installs via atomic create-if-virgin and verified independent
-custody receipt, never automatically retries an ambiguous write. UPDATE,
+custody receipt, never automatically retries an ambiguous write. Every later
+read requires independently verified durable custody evidence. UPDATE,
 RESTART and ROLLBACK read the same secret and compare the derived pin.
 EXISTING_AUTHORIZED_RECOVERY only restores missing secret via an authorized
 independent receipt and CAS; corrupt existing secret is not overwritten.
 Use separate ONREZA protected configuration, not drive_oauth_vault or
 a new DB/service. No actual provider port or recovery qualification yet.
 
-The deployment adapter must materialize the verified protected secret into
-a 0600 file in a private runtime directory and inject the independently
-retained expected pin above. Do not mount a writable release directory for
+prepareRuntimeIdentity materializes the verified injected protected secret
+into a 0600 file in a 0700 private runtime directory and returns only the
+runtime environment (path and public pin), with a disposal hook. The native
+P22 executor must bind actual protected secret custody and process startup. Do not mount a writable release directory for
 persistent secret custody. Failure disables gateway only; HTTPS is unchanged.
 The artifact is public: version, endpointId, environment, origin (canonical
 HTTPS URL origin), alpn, generation, validUntil (Unix milliseconds),
@@ -66,11 +68,32 @@ readback, missing/corrupt/replaced secret, permission/symlink rejection,
 direct multiplexing with independent clients, half-close, wrong ID and origin
 independence on shutdown. Node tests use synthetic protected-port fixtures
 with actual binary derivation. They do not prove hosted secret persistence
-or independent recovery. Direct fixture uses plaintext echo to qualify
-byte transport only, not real TLS/IAM/HTTPS regression.
+or independent recovery. A separate real TLS fixture uses an ephemeral synthetic cert and HTTPS origin:
+valid trust/hostname, denied wrong cert/hostname, synthetic valid/invalid
+Authorization, and ordinary HTTPS after gateway stop. It does not qualify
+production ONREZA IAM or IP rate-limit semantics.
 NET-Q01–12 / NET-V01–10 / NI-06: record exact SHA, job, conditions and
-PASS/FAIL/NOT_RUN. Relay, Android FFI, actual TLS/IAM, controlled VPN,
+PASS/FAIL/NOT_RUN. Relay, Android FFI, actual ONREZA TLS/IAM, controlled VPN,
 real P22 provider lifecycle, recovery and signed APK delivery remain NOT_RUN
 until separately evidenced. Do not infer VPN bypass from active VPN or direct
 route. No deploy/APK/main changes. READY_HANDOFF withheld until applicable
 server qualification and integration boundaries are established.
+
+## Existing P22 protected execution boundary
+MAIN 5d837ce4f4e804b608e875f860674d1a16a080c8:
+scripts/alchemist/deployment-gateway-ports.mjs readEnvironment checks scope
+and secret metadata. Its writeMissingAtomically intentionally rejects
+GATEWAY_CONFIG_NOT_PREPARED; CI does not write provider configuration.
+scripts/alchemist/p22-execution-material.mjs requires native scoped staging,
+exclusive config writer, no independent auto and protected readback.
+These files are absent on the B02 baseline. Integration must bind the native
+protected stage, NOT bypass that guard, and qualify independent recovery.
+The OAuth-only scripts/alchemist/sql/p22-clean-vault.sql is not a key store.
+The pin and secret must be atomically created only for an explicitly proven
+virgin gateway installation, never inferred from missing variables.
+
+Cargo.lock captured from successful isolated CI 51684464685 and pinned.
+Actual Rust iroh 1.4.1, resolved iroh-relay 1.7.0 and noq 1.7.0 differ from
+the previously inspected FFI 1.2.0 upstream lock (relay 1.4.1/noq 1.4.0).
+This is a tested Rust candidate lock, NOT proof of FFI/relay compatibility.
+APP-NET/NET-APP must qualify the exact pair; do not silently change the lock.
