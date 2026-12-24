@@ -14,7 +14,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
-      - run: cargo +stable test
-      - run: cargo +stable build --release
+      - name: Resolve experimental dependency lock
+        run: |
+          cargo +stable generate-lockfile
+          echo B02_CARGO_LOCK_BEGIN
+          cat Cargo.lock
+          echo B02_CARGO_LOCK_END
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --release --locked
       - run: env -u ALCHEMIC_IROH_ENABLED ./target/release/alchemic-iroh-gateway
       - run: node --test p22-identity.test.mjs
