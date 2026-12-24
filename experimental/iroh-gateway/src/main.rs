@@ -70,6 +70,7 @@ async fn serve(endpoint: Endpoint, origin: SocketAddr, stop: impl std::future::F
                         let conn = timeout(Duration::from_secs(10), incoming).await??;
                         let mut rate = Rate::new(16);
                         let mut prior = "";
+                        let mut last_stream = std::time::Instant::now();
                         let mut samples = tokio::time::interval(Duration::from_secs(2));
                         let local = Arc::new(Semaphore::new(8));
                         let mut active = tokio::task::JoinSet::new();
@@ -77,6 +78,7 @@ async fn serve(endpoint: Endpoint, origin: SocketAddr, stop: impl std::future::F
                             tokio::select! {
                                 _ = conn.closed() => break,
                                 _ = samples.tick() => {
+                                    if active.is_empty() && last_stream.elapsed() >= Duration::from_secs(120) { break; }
                                     let paths = conn.paths();
                                     let direct = paths.iter().any(|p| p.is_selected() && p.is_ip());
                                     let relay = paths.iter().any(|p| p.is_selected() && p.is_relay());
@@ -86,14 +88,10 @@ async fn serve(endpoint: Endpoint, origin: SocketAddr, stop: impl std::future::F
                                         prior = current;
                                     }
                                 },
-                                _ = active.join_next(), if !active.is_empty() => {},
-                                incoming = timeout(Duration::from_secs(120), conn.accept_bi()) => {
-                                    let (mut send, mut recv) = match incoming {
-                                        Ok(Ok(pair)) => pair,
-                                        Ok(Err(_)) => break,
-                                        Err(_) if !active.is_empty() => continue,
-                                        Err(_) => break,
-                                    };
+                                _ = active.join_next(), if !active.is_empty() => { last_stream = std::time::Instant::now(); },
+                                incoming = conn.accept_bi() => {
+                                    let (mut send, mut recv) = match incoming { Ok(pair) => pair, Err(_) => break };
+                                    last_stream = std::time::Instant::now();
                                     if !rate.allow() {
                                         conn.close(1u32.into(), b"rate limit");
                                         break;
@@ -277,7 +275,7 @@ mod transport_tests {
             let client2 = Endpoint::builder(presets::Minimal).relay_mode(iroh::RelayMode::Disabled).bind().await?;
             assert_ne!(client1.id(), client2.id());
             let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-            let gateway = tokio::spawn(serve(server, origin_addr, async { let _ = stop_rx.await; }));
+            let gateway = tokio::spawn(serve(server, origin_addr, async move { let _ = stop_rx.await; }));
             let c1 = client1.connect(addr.clone(), ALPN).await?;
             let c2 = client2.connect(addr.clone(), ALPN).await?;
             let exchange = |(conn, n): (iroh::endpoint::Connection, u8)| async move {
