@@ -22,29 +22,70 @@ async fn main() -> Result<()> {
     let key_path = std::env::var("ALCHEMIC_IROH_KEY_FILE").context("identity path missing")?;
     let expected = std::env::var("ALCHEMIC_IROH_EXPECTED_ENDPOINT_ID").context("expected identity missing")?;
     let secret = load_identity(std::path::Path::new(&key_path), &expected)?;
-    let endpoint = Endpoint::builder(presets::N0).secret_key(secret).alpns(vec![ALPN.to_vec()]).bind().await?;
+    let endpoint = Endpoint::builder(presets::N0).secret_key(secret).alpns(vec![ALPN.to_vec()]).transport_config(transport_limits()).bind().await?;
+    serve(endpoint, origin, async { let _ = tokio::signal::ctrl_c().await; }).await;
+    Ok(())
+}
+
+fn transport_limits() -> iroh::endpoint::QuicTransportConfig {
+    iroh::endpoint::QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(8u32.into())
+        .max_concurrent_uni_streams(0u32.into())
+        .stream_receive_window(65536u32.into())
+        .receive_window(524288u32.into())
+        .send_window(524288)
+        .build()
+}
+
+struct Rate { start: std::time::Instant, used: u32, max: u32 }
+impl Rate {
+    fn new(max: u32) -> Self { Self { start: std::time::Instant::now(), used: 0, max } }
+    fn allow(&mut self) -> bool {
+        if self.start.elapsed() >= Duration::from_secs(1) { self.start = std::time::Instant::now(); self.used = 0; }
+        if self.used >= self.max { return false; }
+        self.used += 1;
+        true
+    }
+}
+
+async fn serve(endpoint: Endpoint, origin: SocketAddr, stop: impl std::future::Future<Output=()>) {
+    tokio::pin!(stop);
+    let mut admission = Rate::new(32);
     let limit = Arc::new(Semaphore::new(16));
     let streams = Arc::new(Semaphore::new(64));
     let mut connections = tokio::task::JoinSet::new();
     eprintln!("gateway ready; vpn_route=UNKNOWN");
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
+            _ = &mut stop => break,
             _ = connections.join_next(), if !connections.is_empty() => {},
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else { break };
+                if !admission.allow() { drop(incoming); continue; }
                 let Ok(permit) = limit.clone().try_acquire_owned() else { drop(incoming); continue };
                 let streams = streams.clone();
                 connections.spawn(async move {
                     let _permit = permit;
                     let result: Result<()> = async {
                         let conn = timeout(Duration::from_secs(10), incoming).await??;
-                        eprintln!("peer={} path=unknown vpn_route=UNKNOWN", conn.remote_id());
+                        let mut rate = Rate::new(16);
+                        let mut prior = "";
+                        let mut samples = tokio::time::interval(Duration::from_secs(2));
                         let local = Arc::new(Semaphore::new(8));
                         let mut active = tokio::task::JoinSet::new();
                         loop {
                             tokio::select! {
                                 _ = conn.closed() => break,
+                                _ = samples.tick() => {
+                                    let paths = conn.paths();
+                                    let direct = paths.iter().any(|p| p.is_selected() && p.is_ip());
+                                    let relay = paths.iter().any(|p| p.is_selected() && p.is_relay());
+                                    let current = match (direct, relay) { (true,true) => "mixed", (true,false) => "direct", (false,true) => "relay", _ => "unknown" };
+                                    if current != prior {
+                                        eprintln!("peer={} selected_path={} vpn_route=UNKNOWN", conn.remote_id(), current);
+                                        prior = current;
+                                    }
+                                },
                                 _ = active.join_next(), if !active.is_empty() => {},
                                 incoming = timeout(Duration::from_secs(120), conn.accept_bi()) => {
                                     let (mut send, mut recv) = match incoming {
@@ -53,9 +94,12 @@ async fn main() -> Result<()> {
                                         Err(_) if !active.is_empty() => continue,
                                         Err(_) => break,
                                     };
+                                    if !rate.allow() {
+                                        conn.close(1u32.into(), b"rate limit");
+                                        break;
+                                    }
                                     let (Ok(local_permit), Ok(global_permit)) = (local.clone().try_acquire_owned(), streams.clone().try_acquire_owned()) else {
-                                        // Dropping unfinished streams resets the rejected stream.
-                                        drop(send); drop(recv); continue
+                                        let _ = send.reset(1u32.into()); let _ = recv.stop(1u32.into()); continue
                                     };
                                     active.spawn(async move {
                                         let (_local, _global) = (local_permit, global_permit);
@@ -77,7 +121,7 @@ async fn main() -> Result<()> {
                                             }
                                             Ok(())
                                         }.await;
-                                        if result.is_err() { eprintln!("gateway stream failed"); }
+                                        if result.is_err() { let _ = send.reset(2u32.into()); let _ = recv.stop(2u32.into()); eprintln!("gateway stream failed"); }
                                     });
                                 }
                             }
@@ -92,7 +136,6 @@ async fn main() -> Result<()> {
     }
     endpoint.close().await;
     connections.shutdown().await;
-    Ok(())
 }
 
 // The provisioner, not the serving process, owns generation. Every startup
@@ -196,5 +239,71 @@ async fn wait_idle(activity: Arc<std::sync::Mutex<std::time::Instant>>) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         if activity.lock().unwrap().elapsed() >= Duration::from_secs(60) { return; }
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    use tokio::{net::TcpListener, io::{AsyncReadExt, AsyncWriteExt}};
+    #[test]
+    fn bounded_rate() {
+        let mut r = Rate::new(2);
+        assert!(r.allow()); assert!(r.allow()); assert!(!r.allow());
+        r.start -= Duration::from_secs(1);
+        assert!(r.allow());
+    }
+
+    #[tokio::test]
+    async fn direct_multiplex_independent_clients_half_close_and_wrong_id() -> Result<()> {
+        timeout(Duration::from_secs(30), async {
+            let origin = TcpListener::bind("127.0.0.1:0").await?;
+            let origin_addr = origin.local_addr()?;
+            let origin_task = tokio::spawn(async move {
+                while let Ok((mut tcp,_)) = origin.accept().await {
+                    tokio::spawn(async move {
+                        let mut data = Vec::new();
+                        if tcp.read_to_end(&mut data).await.is_ok() {
+                            let _ = tcp.write_all(&data).await;
+                            let _ = tcp.shutdown().await;
+                        }
+                    });
+                }
+            });
+            let server = Endpoint::builder(presets::Minimal).relay_mode(iroh::RelayMode::Disabled)
+                .alpns(vec![ALPN.to_vec()]).transport_config(transport_limits()).bind().await?;
+            let addr = server.addr();
+            let client1 = Endpoint::builder(presets::Minimal).relay_mode(iroh::RelayMode::Disabled).bind().await?;
+            let client2 = Endpoint::builder(presets::Minimal).relay_mode(iroh::RelayMode::Disabled).bind().await?;
+            assert_ne!(client1.id(), client2.id());
+            let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+            let gateway = tokio::spawn(serve(server, origin_addr, async { let _ = stop_rx.await; }));
+            let c1 = client1.connect(addr.clone(), ALPN).await?;
+            let c2 = client2.connect(addr.clone(), ALPN).await?;
+            let exchange = |(conn, n): (iroh::endpoint::Connection, u8)| async move {
+                let (mut send, mut recv) = conn.open_bi().await?;
+                let data = vec![n; 100000];
+                send.write_all(&data).await?;
+                send.finish()?;
+                let reply = recv.read_to_end(100001).await?;
+                assert_eq!(reply, data);
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::try_join!(exchange((c1.clone(),11)), exchange((c1.clone(),22)), exchange((c2.clone(),33)))?;
+            assert!(c1.paths().iter().any(|p| p.is_ip()));
+            let wrong = iroh::EndpointAddr::new(client2.id()).with_addrs(addr.addrs.clone());
+            assert!(!matches!(timeout(Duration::from_secs(3), client1.connect(wrong, ALPN)).await, Ok(Ok(_))));
+            stop_tx.send(()).map_err(|_| anyhow::anyhow!("stop failed"))?;
+            gateway.await?;
+            let mut plain = TcpStream::connect(origin_addr).await?;
+            plain.write_all(b"origin remains open").await?;
+            plain.shutdown().await?;
+            let mut reply = Vec::new(); plain.read_to_end(&mut reply).await?;
+            assert_eq!(reply, b"origin remains open");
+            client1.close().await; client2.close().await;
+            origin_task.abort();
+            Ok::<_, anyhow::Error>(())
+        }).await??;
+        Ok(())
     }
 }
