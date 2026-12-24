@@ -96,3 +96,37 @@ export async function provisionIdentity({mode,scope,first,port,derive,clock=Date
   finally { bytes.fill(0); }
   return artifact;
 }
+
+
+// Runtime materialization from the existing protected ONREZA secret injection.
+// It is intentionally not a new persistent store. A private per-process
+// directory is used; update/rollback recover the same protected source value.
+// Caller passes the authenticated scope and independently retained pin.
+export async function prepareRuntimeIdentity({scope,pin,secret,derive,runtimeRoot,localOrigin,clock=Date.now}) {
+  const {mkdtemp, chmod, writeFile, rm, lstat} = await import('node:fs/promises');
+  const {join} = await import('node:path');
+  assertScope(pin,scope);
+  const artifact = config(pin);
+  check(artifact.validUntil > clock(),'IROH_EXPIRED');
+  check(typeof localOrigin==='string' && /^(127\.0\.0\.1|\[::1\]):[0-9]{1,5}$/.test(localOrigin),'IROH_LOCAL_ORIGIN_INVALID');
+  const port=Number(localOrigin.split(':').at(-1));
+  check(port>0 && port<=65535,'IROH_LOCAL_ORIGIN_INVALID');
+  const root=await lstat(runtimeRoot);
+  check(root.isDirectory() && !root.isSymbolicLink() && (root.mode&0o077)===0,'IROH_RUNTIME_ROOT_UNSAFE');
+  const bytes=decode(secret);
+  let dir;
+  try {
+    check(await derive(bytes)===artifact.endpointId,'IROH_IDENTITY_MISMATCH');
+    dir=await mkdtemp(join(runtimeRoot,'iroh-'));
+    await chmod(dir,0o700);
+    const path=join(dir,'seed');
+    await writeFile(path,bytes,{flag:'wx',mode:0o600});
+    return Object.freeze({artifact,env:Object.freeze({
+      ALCHEMIC_IROH_ENABLED:'1', ALCHEMIC_IROH_ORIGIN:localOrigin,
+      ALCHEMIC_IROH_KEY_FILE:path, ALCHEMIC_IROH_EXPECTED_ENDPOINT_ID:artifact.endpointId
+    }),dispose:async()=>rm(dir,{recursive:true,force:true})});
+  } catch(e) {
+    if(dir) await rm(dir,{recursive:true,force:true});
+    throw e;
+  } finally {bytes.fill(0);}
+}
