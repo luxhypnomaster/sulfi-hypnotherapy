@@ -305,3 +305,82 @@ mod transport_tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, unix))]
+mod tls_fixture_tests {
+    use super::*;
+    use tokio::{net::TcpListener, io::{AsyncBufReadExt, BufReader}, process::Command};
+    use std::process::Stdio;
+
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+    // Synthetic HTTPS service. This does not substitute for ONREZA IAM;
+    // it demonstrates that TLS identity, Host, and authorization headers
+    // survive the real Iroh gateway unchanged.
+    #[tokio::test]
+    async fn tls_hostname_trust_and_synthetic_authorization() -> Result<()> {
+        timeout(Duration::from_secs(60), async {
+            let folder = Scratch(std::env::temp_dir().join(format!("alchemic-tls-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos())));
+            std::fs::create_dir(&folder.0)?;
+            let cert=folder.0.join("cert.pem"); let key=folder.0.join("key.pem");
+            let result=Command::new("openssl").args(["req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=test.local","-addext","subjectAltName=DNS:test.local","-keyout"]).arg(&key).arg("-out").arg(&cert).output().await?;
+            anyhow::ensure!(result.status.success(),"synthetic cert creation failed");
+            let script=r#"const https=require('node:https'),fs=require('node:fs');
+const s=https.createServer({key:fs.readFileSync(process.argv[1]),cert:fs.readFileSync(process.argv[2])},(req,res)=>{
+ if(!req.headers.host?.startsWith('test.local:')){res.writeHead(400);res.end('bad host');return;}
+ const allowed=req.headers.authorization==='Bearer synthetic-fixture';
+ res.writeHead(allowed?200:401,{'Connection':'close'});res.end(allowed?'synthetic-ok':'denied');
+});s.listen(0,'127.0.0.1',()=>console.log(s.address().port));"#;
+            let mut origin=Command::new("node").arg("-e").arg(script).arg(&key).arg(&cert).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
+            let mut line=String::new();
+            BufReader::new(origin.stdout.take().context("origin stdout missing")?).read_line(&mut line).await?;
+            let addr: SocketAddr=format!("127.0.0.1:{}",line.trim()).parse()?;
+            let server=Endpoint::builder(presets::Minimal).relay_mode(iroh::RelayMode::Disabled).alpns(vec![ALPN.to_vec()]).transport_config(transport_limits()).bind().await?;
+            let server_addr=server.addr();
+            let client=Endpoint::builder(presets::Minimal).relay_mode(iroh::RelayMode::Disabled).bind().await?;
+            let (stop_tx,stop_rx)=tokio::sync::oneshot::channel();
+            let gateway=tokio::spawn(serve(server,addr,async move {let _=stop_rx.await;}));
+            let conn=client.connect(server_addr,ALPN).await?;
+            let proxy=TcpListener::bind("127.0.0.1:0").await?;
+            let port=proxy.local_addr()?.port();
+            let proxy_task=tokio::spawn(async move {
+                while let Ok((tcp,_))=proxy.accept().await {
+                    let conn=conn.clone();
+                    tokio::spawn(async move {
+                        let Ok((mut send,mut recv))=conn.open_bi().await else{return};
+                        let (mut rd,mut wr)=tcp.into_split();
+                        let _=tokio::try_join!(
+                            async {tokio::io::copy(&mut rd,&mut send).await?;send.finish().context("finish")?;Ok::<_,anyhow::Error>(())},
+                            async {tokio::io::copy(&mut recv,&mut wr).await?;wr.shutdown().await?;Ok::<_,anyhow::Error>(())}
+                        );
+                    });
+                }
+            });
+            async fn request(cert: &std::path::Path, host: &str, port:u16, auth:bool, trust:bool)->Result<std::process::Output> {
+                let mut cmd=Command::new("curl");
+                cmd.args(["--noproxy","*","--silent","--show-error","--max-time","8","--http1.1","--write-out","\n%{http_code}"]);
+                if trust {cmd.arg("--cacert").arg(cert);}
+                if auth {cmd.args(["-H","Authorization: Bearer synthetic-fixture"]);}
+                cmd.arg("--resolve").arg(format!("{host}:{port}:127.0.0.1")).arg(format!("https://{host}:{port}/"));
+                Ok(cmd.output().await?)
+            }
+            let valid=request(&cert,"test.local",port,true,true).await?;
+            assert!(valid.status.success(),"trusted TLS fixture failed: {}",String::from_utf8_lossy(&valid.stderr));
+            assert_eq!(String::from_utf8_lossy(&valid.stdout),"synthetic-ok\n200");
+            let denied=request(&cert,"test.local",port,false,true).await?;
+            assert!(denied.status.success()); assert_eq!(String::from_utf8_lossy(&denied.stdout),"denied\n401");
+            let wrong=request(&cert,"wrong.local",port,true,true).await?;
+            assert_eq!(wrong.status.code(),Some(60));
+            let untrusted=request(&cert,"test.local",port,true,false).await?;
+            assert_eq!(untrusted.status.code(),Some(60));
+            stop_tx.send(()).map_err(|_|anyhow::anyhow!("stop failed"))?;
+            gateway.await?;
+            let direct=request(&cert,"test.local",addr.port(),true,true).await?;
+            assert!(direct.status.success()); assert_eq!(String::from_utf8_lossy(&direct.stdout),"synthetic-ok\n200");
+            proxy_task.abort();client.close().await;origin.kill().await?;
+            Ok::<_,anyhow::Error>(())
+        }).await??;
+        Ok(())
+    }
+}
