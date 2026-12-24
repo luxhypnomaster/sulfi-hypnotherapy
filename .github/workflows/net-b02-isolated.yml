@@ -2,6 +2,9 @@ name: NET B02 isolated
 on:
   push:
     branches: [prep/net-rpd01-b02]
+concurrency:
+  group: net-b02-isolated-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -14,12 +17,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
-      - name: Resolve experimental dependency lock
-        run: |
-          cargo +stable generate-lockfile
-          echo B02_CARGO_LOCK_BEGIN
-          cat Cargo.lock
-          echo B02_CARGO_LOCK_END
       - run: cargo +stable test --locked
       - run: cargo +stable build --release --locked
       - run: env -u ALCHEMIC_IROH_ENABLED ./target/release/alchemic-iroh-gateway
