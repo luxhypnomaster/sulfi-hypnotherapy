@@ -18,7 +18,7 @@ function decode(raw) {
 // Exact Iroh library derivation, no secret in arguments or stdout.
 export function deriveWithGateway(binary, seed) {
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, ['--derive-endpoint-id'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(binary, ['--derive-endpoint-id'], { stdio: ['pipe', 'pipe', 'ignore'], env: {} });
     let out = '', done = false;
     const finish = (err, id) => {
       if (done) return; done = true; clearTimeout(timer);
@@ -55,10 +55,10 @@ function assertScope(pin, scope) {
 }
 
 // Port contract:
-// inspect(scope) -> { virgin: boolean, secret: base64|null, pin: object|null }
+// inspect(scope) -> { virgin: boolean, secret: base64|null, pin: object|null, independentCustodyVerified: boolean }
 // installFirstAtomically(scope, secret, pin) -> exact atomic create-if-virgin;
 // independent custody must be durable and verified as part of the receipt.
-// restoreAuthorized(scope, pin) -> exact secret from independent custody;
+// restoreAuthorized(scope, pin) -> {secret, authorized, independentCustodyVerified, endpointId};
 // restoreMissingAtomically(scope, secret, pin) -> CAS missing secret, unchanged pin.
 // No implicit permission, no automatic overwrite or recovery from corruption.
 export async function provisionIdentity({mode,scope,first,port,derive,clock=Date.now}) {
@@ -78,11 +78,14 @@ export async function provisionIdentity({mode,scope,first,port,derive,clock=Date
     current = await port.inspect(scope);
   }
   check(current?.virgin === false && current.pin, 'IROH_EXISTING_IDENTITY_REQUIRED');
+  check(current.independentCustodyVerified === true, 'IROH_CUSTODY_UNVERIFIED');
   assertScope(current.pin, scope);
   const artifact = config(current.pin);
   check(artifact.validUntil > clock(), 'IROH_EXPIRED');
   if (mode === 'EXISTING_AUTHORIZED_RECOVERY' && current.secret === null) {
-    const restored = await port.restoreAuthorized(scope, current.pin);
+    const recovery = await port.restoreAuthorized(scope, current.pin);
+    check(recovery?.authorized === true && recovery.independentCustodyVerified === true && recovery.endpointId === artifact.endpointId, 'IROH_RECOVERY_UNVERIFIED');
+    const restored = recovery.secret;
     const bytes = decode(restored);
     try { check(await derive(bytes) === artifact.endpointId, 'IROH_RECOVERY_MISMATCH'); }
     finally { bytes.fill(0); }
