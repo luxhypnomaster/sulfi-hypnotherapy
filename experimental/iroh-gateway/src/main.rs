@@ -5,6 +5,17 @@ use tokio::{net::TcpStream, sync::Semaphore, time::timeout, io::AsyncWriteExt};
 const ALPN: &[u8] = b"alchemic/https/1";
 #[tokio::main]
 async fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--derive-endpoint-id") {
+        use std::io::Read;
+        let mut raw = [0u8;32];
+        let mut input = std::io::stdin().lock();
+        input.read_exact(&mut raw).context("invalid derive input")?;
+        anyhow::ensure!(input.read(&mut [0u8;1])? == 0, "invalid derive input");
+        let id = SecretKey::from_bytes(&raw).public();
+        raw.fill(0);
+        println!("{}", id);
+        return Ok(());
+    }
     if std::env::var("ALCHEMIC_IROH_ENABLED").as_deref() != Ok("1") { return Ok(()); }
     let origin: SocketAddr = std::env::var("ALCHEMIC_IROH_ORIGIN")?.parse()?;
     anyhow::ensure!(origin.ip().is_loopback(), "experimental origin must be loopback");
@@ -13,28 +24,65 @@ async fn main() -> Result<()> {
     let secret = load_identity(std::path::Path::new(&key_path), &expected)?;
     let endpoint = Endpoint::builder(presets::N0).secret_key(secret).alpns(vec![ALPN.to_vec()]).bind().await?;
     let limit = Arc::new(Semaphore::new(16));
+    let streams = Arc::new(Semaphore::new(64));
+    let mut connections = tokio::task::JoinSet::new();
     eprintln!("gateway ready; vpn_route=UNKNOWN");
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
+            _ = connections.join_next(), if !connections.is_empty() => {},
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else { break };
                 let Ok(permit) = limit.clone().try_acquire_owned() else { drop(incoming); continue };
-                tokio::spawn(async move {
+                let streams = streams.clone();
+                connections.spawn(async move {
                     let _permit = permit;
                     let result: Result<()> = async {
                         let conn = timeout(Duration::from_secs(10), incoming).await??;
                         eprintln!("peer={} path=unknown vpn_route=UNKNOWN", conn.remote_id());
-                        let (mut send, mut recv) = timeout(Duration::from_secs(10), conn.accept_bi()).await??;
-                        let tcp = timeout(Duration::from_secs(5), TcpStream::connect(origin)).await??;
-                        let (mut rd, mut wr) = tcp.into_split();
-                        timeout(Duration::from_secs(120), async {
-                            tokio::try_join!(
-                                async { tokio::io::copy(&mut recv, &mut wr).await?; wr.shutdown().await?; Ok::<_, anyhow::Error>(()) },
-                                async { tokio::io::copy(&mut rd, &mut send).await?; send.finish().context("finish")?; Ok::<_, anyhow::Error>(()) }
-                            )
-                        }).await??;
-                        let _ = timeout(Duration::from_secs(5), conn.closed()).await;
+                        let local = Arc::new(Semaphore::new(8));
+                        let mut active = tokio::task::JoinSet::new();
+                        loop {
+                            tokio::select! {
+                                _ = conn.closed() => break,
+                                _ = active.join_next(), if !active.is_empty() => {},
+                                incoming = timeout(Duration::from_secs(120), conn.accept_bi()) => {
+                                    let (mut send, mut recv) = match incoming {
+                                        Ok(Ok(pair)) => pair,
+                                        Ok(Err(_)) => break,
+                                        Err(_) if !active.is_empty() => continue,
+                                        Err(_) => break,
+                                    };
+                                    let (Ok(local_permit), Ok(global_permit)) = (local.clone().try_acquire_owned(), streams.clone().try_acquire_owned()) else {
+                                        // Dropping unfinished streams resets the rejected stream.
+                                        drop(send); drop(recv); continue
+                                    };
+                                    active.spawn(async move {
+                                        let (_local, _global) = (local_permit, global_permit);
+                                        let result: Result<()> = async {
+                                            let tcp = timeout(Duration::from_secs(5), TcpStream::connect(origin)).await??;
+                                            let (mut rd, mut wr) = tcp.into_split();
+                                            let activity = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+                                            let a = activity.clone();
+                                            let b = activity.clone();
+                                            let pump = async {
+                                                tokio::try_join!(
+                                                    async { copy_activity(&mut recv, &mut wr, a).await?; wr.shutdown().await?; Ok::<_, anyhow::Error>(()) },
+                                                    async { copy_activity(&mut rd, &mut send, b).await?; send.finish().context("finish")?; Ok::<_, anyhow::Error>(()) }
+                                                )
+                                            };
+                                            tokio::select! {
+                                                result = timeout(Duration::from_secs(600), pump) => { result??; },
+                                                _ = wait_idle(activity) => anyhow::bail!("stream idle"),
+                                            }
+                                            Ok(())
+                                        }.await;
+                                        if result.is_err() { eprintln!("gateway stream failed"); }
+                                    });
+                                }
+                            }
+                        }
+                        active.shutdown().await;
                         Ok(())
                     }.await;
                     if result.is_err() { eprintln!("gateway connection failed"); }
@@ -43,6 +91,7 @@ async fn main() -> Result<()> {
         }
     }
     endpoint.close().await;
+    connections.shutdown().await;
     Ok(())
 }
 
@@ -122,5 +171,30 @@ mod identity_tests {
         assert!(load_identity(&link, &expected).is_err());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(load_identity(&path, &expected).is_err());
+    }
+}
+
+async fn copy_activity<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+    reader: &mut R, writer: &mut W, activity: Arc<std::sync::Mutex<std::time::Instant>>,
+) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut buf = [0u8;8192];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 { return Ok(()); }
+        let mut offset = 0;
+        while offset < n {
+            let count = writer.write(&buf[offset..n]).await?;
+            anyhow::ensure!(count > 0, "write stalled");
+            offset += count;
+            *activity.lock().unwrap() = std::time::Instant::now();
+        }
+    }
+}
+
+async fn wait_idle(activity: Arc<std::sync::Mutex<std::time::Instant>>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if activity.lock().unwrap().elapsed() >= Duration::from_secs(60) { return; }
     }
 }
