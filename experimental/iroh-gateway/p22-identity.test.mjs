@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { provisionIdentity, deriveWithGateway } from './p22-identity.mjs';
+import { provisionIdentity, deriveWithGateway, prepareRuntimeIdentity } from './p22-identity.mjs';
 
 const binary = './target/release/alchemic-iroh-gateway';
 const derive = seed => deriveWithGateway(binary, seed);
@@ -77,4 +77,34 @@ test('never generate on ambiguous or unauthorized first install', async () => {
 test('independent first installs receive independent keys', async () => {
   const a=await fixture().run('FIRST_INSTALL'), b=await fixture().run('FIRST_INSTALL');
   assert.notEqual(a.endpointId,b.endpointId);
+});
+
+test('protected materialization and real fail-closed serving process, no key regeneration', async () => {
+  const {mkdtemp,readFile,stat,unlink,rm,writeFile}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {execFile}=await import('node:child_process');
+  const {promisify}=await import('node:util');
+  const exec=promisify(execFile);
+  const root=await mkdtemp(join(tmpdir(),'b02-test-'));
+  try {
+    const f=fixture(); const a=await f.run('FIRST_INSTALL');
+    const material=()=>prepareRuntimeIdentity({scope,pin:f.get().pin,secret:f.get().secret,derive,runtimeRoot:root,localOrigin:'127.0.0.1:443',clock});
+    const runtime=await material();
+    assert.deepEqual(runtime.artifact,a);
+    assert.equal((await stat(runtime.env.ALCHEMIC_IROH_KEY_FILE)).mode&0o777,0o600);
+    assert.equal(await derive(await readFile(runtime.env.ALCHEMIC_IROH_KEY_FILE)),a.endpointId);
+    assert.equal(JSON.stringify(runtime.env).includes(f.get().secret),false);
+    const env={...process.env,...runtime.env};
+    await unlink(runtime.env.ALCHEMIC_IROH_KEY_FILE);
+    await assert.rejects(exec(binary,[],{env,timeout:5000}),e=>e.code===1 && /identity missing/.test(e.stderr));
+    await assert.rejects(stat(runtime.env.ALCHEMIC_IROH_KEY_FILE),{code:'ENOENT'});
+    await writeFile(runtime.env.ALCHEMIC_IROH_KEY_FILE,Buffer.alloc(32,33),{mode:0o600});
+    await assert.rejects(exec(binary,[],{env,timeout:5000}),e=>e.code===1 && /identity mismatch/.test(e.stderr));
+    await runtime.dispose();
+    const restarted=await material();
+    assert.equal(restarted.artifact.endpointId,a.endpointId);
+    await restarted.dispose();
+    await exec(binary,[],{env:{...env,ALCHEMIC_IROH_ENABLED:'0'},timeout:5000});
+  } finally {await rm(root,{recursive:true,force:true});}
 });
