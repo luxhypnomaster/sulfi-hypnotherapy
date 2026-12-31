@@ -3,6 +3,11 @@ use iroh::{Endpoint, SecretKey, endpoint::presets};
 use std::{sync::Arc, time::Duration, net::SocketAddr};
 use tokio::{net::TcpStream, sync::Semaphore, time::timeout, io::AsyncWriteExt};
 const ALPN: &[u8] = b"alchemic/https/1";
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
+const ORIGIN_TIMEOUT: Duration = Duration::from_secs(10);
+const PROGRESS_IDLE: Duration = Duration::from_secs(120);
+const CONNECTION_IDLE: Duration = Duration::from_secs(150);
+const QUIC_IDLE: Duration = Duration::from_secs(150);
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--derive-endpoint-id") {
@@ -29,6 +34,7 @@ async fn main() -> Result<()> {
 
 fn transport_limits() -> iroh::endpoint::QuicTransportConfig {
     iroh::endpoint::QuicTransportConfig::builder()
+        .max_idle_timeout(Some(QUIC_IDLE.try_into().expect("bounded QUIC idle")))
         .max_concurrent_bidi_streams(8u32.into())
         .max_concurrent_uni_streams(0u32.into())
         .stream_receive_window(65536u32.into())
@@ -61,13 +67,13 @@ async fn serve(endpoint: Endpoint, origin: SocketAddr, stop: impl std::future::F
             _ = connections.join_next(), if !connections.is_empty() => {},
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else { break };
-                if !admission.allow() { drop(incoming); continue; }
-                let Ok(permit) = limit.clone().try_acquire_owned() else { drop(incoming); continue };
+                if !admission.allow() { drop(incoming); eprintln!("gateway rejected: admission_rate"); continue; }
+                let Ok(permit) = limit.clone().try_acquire_owned() else { drop(incoming); eprintln!("gateway rejected: connection_capacity"); continue };
                 let streams = streams.clone();
                 connections.spawn(async move {
                     let _permit = permit;
                     let result: Result<()> = async {
-                        let conn = timeout(Duration::from_secs(10), incoming).await??;
+                        let conn = timeout(HANDSHAKE_TIMEOUT, incoming).await.context("handshake timeout")?.context("handshake failed")?;
                         let mut rate = Rate::new(16);
                         let mut prior = "";
                         let mut last_stream = std::time::Instant::now();
@@ -76,9 +82,13 @@ async fn serve(endpoint: Endpoint, origin: SocketAddr, stop: impl std::future::F
                         let mut active = tokio::task::JoinSet::new();
                         loop {
                             tokio::select! {
-                                _ = conn.closed() => break,
+                                _ = conn.closed() => { eprintln!("gateway connection closed: transport_terminal"); break; },
                                 _ = samples.tick() => {
-                                    if active.is_empty() && last_stream.elapsed() >= Duration::from_secs(120) { break; }
+                                    if active.is_empty() && last_stream.elapsed() >= CONNECTION_IDLE {
+                                        conn.close(0u32.into(), b"idle");
+                                        eprintln!("gateway connection closed: idle");
+                                        break;
+                                    }
                                     let paths = conn.paths();
                                     let direct = paths.iter().any(|p| p.is_selected() && p.is_ip());
                                     let relay = paths.iter().any(|p| p.is_selected() && p.is_relay());
@@ -93,16 +103,17 @@ async fn serve(endpoint: Endpoint, origin: SocketAddr, stop: impl std::future::F
                                     let (mut send, mut recv) = match incoming { Ok(pair) => pair, Err(_) => break };
                                     last_stream = std::time::Instant::now();
                                     if !rate.allow() {
-                                        conn.close(1u32.into(), b"rate limit");
-                                        break;
+                                        let _ = send.reset(1u32.into()); let _ = recv.stop(1u32.into());
+                                        eprintln!("gateway stream rejected: rate");
+                                        continue;
                                     }
                                     let (Ok(local_permit), Ok(global_permit)) = (local.clone().try_acquire_owned(), streams.clone().try_acquire_owned()) else {
-                                        let _ = send.reset(1u32.into()); let _ = recv.stop(1u32.into()); continue
+                                        let _ = send.reset(1u32.into()); let _ = recv.stop(1u32.into()); eprintln!("gateway stream rejected: capacity"); continue
                                     };
                                     active.spawn(async move {
                                         let (_local, _global) = (local_permit, global_permit);
                                         let result: Result<()> = async {
-                                            let tcp = timeout(Duration::from_secs(5), TcpStream::connect(origin)).await??;
+                                            let tcp = timeout(ORIGIN_TIMEOUT, TcpStream::connect(origin)).await.context("origin connect timeout")?.context("origin connect failed")?;
                                             let (mut rd, mut wr) = tcp.into_split();
                                             let activity = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
                                             let a = activity.clone();
@@ -114,12 +125,12 @@ async fn serve(endpoint: Endpoint, origin: SocketAddr, stop: impl std::future::F
                                                 )
                                             };
                                             tokio::select! {
-                                                result = timeout(Duration::from_secs(600), pump) => { result??; },
-                                                _ = wait_idle(activity) => anyhow::bail!("stream idle"),
+                                                result = pump => { result.context("stream pump failed")?; },
+                                                _ = wait_idle(activity, PROGRESS_IDLE) => anyhow::bail!("stream idle"),
                                             }
                                             Ok(())
                                         }.await;
-                                        if result.is_err() { let _ = send.reset(2u32.into()); let _ = recv.stop(2u32.into()); eprintln!("gateway stream failed"); }
+                                        if let Err(error) = result { let _ = send.reset(2u32.into()); let _ = recv.stop(2u32.into()); eprintln!("gateway stream failed: {error}"); }
                                     });
                                 }
                             }
@@ -127,7 +138,7 @@ async fn serve(endpoint: Endpoint, origin: SocketAddr, stop: impl std::future::F
                         active.shutdown().await;
                         Ok(())
                     }.await;
-                    if result.is_err() { eprintln!("gateway connection failed"); }
+                    if let Err(error) = result { eprintln!("gateway connection failed: {error}"); }
                 });
             }
         }
@@ -233,10 +244,11 @@ async fn copy_activity<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite
     }
 }
 
-async fn wait_idle(activity: Arc<std::sync::Mutex<std::time::Instant>>) {
+async fn wait_idle(activity: Arc<std::sync::Mutex<std::time::Instant>>, limit: Duration) {
     loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        if activity.lock().unwrap().elapsed() >= Duration::from_secs(60) { return; }
+        let remaining = limit.saturating_sub(activity.lock().unwrap().elapsed());
+        if remaining.is_zero() { return; }
+        tokio::time::sleep(remaining).await;
     }
 }
 
@@ -250,6 +262,17 @@ mod transport_tests {
         assert!(r.allow()); assert!(r.allow()); assert!(!r.allow());
         r.start -= Duration::from_secs(1);
         assert!(r.allow());
+    }
+
+    #[tokio::test]
+    async fn idle_deadline_tracks_progress() {
+        let activity = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+        let watchdog = wait_idle(activity.clone(), Duration::from_millis(150));
+        tokio::pin!(watchdog);
+        assert!(timeout(Duration::from_millis(60), &mut watchdog).await.is_err());
+        *activity.lock().unwrap() = std::time::Instant::now();
+        assert!(timeout(Duration::from_millis(110), &mut watchdog).await.is_err());
+        timeout(Duration::from_secs(2), &mut watchdog).await.unwrap();
     }
 
     #[tokio::test]
@@ -289,6 +312,20 @@ mod transport_tests {
             };
             tokio::try_join!(exchange((c1.clone(),11)), exchange((c1.clone(),22)), exchange((c2.clone(),33)))?;
             assert!(c1.paths().iter().any(|p| p.is_ip()));
+            // Sequential streams reuse the same connection; cancellation is stream-local.
+            exchange((c1.clone(),44)).await?;
+            let (mut abandoned_send, mut abandoned_recv) = c1.open_bi().await?;
+            abandoned_send.write_all(b"cancelled").await?;
+            let _ = abandoned_send.reset(3u32.into());
+            let _ = abandoned_recv.stop(3u32.into());
+            exchange((c1.clone(),55)).await?;
+            c2.close(0u32.into(), b"reconnect");
+            for n in 60..63 {
+                let again = client2.connect(addr.clone(), ALPN).await?;
+                exchange((again.clone(),n)).await?;
+                again.close(0u32.into(), b"reconnect");
+            }
+            exchange((c1.clone(),66)).await?;
             let wrong = iroh::EndpointAddr::new(client2.id()).with_addrs(addr.addrs.clone());
             assert!(!matches!(timeout(Duration::from_secs(3), client1.connect(wrong, ALPN)).await, Ok(Ok(_))));
             stop_tx.send(()).map_err(|_| anyhow::anyhow!("stop failed"))?;
