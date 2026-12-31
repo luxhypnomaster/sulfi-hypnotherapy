@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 export const ALPN = 'alchemic/https/1';
 const fail = code => { throw new Error(code); };
 const check = (v, code) => { if (!v) fail(code); };
-const validId = id => typeof id === 'string' && /^[a-zA-Z0-9]{32,128}$/.test(id);
+const validId = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 function decode(raw) {
   check(typeof raw === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(raw), 'IROH_SECRET_INVALID');
   const bytes = Buffer.from(raw, 'base64');
@@ -64,6 +64,7 @@ function assertScope(pin, scope) {
 export async function provisionIdentity({mode,scope,first,port,derive,clock=Date.now}) {
   check(['FIRST_INSTALL','UPDATE','RESTART','ROLLBACK','EXISTING_AUTHORIZED_RECOVERY'].includes(mode), 'IROH_MODE_INVALID');
   let current = await port.inspect(scope);
+  let installedPin = null;
   if (mode === 'FIRST_INSTALL' && current?.virgin === true) {
     check(current.secret === null && current.pin === null && first?.authorized === true, 'IROH_FIRST_INSTALL_DENIED');
     const seed = randomBytes(32);
@@ -74,6 +75,7 @@ export async function provisionIdentity({mode,scope,first,port,derive,clock=Date
       check(pin.validUntil > clock(), 'IROH_EXPIRED');
       const receipt = await port.installFirstAtomically(scope, seed.toString('base64'), pin);
       check(receipt?.committed === true && receipt.independentCustodyVerified === true, 'IROH_INSTALL_UNCERTAIN');
+      installedPin = config(pin);
     } finally { seed.fill(0); }
     current = await port.inspect(scope);
   }
@@ -81,6 +83,7 @@ export async function provisionIdentity({mode,scope,first,port,derive,clock=Date
   check(current.independentCustodyVerified === true, 'IROH_CUSTODY_UNVERIFIED');
   assertScope(current.pin, scope);
   const artifact = config(current.pin);
+  if (installedPin) check(JSON.stringify(artifact) === JSON.stringify(installedPin), 'IROH_INSTALL_PIN_CHANGED');
   check(artifact.validUntil > clock(), 'IROH_EXPIRED');
   if (mode === 'EXISTING_AUTHORIZED_RECOVERY' && current.secret === null) {
     const recovery = await port.restoreAuthorized(scope, current.pin);
@@ -91,6 +94,7 @@ export async function provisionIdentity({mode,scope,first,port,derive,clock=Date
     finally { bytes.fill(0); }
     check(await port.restoreMissingAtomically(scope, restored, current.pin) === true, 'IROH_RESTORE_UNCERTAIN');
     current = await port.inspect(scope);
+    check(current?.virgin === false && current.independentCustodyVerified === true, 'IROH_CUSTODY_UNVERIFIED');
     assertScope(current.pin, scope);
     check(JSON.stringify(config(current.pin)) === JSON.stringify(artifact), 'IROH_RESTORE_PIN_CHANGED');
   }
