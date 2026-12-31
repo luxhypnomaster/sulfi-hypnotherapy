@@ -120,3 +120,28 @@ test('unverified independent custody cannot be silently accepted after ambiguous
   await assert.rejects(f.run('EXISTING_AUTHORIZED_RECOVERY'),/IROH_RECOVERY_UNVERIFIED/);
   assert.deepEqual(f.counts(),[1,0]);
 });
+
+test('B01 canonical endpoint ID and protected post-restore readback enforced', async () => {
+  const malformed=fixture();
+  await assert.rejects(malformed.run('FIRST_INSTALL',{derive:async()=> 'not-a-canonical-hex-id'}),/IROH_PIN_REQUIRED/);
+  assert.deepEqual(malformed.counts(),[0,0]);
+  const f=fixture(); await f.run('FIRST_INSTALL'); f.patch({secret:null});
+  const restore=f.port.restoreMissingAtomically;
+  f.port.restoreMissingAtomically=async (...args)=>{
+    await restore(...args);
+    f.patch({independentCustodyVerified:false});
+    return true;
+  };
+  await assert.rejects(f.run('EXISTING_AUTHORIZED_RECOVERY'),/IROH_CUSTODY_UNVERIFIED/);
+});
+test('first-install readback must retain the exact generated public pin', async () => {
+  const f=fixture();
+  const install=f.port.installFirstAtomically;
+  f.port.installFirstAtomically=async (...args)=>{
+    const receipt=await install(...args);
+    f.patch({pin:{...f.get().pin,generation:2}});
+    return receipt;
+  };
+  await assert.rejects(f.run('FIRST_INSTALL'),/IROH_INSTALL_PIN_CHANGED/);
+  assert.deepEqual(f.counts(),[1,0]);
+});
