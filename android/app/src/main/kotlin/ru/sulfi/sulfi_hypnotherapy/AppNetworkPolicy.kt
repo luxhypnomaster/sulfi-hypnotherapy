@@ -23,6 +23,8 @@ object AppNetworkPolicy {
     private fun prefs(c: Context) = c.getSharedPreferences("sulfi_network_v1", Context.MODE_PRIVATE)
     private fun manager(c: Context) = c.getSystemService(ConnectivityManager::class.java)
     private fun mode(c: Context) = if (prefs(c).getString("mode", SYSTEM) == DIRECT) DIRECT else SYSTEM
+    private val transportModes = setOf("HTTPS_ONLY", "IROH_ONLY", "AUTO")
+    private fun transportMode(c: Context) = prefs(c).getString("transportMode", "HTTPS_ONLY").let { if (it in transportModes) it else "HTTPS_ONLY" }
     @Synchronized fun initialize(c: Context) { context = c.applicationContext }
 
     fun engineOwner(engine: FlutterEngine): String {
@@ -88,6 +90,7 @@ object AppNetworkPolicy {
         val route = "$requested:$selected:$code:${defaultCap?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)}"
         if (route != lastRoute) { revision++; lastRoute = route }
         return mapOf(
+            "transportMode" to transportMode(c), "vpnRouteEvidence" to "UNKNOWN",
             "mode" to requested, "state" to code, "ready" to ready,
             "revision" to revision,
             "vpnOnDefault" to (defaultCap?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true),
@@ -122,12 +125,21 @@ object AppNetworkPolicy {
         // DIRECT failure never silently falls back to system/VPN.
         return status()
     }
+    @Synchronized private fun setTransportMode(value: String): Map<String, Any?> {
+        require(value in transportModes) { "NETWORK_MODE_INVALID" }
+        val c = context ?: throw IllegalStateException("NETWORK_NOT_INITIALIZED")
+        check(leases.isEmpty()) { "NETWORK_BUSY" }
+        check(prefs(c).edit().putString("transportMode", value).commit()) { "NETWORK_SAVE_FAILED" }
+        revision++
+        return status()
+    }
     fun handle(method: String, arguments: Any?, result: MethodChannel.Result, owner: String): Boolean {
         if (!method.startsWith("network.")) return false
         try {
             val value: Any? = when (method) {
                 "network.status" -> status()
                 "network.set" -> setMode(arguments as String)
+                "network.setTransport" -> setTransportMode(arguments as String)
                 "network.begin" -> begin(owner)
                 "network.end" -> { end((arguments as Number).toLong()); null }
                 else -> { result.notImplemented(); return true }
