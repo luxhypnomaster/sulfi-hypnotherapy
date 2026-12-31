@@ -28,7 +28,17 @@ async fn main() -> Result<()> {
     let expected = std::env::var("ALCHEMIC_IROH_EXPECTED_ENDPOINT_ID").context("expected identity missing")?;
     let secret = load_identity(std::path::Path::new(&key_path), &expected)?;
     let endpoint = Endpoint::builder(presets::N0).secret_key(secret).alpns(vec![ALPN.to_vec()]).transport_config(transport_limits()).bind().await?;
-    serve(endpoint, origin, async { let _ = tokio::signal::ctrl_c().await; }).await;
+    serve(endpoint, origin, async {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            if let Ok(mut term) = signal(SignalKind::terminate()) {
+                tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+                return;
+            }
+        }
+        let _ = tokio::signal::ctrl_c().await;
+    }).await;
     Ok(())
 }
 
@@ -67,8 +77,8 @@ async fn serve(endpoint: Endpoint, origin: SocketAddr, stop: impl std::future::F
             _ = connections.join_next(), if !connections.is_empty() => {},
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else { break };
-                if !admission.allow() { drop(incoming); eprintln!("gateway rejected: admission_rate"); continue; }
-                let Ok(permit) = limit.clone().try_acquire_owned() else { drop(incoming); eprintln!("gateway rejected: connection_capacity"); continue };
+                if !admission.allow() { drop(incoming); continue; }
+                let Ok(permit) = limit.clone().try_acquire_owned() else { drop(incoming); continue };
                 let streams = streams.clone();
                 connections.spawn(async move {
                     let _permit = permit;
@@ -104,18 +114,17 @@ async fn serve(endpoint: Endpoint, origin: SocketAddr, stop: impl std::future::F
                                     last_stream = std::time::Instant::now();
                                     if !rate.allow() {
                                         let _ = send.reset(1u32.into()); let _ = recv.stop(1u32.into());
-                                        eprintln!("gateway stream rejected: rate");
                                         continue;
                                     }
                                     let (Ok(local_permit), Ok(global_permit)) = (local.clone().try_acquire_owned(), streams.clone().try_acquire_owned()) else {
-                                        let _ = send.reset(1u32.into()); let _ = recv.stop(1u32.into()); eprintln!("gateway stream rejected: capacity"); continue
+                                        let _ = send.reset(1u32.into()); let _ = recv.stop(1u32.into()); continue
                                     };
                                     active.spawn(async move {
                                         let (_local, _global) = (local_permit, global_permit);
                                         let result: Result<()> = async {
                                             let tcp = timeout(ORIGIN_TIMEOUT, TcpStream::connect(origin)).await.context("origin connect timeout")?.context("origin connect failed")?;
                                             let (mut rd, mut wr) = tcp.into_split();
-                                            let activity = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+                                            let activity = Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
                                             let a = activity.clone();
                                             let b = activity.clone();
                                             let pump = async {
@@ -227,7 +236,7 @@ mod identity_tests {
 }
 
 async fn copy_activity<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
-    reader: &mut R, writer: &mut W, activity: Arc<std::sync::Mutex<std::time::Instant>>,
+    reader: &mut R, writer: &mut W, activity: Arc<std::sync::Mutex<tokio::time::Instant>>,
 ) -> Result<()> {
     use tokio::io::AsyncReadExt;
     let mut buf = [0u8;8192];
@@ -239,12 +248,12 @@ async fn copy_activity<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite
             let count = writer.write(&buf[offset..n]).await?;
             anyhow::ensure!(count > 0, "write stalled");
             offset += count;
-            *activity.lock().unwrap() = std::time::Instant::now();
+            *activity.lock().unwrap() = tokio::time::Instant::now();
         }
     }
 }
 
-async fn wait_idle(activity: Arc<std::sync::Mutex<std::time::Instant>>, limit: Duration) {
+async fn wait_idle(activity: Arc<std::sync::Mutex<tokio::time::Instant>>, limit: Duration) {
     loop {
         let remaining = limit.saturating_sub(activity.lock().unwrap().elapsed());
         if remaining.is_zero() { return; }
@@ -264,15 +273,23 @@ mod transport_tests {
         assert!(r.allow());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn idle_deadline_tracks_progress() {
-        let activity = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
-        let watchdog = wait_idle(activity.clone(), Duration::from_millis(150));
-        tokio::pin!(watchdog);
-        assert!(timeout(Duration::from_millis(60), &mut watchdog).await.is_err());
-        *activity.lock().unwrap() = std::time::Instant::now();
-        assert!(timeout(Duration::from_millis(110), &mut watchdog).await.is_err());
-        timeout(Duration::from_secs(2), &mut watchdog).await.unwrap();
+        use tokio::time::{advance, Instant};
+        let activity = Arc::new(std::sync::Mutex::new(Instant::now()));
+        let watchdog = tokio::spawn(wait_idle(activity.clone(), PROGRESS_IDLE));
+        tokio::task::yield_now().await;
+        // Advance the actual production watchdog past the former 600s cap.
+        for delay in [10, 30, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60] {
+            advance(Duration::from_secs(delay)).await;
+            assert!(!watchdog.is_finished());
+            *activity.lock().unwrap() = Instant::now();
+            tokio::task::yield_now().await;
+        }
+        advance(Duration::from_secs(119)).await;
+        assert!(!watchdog.is_finished());
+        advance(Duration::from_secs(1)).await;
+        watchdog.await.unwrap();
     }
 
     #[tokio::test]
