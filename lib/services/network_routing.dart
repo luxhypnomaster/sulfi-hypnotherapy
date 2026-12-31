@@ -31,6 +31,8 @@ class NetworkRouting {
       return NetworkRouteLease(state['revision'] as int, () async {
         await channel.invokeMethod<void>('network.end', state['lease']);
       }, transportMode: state['transportMode'] as String? ?? 'HTTPS_ONLY',
+        reportFailure: (code) => channel.invokeMethod<void>('network.failure',
+          {'lease': state['lease'], 'code': code}),
         selectProxy: (uri) async {
           final stop = Zone.current[#alchemistInterrupted];
           Timer? checkStop;
@@ -62,7 +64,42 @@ class NetworkRouting {
           if (port is! int || port < 1 || port > 65535) {
             throw const FormatException('NETWORK_SELECTION_INVALID');
           }
-          return port;
+          final password = selected['proxyPassword'];
+          if (password is! String || !RegExp(r'^[A-Za-z0-9_-]{43}
+        });
+    } on PlatformException catch (error) {
+      if (RegExp(r'^NETWORK_[A-Z_]{1,48}$').hasMatch(error.code)) {
+        // Reuse the queue's network-wait policy. No socket/request exists yet.
+        throw SocketException(error.code);
+      }
+      rethrow;
+    }
+  }
+
+  static Future<NetworkRouteLease?> beginForDevice() async =>
+      Platform.isAndroid ? instance.begin() : null;
+}
+
+class NetworkRouteLease {
+  NetworkRouteLease(this.revision, this._release, {
+    this.transportMode = 'HTTPS_ONLY', this.selectProxy, this.reportFailure,
+  });
+  final String transportMode;
+  final Future<({int port, String password})?> Function(Uri)? selectProxy;
+  final Future<void> Function(String)? reportFailure;
+  final int revision;
+  final Future<void> Function() _release;
+  bool _ended = false;
+  Future<void> end() async {
+    if (_ended) return;
+    _ended = true;
+    await _release();
+  }
+}
+).hasMatch(password)) {
+            throw const FormatException('NETWORK_PROXY_INVALID');
+          }
+          return (port: port, password: password);
         });
     } on PlatformException catch (error) {
       if (RegExp(r'^NETWORK_[A-Z_]{1,48}$').hasMatch(error.code)) {

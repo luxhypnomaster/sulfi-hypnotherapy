@@ -16,7 +16,10 @@ import java.net.Socket
 import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import java.security.SecureRandom
+import android.util.Base64
 
 /**
  * One process dispatcher for Flutter and native R1. The local CONNECT listener
@@ -35,12 +38,15 @@ internal object NetCore {
     private val policyGeneration = AtomicLong()
     private var preparedGeneration = -1L
     @Volatile private var listener: ServerSocket? = null
+    @Volatile private var proxySecret: String? = null
     @Volatile private var active = "NONE"
     @Volatile private var failure = "NONE"
     @Volatile private var latency = 0L
     private var successRevision = -1L
-    private var successAt = 0L
+    @Volatile private var successAt = 0L
     private var last = "HTTPS"
+
+    fun transportFailure(code: String) { failure = code; successAt = 0L }
 
     fun diagnostics() = mapOf(
         "activeTransport" to active,
@@ -60,7 +66,7 @@ internal object NetCore {
             "NET_ORIGIN_MISMATCH"
         }
         return lock.withLock {
-            var revision = (state["revision"] as Number).toLong()
+            val revision = (state["revision"] as Number).toLong()
             val port = if (mode == "IROH_ONLY") {
                 val p = prepare(context)
                 if (successRevision != revision || last != "IROH" ||
@@ -79,66 +85,33 @@ internal object NetCore {
                 if (successRevision == revision && elapsed < 15000) {
                     if (last == "IROH") prepare(context) else null
                 } else {
-                    var cycle = 0
-                    var chosen: String? = null
-                    var chosenPort: Int? = null
-                    while (chosen == null) {
-                        currentCoroutineContext().ensureActive()
-                        check(needed()) { "NETWORK_CANCELLED" }
-                        val current = AppNetworkPolicy.status()
-                        check(current["ready"] == true) { "NETWORK_UNAVAILABLE" }
-                        check(current["transportMode"] == mode) { "NETWORK_MODE_CHANGED" }
-                        val nextRevision = (current["revision"] as Number).toLong()
-                        if (nextRevision != revision) { revision = nextRevision; cycle = 0 }
-                        val order = if (successRevision == revision && last == "IROH")
-                            listOf("IROH", "HTTPS") else listOf("HTTPS", "IROH")
-                        // Only unauthenticated readiness probes may race. Never a business request.
-                        val results = kotlinx.coroutines.channels.Channel<Pair<String, Int?>>(2)
-                        val jobs = order.mapIndexed { index, name ->
-                            scope.launch {
-                                try {
-                                    if (index != 0) delay(5000)
-                                    val p = if (name == "IROH") prepare(context) else null
-                                    val start = android.os.SystemClock.elapsedRealtime()
-                                    probe(p)
-                                    latency = android.os.SystemClock.elapsedRealtime() - start
-                                    results.send(name to p)
-                                } catch (e: CancellationException) { throw e }
-                                catch (e: SSLException) { results.send("TLS_REJECTED" to null) }
-                                catch (e: SecurityException) { results.send("TLS_REJECTED" to null) }
-                                catch (_: Exception) { results.send("FAILED" to null) }
+                    val selection = NetSearch.find(
+                        network = {
+                            val current = AppNetworkPolicy.status()
+                            check(current["transportMode"] == mode) { "NETWORK_MODE_CHANGED" }
+                            check(current["ready"] == true ||
+                                current["state"] !in setOf("NETWORK_BUSY", "NETWORK_OS_DENIED", "NETWORK_BIND_FAILED")) {
+                                "NETWORK_UNAVAILABLE"
                             }
-                        }
-                        try {
-                            var received = 0
-                            while (chosen == null && received < 2) {
-                                check(needed()) { "NETWORK_CANCELLED" }
-                                val pair = withTimeoutOrNull(1000) { results.receive() } ?: continue
-                                received++
-                                val (name, p) = pair
-                                if (name == "TLS_REJECTED") error("NET_TLS_REJECTED")
-                                if (name != "FAILED") { chosen = name; chosenPort = p }
-                            }
-                        } finally {
-                            jobs.forEach { it.cancel() }
-                            results.cancel()
-                        }
-                        if (chosen == null) {
-                            failure = "ALL_TRANSPORTS_UNAVAILABLE"
-                            val wait = listOf(5, 10, 20, 30, 60)[cycle.coerceAtMost(4)] * 1000L
-                            cycle++
-                            val until = android.os.SystemClock.elapsedRealtime() + wait + kotlin.random.Random.nextLong(1000)
-                            while (android.os.SystemClock.elapsedRealtime() < until) {
-                                delay(1000)
-                                check(needed()) { "NETWORK_CANCELLED" }
-                                if (AppNetworkPolicy.status()["revision"] != revision) break
-                            }
-                        }
+                            NetSearch.Network((current["revision"] as Number).toLong(), current["ready"] == true)
+                        },
+                        order = { generation ->
+                            if (successRevision == generation && last == "IROH") listOf("IROH", "HTTPS")
+                            else listOf("HTTPS", "IROH")
+                        },
+                        needed = needed,
+                        onWait = { failure = it }
+                    ) { name ->
+                        val p = if (name == "IROH") prepare(context) else null
+                        val start = android.os.SystemClock.elapsedRealtime()
+                        probe(p)
+                        latency = android.os.SystemClock.elapsedRealtime() - start
+                        p
                     }
-                    last = checkNotNull(chosen)
-                    successRevision = revision
+                    last = selection.name
+                    successRevision = selection.revision
                     successAt = android.os.SystemClock.elapsedRealtime()
-                    chosenPort
+                    selection.port
                 }
             }
             failure = "NONE"
@@ -185,33 +158,58 @@ internal object NetCore {
         listener?.takeIf { !it.isClosed }?.localPort ?: startListener().localPort
     }
 
+    fun password(port: Int): String {
+        check(listener?.localPort == port && listener?.isClosed == false)
+        return checkNotNull(proxySecret)
+    }
+
+    private fun authorization(secret: String) = "Basic " + Base64.encodeToString(
+        "alchemic:$secret".toByteArray(), Base64.NO_WRAP
+    )
+
+    fun authorizeProxy(conn: HttpsURLConnection, port: Int) {
+        conn.setRequestProperty("Proxy-Authorization", authorization(password(port)))
+    }
+
     fun proxy(port: Int?) = if (port == null) Proxy.NO_PROXY
         else Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
 
-    private suspend fun probe(port: Int?) = withContext(Dispatchers.IO) {
+    private suspend fun probe(port: Int?): Unit = suspendCancellableCoroutine { continuation ->
         val url = URL(IrohGateway.ORIGIN + "/readyz")
         val conn = (if (port == null) url.openConnection() else url.openConnection(proxy(port))) as HttpsURLConnection
-        try {
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = if (port == null) 30000 else CONNECT.toInt()
-            conn.readTimeout = IDLE.toInt()
-            conn.setRequestProperty("Cache-Control", "no-store")
-            conn.setRequestProperty("Connection", "close")
-            val code = conn.responseCode
-            if (code == 401 || code == 403) throw SecurityException("NET_READY_DENIED")
-            check(code == 200) { "NET_NOT_READY" }
-        } finally { conn.disconnect() }
+        val job = scope.launch {
+            try {
+                conn.instanceFollowRedirects = false
+                if (port != null) authorizeProxy(conn, port)
+                conn.connectTimeout = if (port == null) 30000 else (CONNECT + 60000).toInt()
+                conn.readTimeout = IDLE.toInt()
+                conn.setRequestProperty("Cache-Control", "no-store")
+                conn.setRequestProperty("Connection", "close")
+                val code = conn.responseCode
+                if (code == 401 || code == 403) throw SecurityException("NET_READY_DENIED")
+                check(code == 200) { "NET_NOT_READY" }
+                continuation.resume(Unit)
+            } catch (e: Exception) { continuation.resumeWithException(e) }
+            finally { conn.disconnect() }
+        }
+        continuation.invokeOnCancellation {
+            job.cancel()
+            scope.launch { conn.disconnect() }
+        }
     }
 
     private fun startListener(): ServerSocket {
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        proxySecret = Base64.encodeToString(secret, Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING)
+        secret.fill(0)
         listener = server
         scope.launch {
             while (!server.isClosed) {
                 val socket = try { server.accept() } catch (_: Exception) { break }
                 if (!slots.tryAcquire()) { socket.close(); continue }
                 launch {
-                    try { serve(socket) }
+                    try { serve(socket, server) }
                     catch (_: Exception) { /* no request data or credentials in logs */ }
                     finally { socket.close(); slots.release() }
                 }
@@ -220,7 +218,7 @@ internal object NetCore {
         return server
     }
 
-    private suspend fun serve(socket: Socket) {
+    private suspend fun serve(socket: Socket, server: ServerSocket) {
         socket.soTimeout = 10000
         val input = socket.getInputStream()
         val output = socket.getOutputStream()
@@ -239,11 +237,19 @@ internal object NetCore {
             "CONNECT ${IrohGateway.HOST}:443 HTTP/1.1",
             "CONNECT ${IrohGateway.HOST}:443 HTTP/1.0"
         )) return
+        val expected = if (listener == server && !server.isClosed) proxySecret else null
+        if (expected == null || !LocalTunnelAuth.matches(header.toString(), authorization(expected))) {
+            output.write(("HTTP/1.1 407 Proxy Authentication Required\r\n" +
+                "Proxy-Authenticate: Basic realm=\"alchemic-loopback\"\r\n" +
+                "Connection: close\r\nContent-Length: 0\r\n\r\n").toByteArray())
+            output.flush()
+            return
+        }
         val state = AppNetworkPolicy.status()
         check(state["ready"] == true && state["transportMode"] != "HTTPS_ONLY")
         check((state["activeRequests"] as Number).toInt() > 0)
         check((gateway?.validUntil ?: 0) > System.currentTimeMillis())
-        val stream = withTimeout(CONNECT) { checkNotNull(pool).open() }
+        val stream = withTimeout(CONNECT + 30000) { checkNotNull(pool).open() }
         try {
             output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
             output.flush()

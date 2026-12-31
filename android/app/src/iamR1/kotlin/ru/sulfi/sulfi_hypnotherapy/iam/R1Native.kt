@@ -185,8 +185,9 @@ object R1Native {
         val port = runBlocking { AppNetworkPolicy.selectNative(state, url) { generation.get() == expectedGeneration } }
         val conn = (if (port == null) url.openConnection() else url.openConnection(NetCore.proxy(port))) as HttpsURLConnection
         try {
+            if(port!=null) NetCore.authorizeProxy(conn, port)
             conn.instanceFollowRedirects=false; conn.requestMethod="POST"
-            conn.connectTimeout=if(port==null)30000 else 150000; conn.readTimeout=120000; conn.doOutput=true; conn.useCaches=false
+            conn.connectTimeout=if(port==null)30000 else 180000; conn.readTimeout=120000; conn.doOutput=true; conn.useCaches=false
             conn.setRequestProperty("Content-Type","application/json")
             conn.setRequestProperty("Cache-Control","no-store")
             conn.setRequestProperty("Connection","close")

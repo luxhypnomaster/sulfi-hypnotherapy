@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -35,7 +36,8 @@ void main() {
           mode = call.arguments as String; return state();
         case 'network.setTransport':
           transportMode = call.arguments as String; return state();
-        case 'network.select': return {'proxyPort': proxyPort};
+        case 'network.select': return {'proxyPort': proxyPort, 'proxyPassword': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'};
+        case 'network.failure': return null;
         case 'network.begin':
           if (blocked) throw PlatformException(code: 'NETWORK_BUSY');
           return {...state(), 'lease': 71};
@@ -108,6 +110,47 @@ void main() {
     );
     expect(calls.where((c) => c.method == 'network.select').length, 1);
     expect(calls.where((c) => c.method == 'network.end').length, 1);
+  });
+
+  test('forced Iroh sends authenticated CONNECT and no mutation to refused proxy', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      proxyPort = server.port;
+      await NetworkRouting.instance.setTransport('IROH_ONLY');
+      final requests = <String>[];
+      final sockets = <Socket>[];
+      server.listen((socket) {
+        sockets.add(socket);
+        var header = '';
+        socket.cast<List<int>>().transform(utf8.decoder).listen((data) async {
+          header += data;
+          if (!header.contains('\r\n\r\n')) return;
+          requests.add(header);
+          if (!header.toLowerCase().contains('proxy-authorization: basic ')) {
+            socket.write('HTTP/1.1 407 Proxy Authentication Required\r\n'
+              'Proxy-Authenticate: Basic realm="alchemic-loopback"\r\n'
+              'Connection: close\r\nContent-Length: 0\r\n\r\n');
+          } else {
+            socket.write('HTTP/1.1 502 Bad Gateway\r\n'
+              'Connection: close\r\nContent-Length: 0\r\n\r\n');
+          }
+          await socket.flush();
+          await socket.close();
+        });
+      });
+      try {
+        await expectLater(const AlchemistHttp(routing: NetworkRouting(), reuseConnections: false)
+          .request('POST', Uri.https('protocol22-staging-protokol22.onreza.app', '/mutation'),
+            {'Authorization': 'Bearer fixture'}, '{}'), throwsA(anything));
+        expect(requests, isNotEmpty);
+        expect(requests.every((h) => h.startsWith('CONNECT protocol22-staging-protokol22.onreza.app:443 ')), isTrue);
+        expect(requests.any((h) => h.toLowerCase().contains('proxy-authorization: basic ')), isTrue);
+        expect(requests.any((h) => h.contains('Bearer fixture') || h.contains('/mutation')), isFalse);
+      } finally {
+        for (final socket in sockets) { socket.destroy(); }
+        await server.close();
+      }
+    }, _RealHttpOverrides());
   });
 
   test('Android network refusal uses the existing retryable queue policy', () async {

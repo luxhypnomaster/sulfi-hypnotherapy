@@ -161,10 +161,15 @@ object AppNetworkPolicy {
                 val c = checkNotNull(context)
                 val running = job.launch(start = CoroutineStart.LAZY) {
                     try {
-                        result.success(mapOf("proxyPort" to withContext(Dispatchers.IO) { NetCore.select(c, state, uri) { synchronized(this@AppNetworkPolicy) { leases[lease] == owner } } }))
+                        val port = withContext(Dispatchers.IO) {
+                            NetCore.select(c, state, uri) { synchronized(this@AppNetworkPolicy) { leases[lease] == owner } }
+                        }
+                        result.success(mapOf("proxyPort" to port, "proxyPassword" to port?.let { NetCore.password(it) }))
                     } catch (e: CancellationException) { result.error("NETWORK_CANCELLED", "NETWORK_CANCELLED", null) }
                     catch (e: Exception) {
-                        val code = if (e.message == "NET_TLS_REJECTED") "NETWORK_TLS_REJECTED" else "NETWORK_TRANSPORT_UNAVAILABLE"
+                        val code = if (e.message == "NET_TLS_REJECTED" || e is javax.net.ssl.SSLException || e is SecurityException)
+                            "NETWORK_TLS_REJECTED" else "NETWORK_TRANSPORT_UNAVAILABLE"
+                        NetCore.transportFailure(code)
                         result.error(code, code, null)
                     } finally { synchronized(this@AppNetworkPolicy) { selectionJobs.remove(lease) } }
                 }
@@ -184,6 +189,16 @@ object AppNetworkPolicy {
                 "network.setTransport" -> setTransportMode(arguments as String)
                 "network.begin" -> begin(owner)
                 "network.end" -> { end((arguments as Number).toLong()); null }
+                "network.failure" -> {
+                    val args = arguments as Map<*, *>
+                    val id = (args["lease"] as Number).toLong()
+                    val code = args["code"] as String
+                    synchronized(this) {
+                        if (leases[id] == owner && code in setOf("CONNECT_FAILED", "TLS_REJECTED", "REQUEST_FAILED"))
+                            NetCore.transportFailure(code)
+                    }
+                    null
+                }
                 "network.cancelSelection" -> { synchronized(this) {
                     val lease = (arguments as Number).toLong()
                     if (leases[lease] == owner) selectionJobs[lease]?.cancel()

@@ -23,7 +23,7 @@ class AlchemistHttp {
   final Duration responseTimeout;
   final bool reuseConnections;
   final NetworkRouting? routing;
-  static final Map<(HttpOverrides?, int?), HttpClient> _clients = {};
+  static final Map<(HttpOverrides?, int?, String?), HttpClient> _clients = {};
   static int? _networkRevision;
 
   Future<DiaryResponse> request(
@@ -78,17 +78,21 @@ class AlchemistHttp {
     if (mode == 'IROH_ONLY' && proxy == null) {
       throw const SocketException('NET_IROH_UNAVAILABLE');
     }
-    final connectTimeout = Duration(seconds: proxy == null ? 30 : 150);
+    final connectTimeout = Duration(seconds: proxy == null ? 30 : 180);
     HttpClient create() {
       final client = HttpClient()
         ..connectionTimeout = connectTimeout
         ..idleTimeout = const Duration(seconds: 120)
         ..maxConnectionsPerHost = 2;
-      if (proxy != null) client.findProxy = (_) => 'PROXY 127.0.0.1:$proxy';
+      if (proxy != null) {
+        client.findProxy = (_) => 'PROXY 127.0.0.1:${proxy.port}';
+        client.addProxyCredentials('127.0.0.1', proxy.port, 'alchemic-loopback',
+            HttpClientBasicCredentials('alchemic', proxy.password));
+      }
       return client;
     }
     final client = reuseConnections
-        ? _clients.putIfAbsent((HttpOverrides.current, proxy), create)
+        ? _clients.putIfAbsent((HttpOverrides.current, proxy?.port, proxy?.password), create)
         : create();
     HttpClientRequest? request;
     final clock = Stopwatch()..start();
@@ -154,6 +158,11 @@ class AlchemistHttp {
       );
     } catch (e) {
       request?.abort();
+      if (mode != 'HTTPS_ONLY') {
+        final code = e is HandshakeException ? 'TLS_REJECTED' :
+          request == null ? 'CONNECT_FAILED' : 'REQUEST_FAILED';
+        try { await route?.reportFailure?.call(code); } catch (_) {}
+      }
       rethrow;
     } finally {
       if (!reuseConnections) client.close(force: true);

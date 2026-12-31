@@ -3,6 +3,8 @@ package ru.sulfi.sulfi_hypnotherapy.net
 import computer.iroh.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.CancellationException
 
 /** Connection ownership is separate from individual TLS streams. */
 internal class IrohConnectionPool(private val endpoint: Endpoint, private val trustedAddress: EndpointAddr) {
@@ -19,17 +21,30 @@ internal class IrohConnectionPool(private val endpoint: Endpoint, private val tr
         }
     }.getOrDefault("UNKNOWN")
 
-    suspend fun open(): IrohByteStream = lock.withLock {
+    private var connectedBefore = false
+
+    private suspend fun acquire(): Connection = lock.withLock {
         if (connection?.closeReason() != null) connection = null
-        val current = connection ?: endpoint.connect(trustedAddress, IrohByteStream.ALPN.encodeToByteArray()).also {
-            if (!it.remoteId().toBytes().contentEquals(trustedAddress.id().toBytes())) {
-                it.close(1L, byteArrayOf())
-                error("NET_IROH_PEER")
+        connection ?: withTimeout(if (connectedBefore) 60000L else 120000L) {
+            endpoint.connect(trustedAddress, IrohByteStream.ALPN.encodeToByteArray()).also {
+                if (!it.remoteId().toBytes().contentEquals(trustedAddress.id().toBytes())) {
+                    it.close(1L, byteArrayOf())
+                    error("NET_IROH_PEER")
+                }
+                connection = it
+                connectedBefore = true
             }
-            connection = it
         }
-        val stream = current.openBi()
-        IrohByteStream(stream.send(), stream.recv())
+    }
+
+    suspend fun open(): IrohByteStream {
+        val current = acquire()
+        val stream = try { current.openBi() } catch (e: Exception) {
+            // Terminal failure before any business bytes; new stream may reconnect.
+            if (e is CancellationException || current.closeReason() == null) throw e
+            acquire().openBi()
+        }
+        return IrohByteStream(stream.send(), stream.recv())
     }
 
     // Only the owner may retire a connection after policy or terminal failure.
