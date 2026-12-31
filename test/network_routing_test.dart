@@ -23,6 +23,8 @@ void main() {
     'mode': mode, 'state': mode == 'direct' ? 'DIRECT_NETWORK_UNAVAILABLE' : 'SYSTEM',
     'ready': mode != 'direct', 'revision': mode == 'direct' ? 2 : 1,
     'transport': 'vpn', 'transportMode': transportMode,
+    'transportFailure': 'CONNECT_FAILED', 'transportSwitchReason': 'READINESS_SELECTED',
+    'irohCloseReason': 'TERMINAL_FAILURE',
   };
   setUp(() {
     calls.clear(); mode = 'system'; blocked = false; transportMode = 'HTTPS_ONLY'; proxyPort = null;
@@ -179,6 +181,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Сеть приложения'), findsOneWidget);
     expect(find.text('Проверить сервер'), findsOneWidget);
+    expect(find.textContaining('закрытие Iroh: TERMINAL_FAILURE'), findsOneWidget);
     await tester.tap(find.byType(SwitchListTile));
     await tester.pumpAndSettle();
     expect(mode, 'direct');

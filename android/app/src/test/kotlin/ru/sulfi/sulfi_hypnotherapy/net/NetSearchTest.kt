@@ -49,6 +49,22 @@ class NetSearchTest {
         assertEquals(4, attempts.size)
     }
 
+    @Test fun systemOfflineDemandSurvivesUntilNewNetwork() = runBlocking {
+        var ready = false
+        var waits = 0
+        val winner = withTimeout(1000) {
+            NetSearch.find({ NetSearch.Network(if (ready) 2 else 1, ready) },
+                { order }, { true }, {},
+                alternateDelay = 10, poll = 1, jitter = { 0 },
+                sleep = { waits++; ready = true }) {
+                assertTrue(ready)
+                null
+            }
+        }
+        assertEquals(1, waits)
+        assertEquals(NetSearch.Selection("HTTPS", null, 2), winner)
+    }
+
     @Test fun timeoutAndNetworkChangeCancelOnlyProbe() = runBlocking {
         assertNull(withTimeout(1000) {
             NetSearch.race(order, 1, 1, { true }, { true }) {

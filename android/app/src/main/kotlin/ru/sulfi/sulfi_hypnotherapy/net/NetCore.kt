@@ -41,6 +41,8 @@ internal object NetCore {
     @Volatile private var active = "NONE"
     @Volatile private var failure = "NONE"
     @Volatile private var latency = 0L
+    @Volatile private var switchReason = "NONE"
+    @Volatile private var closeReason = "NONE"
     private var successRevision = -1L
     @Volatile private var successAt = 0L
     private var last = "HTTPS"
@@ -51,13 +53,16 @@ internal object NetCore {
         "activeTransport" to active,
         "irohPath" to (pool?.path() ?: "UNKNOWN"),
         "transportFailure" to failure,
-        "probeLatencyMs" to latency
+        "probeLatencyMs" to latency,
+        "transportSwitchReason" to switchReason,
+        "irohCloseReason" to closeReason
     )
 
     /** Only called after a native network lease has been obtained. */
     suspend fun select(context: Context, state: Map<String, Any?>, uri: URL, needed: () -> Boolean = { true }): Int? {
         val mode = state["transportMode"] as? String ?: "HTTPS_ONLY"
         if (mode == "HTTPS_ONLY") {
+            if (active != "HTTPS") switchReason = "HTTPS_ONLY"
             active = "HTTPS"
             failure = "NONE"
             return null
@@ -78,7 +83,6 @@ internal object NetCore {
                     successAt = android.os.SystemClock.elapsedRealtime()
                     last = "IROH"
                 }
-                active = "IROH"
                 p
             } else {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - successAt
@@ -115,7 +119,9 @@ internal object NetCore {
                 }
             }
             failure = "NONE"
-            active = if (port == null) "HTTPS" else "IROH"
+            val chosen = if (port == null) "HTTPS" else "IROH"
+            if (active != chosen) switchReason = if (mode == "AUTO") "READINESS_SELECTED" else mode
+            active = chosen
             port
         }
     }
@@ -124,13 +130,14 @@ internal object NetCore {
 
     fun policyChanged() {
         active = "NONE"
+        switchReason = "POLICY_CHANGED"
         val generation = policyGeneration.incrementAndGet()
         listener?.close()
         scope.launch {
             endpointLock.withLock {
                 if (preparedGeneration < generation) {
                     listener?.close(); listener = null
-                    pool?.retire(); pool = null
+                    pool?.retire("POLICY_CHANGED"); pool = null
                     endpoint?.shutdown(); endpoint = null; gateway = null
                 }
             }
@@ -143,7 +150,7 @@ internal object NetCore {
         if (gateway != trusted || preparedGeneration != policy) {
             listener?.close()
             listener = null
-            pool?.retire()
+            pool?.retire("TRUST_OR_POLICY_CHANGED")
             endpoint?.shutdown()
             pool = null
             endpoint = null
@@ -152,7 +159,7 @@ internal object NetCore {
             val ep = try { withTimeout(CONNECT) { Endpoint.bind(EndpointOptions(secretKey = seed)) } }
                 finally { seed.fill(0) }
             endpoint = ep
-            pool = IrohConnectionPool(ep, trusted.address())
+            pool = IrohConnectionPool(ep, trusted.address()) { closeReason = it }
             gateway = trusted
             preparedGeneration = policy
         }

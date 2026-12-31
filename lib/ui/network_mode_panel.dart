@@ -138,6 +138,9 @@ class _NetworkModePanelState extends State<NetworkModePanel> {
           'путь Iroh: ${state?['irohPath'] ?? 'UNKNOWN'}, '
           'VPN: ${state?['vpnOnDefault'] == true ? 'активен' : 'не обнаружен'}.'),
       Text('Маршрут относительно VPN: ${state?['vpnRouteEvidence'] ?? 'UNKNOWN'}.'),
+      if (state?['transportFailure'] != null)
+        Text('Отказ: ${state?['transportFailure']}; выбор: ${state?['transportSwitchReason'] ?? 'NONE'}; '
+            'закрытие Iroh: ${state?['irohCloseReason'] ?? 'NONE'}.'),
       Text(description),
       const Text(
         'VPN может запрещать прямое подключение. Google-вход использует также отдельные сервисы Google: этот переключатель не меняет их сеть.',

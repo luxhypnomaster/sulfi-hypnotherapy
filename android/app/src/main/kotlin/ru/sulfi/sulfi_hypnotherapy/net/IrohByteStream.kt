@@ -7,7 +7,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CancellationException
 
 /** Connection ownership is separate from individual TLS streams. */
-internal class IrohConnectionPool(private val endpoint: Endpoint, private val trustedAddress: EndpointAddr) {
+internal class IrohConnectionPool(private val endpoint: Endpoint, private val trustedAddress: EndpointAddr,
+    private val onClose: (String) -> Unit = {}) {
     private val lock = Mutex()
     @Volatile private var connection: Connection? = null
 
@@ -24,11 +25,12 @@ internal class IrohConnectionPool(private val endpoint: Endpoint, private val tr
     private var connectedBefore = false
 
     private suspend fun acquire(): Connection = lock.withLock {
-        if (connection?.closeReason() != null) connection = null
+        if (connection?.closeReason() != null) { onClose("TERMINAL_FAILURE"); connection = null }
         connection ?: withTimeout(if (connectedBefore) 60000L else 120000L) {
             endpoint.connect(trustedAddress, IrohByteStream.ALPN.encodeToByteArray()).also {
                 if (!it.remoteId().toBytes().contentEquals(trustedAddress.id().toBytes())) {
                     it.close(1L, byteArrayOf())
+                    onClose("PEER_ID_REJECTED")
                     error("NET_IROH_PEER")
                 }
                 connection = it
@@ -48,8 +50,8 @@ internal class IrohConnectionPool(private val endpoint: Endpoint, private val tr
     }
 
     // Only the owner may retire a connection after policy or terminal failure.
-    suspend fun retire() = lock.withLock {
-        connection?.close(0L, byteArrayOf())
+    suspend fun retire(reason: String = "OWNER_RETIRED") = lock.withLock {
+        connection?.let { it.close(0L, byteArrayOf()); onClose(reason) }
         connection = null
     }
 }
