@@ -13,7 +13,7 @@ class IrohLifecycleTest {
     @Test fun androidHttpsProxySendsOnlyLocalCredentialInConnect() = runBlocking {
         val listener = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
         listener.soTimeout = 10000
-        val expected = "Basic fixture"
+        val expected = okhttp3.Credentials.basic("alchemic", "fixture")
         try {
             val header = async(Dispatchers.IO) {
                 listener.accept().use { socket ->
@@ -32,19 +32,17 @@ class IrohLifecycleTest {
             }
             withContext(Dispatchers.IO) {
                 val url = java.net.URL(IrohGateway.ORIGIN + "/mutation")
-                val conn = url.openConnection(NetCore.proxy(listener.localPort)) as javax.net.ssl.HttpsURLConnection
-                try {
-                    conn.connectTimeout = 10000; conn.readTimeout = 10000
-                    conn.setRequestProperty("Proxy-Authorization", expected)
-                    conn.setRequestProperty("Authorization", "Bearer fixture")
-                    runCatching { conn.responseCode }
-                } finally { conn.disconnect() }
+                val request = okhttp3.Request.Builder().url(url)
+                    .header("Authorization", "Bearer fixture").post(NativeTunnelHttp.jsonMutation("fixture body".toByteArray())).build()
+                runCatching { NativeTunnelHttp.call(listener.localPort, "fixture", request).execute().close() }
             }
             val wire = header.await()
             assertTrue(wire.startsWith("CONNECT " + IrohGateway.HOST + ":443 "))
             assertTrue(LocalTunnelAuth.matches(wire, expected))
             assertFalse(wire.contains("Bearer fixture"))
             assertFalse(wire.contains("/mutation"))
+            assertFalse(wire.contains("fixture body"))
+            assertTrue(NativeTunnelHttp.jsonMutation(byteArrayOf()).isOneShot())
         } finally { listener.close() }
     }
 

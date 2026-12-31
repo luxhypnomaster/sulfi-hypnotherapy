@@ -26,6 +26,7 @@ import ru.sulfi.sulfi_hypnotherapy.transfer.TransferPlatform
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.URL
+import ru.sulfi.sulfi_hypnotherapy.net.NativeTunnelHttp
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -183,21 +184,39 @@ object R1Native {
         val url = URL(host+"/_iam/r1/"+path)
         val expectedGeneration = generation.get()
         val port = runBlocking { AppNetworkPolicy.selectNative(state, url) { generation.get() == expectedGeneration } }
-        val conn = (if (port == null) url.openConnection() else url.openConnection(NetCore.proxy(port))) as HttpsURLConnection
+        val payload=bytes(body.toString()); demand(payload.size<=128*1024)
         try {
-            if(port!=null) NetCore.authorizeProxy(conn, port)
-            conn.instanceFollowRedirects=false; conn.requestMethod="POST"
-            conn.connectTimeout=if(port==null)30000 else 180000; conn.readTimeout=if(port==null)120000 else 180000; conn.doOutput=true; conn.useCaches=false
-            conn.setRequestProperty("Content-Type","application/json")
-            conn.setRequestProperty("Cache-Control","no-store")
-            conn.setRequestProperty("Connection","close")
-            if(bearer!=null)conn.setRequestProperty("Authorization","Bearer "+bearer)
-            val payload=bytes(body.toString()); demand(payload.size<=128*1024)
-            conn.setFixedLengthStreamingMode(payload.size)
-            conn.outputStream.use { it.write(payload) }
-            val status=conn.responseCode
+            if (port != null) {
+                val request = okhttp3.Request.Builder().url(url)
+                    .header("Cache-Control", "no-store").header("Connection", "close")
+                    .post(NativeTunnelHttp.jsonMutation(payload))
+                if (bearer != null) request.header("Authorization", "Bearer "+bearer)
+                return NetCore.nativeCall(port, request.build()).execute().use {
+                    decodePost(path, it.code, it.body?.byteStream())
+                }
+            }
+            val conn = url.openConnection() as HttpsURLConnection
+            try {
+                conn.instanceFollowRedirects=false; conn.requestMethod="POST"
+                conn.connectTimeout=30000; conn.readTimeout=120000; conn.doOutput=true; conn.useCaches=false
+                conn.setRequestProperty("Content-Type","application/json")
+                conn.setRequestProperty("Cache-Control","no-store")
+                conn.setRequestProperty("Connection","close")
+                if(bearer!=null)conn.setRequestProperty("Authorization","Bearer "+bearer)
+                conn.setFixedLengthStreamingMode(payload.size)
+                conn.outputStream.use { it.write(payload) }
+                val status=conn.responseCode
+                return decodePost(path,status,if(status==200)conn.inputStream else conn.errorStream)
+            } finally { conn.disconnect() }
+        } catch (e: java.io.IOException) {
+            NetCore.transportFailure(if(e is javax.net.ssl.SSLException) "TLS_REJECTED" else "REQUEST_FAILED")
+            throw e
+        }
+        } finally { AppNetworkPolicy.end(lease) }
+    }
+    private fun decodePost(path: String, status: Int, input: java.io.InputStream?): JSONObject {
             if(status!=200){
-                val error=try{conn.errorStream?.use{input->
+                val error=try{input?.use{input->
                     val out=java.io.ByteArrayOutputStream();val buf=ByteArray(1024)
                     while(true){val n=input.read(buf);if(n<0)break;demand(out.size()+n<=8192);out.write(buf,0,n)}
                     JSONObject(String(out.toByteArray(),Charsets.UTF_8)).optString("error")
@@ -211,17 +230,12 @@ object R1Native {
                 if(status==503 && error=="IAM_R1_NOT_ADMITTED")throw Fault(error)
                 throw Fault(if(status in 401..403) "IAM_R1_DENIED" else "IAM_R1_UNAVAILABLE")
             }
-            val reply=conn.inputStream.use { input ->
+            val reply=checkNotNull(input).use { input ->
                 val out=java.io.ByteArrayOutputStream(); val buf=ByteArray(4096)
                 while(true){val n=input.read(buf);if(n<0)break;demand(out.size()+n<=131072);out.write(buf,0,n)}
                 out.toByteArray()
             }
             return JSONObject(String(reply,Charsets.UTF_8))
-        } catch (e: java.io.IOException) {
-            NetCore.transportFailure(if(e is javax.net.ssl.SSLException) "TLS_REJECTED" else "REQUEST_FAILED")
-            throw e
-        } finally { conn.disconnect() }
-        } finally { ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy.end(lease) }
     }
     private fun challenge(q: JSONObject,b: Binding,ttl: Long) {
         demand(q.getString("environment")==b.environment && q.getString("audience")==b.audience)

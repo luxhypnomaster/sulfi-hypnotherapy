@@ -10,8 +10,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy
 import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
@@ -170,34 +168,36 @@ internal object NetCore {
         "alchemic:$secret".toByteArray(), Base64.NO_WRAP
     )
 
-    fun authorizeProxy(conn: HttpsURLConnection, port: Int) {
-        conn.setRequestProperty("Proxy-Authorization", authorization(password(port)))
-    }
+    fun nativeCall(port: Int, request: okhttp3.Request) = NativeTunnelHttp.call(port, password(port), request)
 
-    fun proxy(port: Int?) = if (port == null) Proxy.NO_PROXY
-        else Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
 
     private suspend fun probe(port: Int?): Unit = suspendCancellableCoroutine { continuation ->
         val url = URL(IrohGateway.ORIGIN + "/readyz")
-        val conn = (if (port == null) url.openConnection() else url.openConnection(proxy(port))) as HttpsURLConnection
+        val conn = if (port == null) url.openConnection() as HttpsURLConnection else null
+        val call = port?.let {
+            nativeCall(it, okhttp3.Request.Builder().url(url).header("Cache-Control", "no-store")
+                .header("Connection", "close").build())
+        }
         val job = scope.launch {
             try {
-                conn.instanceFollowRedirects = false
-                if (port != null) authorizeProxy(conn, port)
-                conn.connectTimeout = if (port == null) 30000 else (CONNECT + 60000).toInt()
-                conn.readTimeout = if (port == null) IDLE.toInt() else (CONNECT + 60000).toInt()
-                conn.setRequestProperty("Cache-Control", "no-store")
-                conn.setRequestProperty("Connection", "close")
-                val code = conn.responseCode
+                val code = if (conn != null) {
+                    conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 30000
+                    conn.readTimeout = IDLE.toInt()
+                    conn.setRequestProperty("Cache-Control", "no-store")
+                    conn.setRequestProperty("Connection", "close")
+                    conn.responseCode
+                } else checkNotNull(call).execute().use { it.code }
                 if (code == 401 || code == 403) throw SecurityException("NET_READY_DENIED")
                 check(code == 200) { "NET_NOT_READY" }
                 continuation.resume(Unit)
             } catch (e: Exception) { continuation.resumeWithException(e) }
-            finally { conn.disconnect() }
+            finally { conn?.disconnect() }
         }
         continuation.invokeOnCancellation {
             job.cancel()
-            scope.launch { conn.disconnect() }
+            call?.cancel()
+            scope.launch { conn?.disconnect() }
         }
     }
 
