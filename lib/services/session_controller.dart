@@ -666,6 +666,7 @@ class SessionController extends ChangeNotifier {
       cacheDomain: 'catalog-p22-staging',
       jobKind: 'catalogP22Staging',
       transport: transport,
+      deadline: null, // NET-CORE owns connect and response deadlines for ONREZA.
     );
   }
 

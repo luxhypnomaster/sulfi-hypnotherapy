@@ -31,7 +31,9 @@ class CatalogSnapshotSync extends ChangeNotifier {
   final String? Function() owner;
   final int Function()? epoch;
   final String cacheDomain, jobKind;
-  final Duration deadline;
+  final Duration? deadline;
+  Future<T> _bounded<T>(Future<T> value) =>
+      deadline == null ? value : value.timeout(deadline!);
   String _key(String account, String scope) =>
       '$cacheDomain:${contentDigest([account, scope])}';
 
@@ -117,7 +119,7 @@ class CatalogSnapshotSync extends ChangeNotifier {
         row['ownerBinding'] != account;
     if (invalid()) throw const FormatException('ACCOUNT_CHANGED');
     final key = _key(account!, scope);
-    final head = await transport.head(scope).timeout(deadline);
+    final head = await _bounded(transport.head(scope));
     if (invalid()) throw const FormatException('ACCOUNT_CHANGED');
     if (head['schemaVersion'] != 1 ||
         head['scope'] != scope ||
@@ -138,9 +140,7 @@ class CatalogSnapshotSync extends ChangeNotifier {
       }
       return; // unchanged HEAD: exactly zero full snapshot requests.
     }
-    final snapshot = await transport
-        .snapshot(scope, head['snapshotId'] as String)
-        .timeout(deadline);
+    final snapshot = await _bounded(transport.snapshot(scope, head['snapshotId'] as String));
     verify(head, snapshot, scope);
     if (invalid()) throw const FormatException('ACCOUNT_CHANGED');
     final value = jsonEncode({'head': head, 'snapshot': snapshot});

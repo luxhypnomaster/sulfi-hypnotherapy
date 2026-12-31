@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -16,6 +18,8 @@ class NetworkModePanel extends StatefulWidget {
 class _NetworkModePanelState extends State<NetworkModePanel> {
   Map<String, dynamic>? state;
   bool busy = false;
+  bool probing = false;
+  bool cancelProbe = false;
   String? message;
 
   @override
@@ -67,17 +71,20 @@ class _NetworkModePanelState extends State<NetworkModePanel> {
       return;
     }
     String result;
+    setState(() { probing = true; cancelProbe = false; });
     try {
-      final reply = await const AlchemistHttp(
+      final reply = await runZoned(() => const AlchemistHttp(
         responseTimeout: Duration(seconds: 120), reuseConnections: false,
       ).request('GET', Uri.https(P22StagingClient.host, '/readyz'),
-          const {'Cache-Control': 'no-store'}, null, maxBytes: 16384);
+          const {'Cache-Control': 'no-store'}, null, maxBytes: 16384),
+          zoneValues: {#alchemistInterrupted: () => cancelProbe || !mounted});
       result = reply.status == 200
           ? 'Сервер доступен через выбранный транспорт с TLS. Проверка не подтверждает вход, права или обход VPN.'
           : 'Сервер ответил HTTP ${reply.status}; готовность не подтверждена.';
     } catch (_) {
-      result = 'Сервер недоступен в выбранном режиме: возможны ограничения сети, VPN, DNS или TLS.';
+      result = cancelProbe ? 'Проверка отменена.' : 'Сервер недоступен в выбранном режиме: возможны ограничения сети, VPN, DNS или TLS.';
     }
+    if (mounted) setState(() => probing = false);
     final after = await NetworkRouting.instance.status();
     if (mounted) {
       setState(() {
@@ -140,6 +147,7 @@ class _NetworkModePanelState extends State<NetworkModePanel> {
       Wrap(spacing: 8, children: [
         TextButton(onPressed: busy ? null : probe, child: const Text('Проверить сервер')),
         TextButton(onPressed: busy ? null : refresh, child: const Text('Обновить состояние сети')),
+        if (probing) TextButton(onPressed: () => setState(() => cancelProbe = true), child: const Text('Отменить проверку')),
       ]),
       if (busy) const LinearProgressIndicator(),
     ],

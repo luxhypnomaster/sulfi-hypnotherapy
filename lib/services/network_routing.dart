@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -31,8 +32,30 @@ class NetworkRouting {
         await channel.invokeMethod<void>('network.end', state['lease']);
       }, transportMode: state['transportMode'] as String? ?? 'HTTPS_ONLY',
         selectProxy: (uri) async {
-          final selected = await channel.invokeMapMethod<String, dynamic>(
-            'network.select', {'lease': state['lease'], 'url': uri.toString()});
+          final stop = Zone.current[#alchemistInterrupted];
+          Timer? checkStop;
+          if (stop is bool Function()) {
+            if (stop()) throw const SocketException('NETWORK_CANCELLED');
+            checkStop = Timer.periodic(const Duration(seconds: 1), (timer) {
+              if (stop()) {
+                timer.cancel();
+                unawaited(channel.invokeMethod<void>('network.cancelSelection', state['lease'])
+                  .catchError((Object _) {}));
+              }
+            });
+          }
+          Map<String, dynamic>? selected;
+          try {
+            selected = await channel.invokeMapMethod<String, dynamic>(
+              'network.select', {'lease': state['lease'], 'url': uri.toString()});
+          } on PlatformException catch (error) {
+            if (error.code == 'NETWORK_TLS_REJECTED') {
+              throw const HandshakeException('NET_TLS_REJECTED');
+            }
+            throw SocketException(error.code);
+          } finally {
+            checkStop?.cancel();
+          }
           if (selected == null) throw const FormatException('NETWORK_SELECTION_INVALID');
           final port = selected['proxyPort'];
           if (port == null) return null;

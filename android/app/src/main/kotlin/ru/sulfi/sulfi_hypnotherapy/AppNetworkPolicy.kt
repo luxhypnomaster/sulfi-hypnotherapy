@@ -22,6 +22,7 @@ object AppNetworkPolicy {
     private var serial = 0L
     private val leases = mutableMapOf<Long, String>()
     private val selections = mutableMapOf<String, CoroutineScope>()
+    private val selectionJobs = mutableMapOf<Long, Job>()
     private const val SYSTEM = "system"
     private const val DIRECT = "direct"
     private fun prefs(c: Context) = c.getSharedPreferences("sulfi_network_v1", Context.MODE_PRIVATE)
@@ -41,7 +42,7 @@ object AppNetworkPolicy {
         return owner
     }
     @Synchronized private fun releaseOwner(owner: String) {
-        leases.entries.removeAll { it.value == owner }
+        leases.filterValues { it == owner }.keys.toList().forEach { end(it) }
         selections.remove(owner)?.cancel()
     }
 
@@ -123,7 +124,7 @@ object AppNetworkPolicy {
     suspend fun selectNative(state: Map<String, Any?>, uri: URL, needed: () -> Boolean): Int? =
         NetCore.select(checkNotNull(context), state, uri, needed)
 
-    @Synchronized fun end(id: Long) { leases.remove(id) }
+    @Synchronized fun end(id: Long) { selectionJobs.remove(id)?.cancel(); leases.remove(id) }
 
     @Synchronized private fun setMode(value: String): Map<String, Any?> {
         require(value == SYSTEM || value == DIRECT) { "NETWORK_MODE_INVALID" }
@@ -158,12 +159,21 @@ object AppNetworkPolicy {
                 val state = status()
                 check(state["ready"] == true)
                 val c = checkNotNull(context)
-                job.launch {
+                val running = job.launch(start = CoroutineStart.LAZY) {
                     try {
                         result.success(mapOf("proxyPort" to withContext(Dispatchers.IO) { NetCore.select(c, state, uri) { synchronized(this@AppNetworkPolicy) { leases[lease] == owner } } }))
                     } catch (e: CancellationException) { result.error("NETWORK_CANCELLED", "NETWORK_CANCELLED", null) }
-                    catch (_: Exception) { result.error("NETWORK_TRANSPORT_UNAVAILABLE", "NETWORK_TRANSPORT_UNAVAILABLE", null) }
+                    catch (e: Exception) {
+                        val code = if (e.message == "NET_TLS_REJECTED") "NETWORK_TLS_REJECTED" else "NETWORK_TRANSPORT_UNAVAILABLE"
+                        result.error(code, code, null)
+                    } finally { synchronized(this@AppNetworkPolicy) { selectionJobs.remove(lease) } }
                 }
+                synchronized(this) {
+                    check(leases[lease] == owner)
+                    check(selectionJobs[lease] == null)
+                    selectionJobs[lease] = running
+                }
+                running.start()
             } catch (_: Exception) { result.error("NETWORK_TRANSPORT_UNAVAILABLE", "NETWORK_TRANSPORT_UNAVAILABLE", null) }
             return true
         }
@@ -174,6 +184,10 @@ object AppNetworkPolicy {
                 "network.setTransport" -> setTransportMode(arguments as String)
                 "network.begin" -> begin(owner)
                 "network.end" -> { end((arguments as Number).toLong()); null }
+                "network.cancelSelection" -> { synchronized(this) {
+                    val lease = (arguments as Number).toLong()
+                    if (leases[lease] == owner) selectionJobs[lease]?.cancel()
+                }; null }
                 else -> { result.notImplemented(); return true }
             }
             result.success(value)

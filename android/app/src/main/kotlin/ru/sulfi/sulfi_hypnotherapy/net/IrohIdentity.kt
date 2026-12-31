@@ -35,6 +35,10 @@ internal data class IrohGateway(val id: String, val generation: Long, val validU
             return IrohGateway(id, generation, expiry)
         }
     }
+    fun validateReplacement(oldGeneration: Long, oldId: String) {
+        require(generation >= oldGeneration)
+        require(generation != oldGeneration || id == oldId)
+    }
     fun address() = EndpointAddr(EndpointId.fromString(id), null, emptyList())
 }
 
@@ -46,10 +50,9 @@ internal object IrohIdentity {
         val json = context.assets.open("net_gateway.json").bufferedReader().use { JSONObject(it.readText()) }
         val value = IrohGateway.parse(json, System.currentTimeMillis())
         val pin = AtomicFile(File(context.noBackupFilesDir, "iroh.gateway.pin"))
-        if (pin.baseFile.exists()) {
+        if (pin.baseFile.exists() || File(pin.baseFile.path + ".bak").exists()) {
             val old = JSONObject(String(pin.readFully(), Charsets.UTF_8))
-            require(value.generation >= old.getLong("generation"))
-            require(value.generation != old.getLong("generation") || value.id == old.getString("endpointId"))
+            value.validateReplacement(old.getLong("generation"), old.getString("endpointId"))
         }
         // Validate the actual FFI identifier before advancing the high-water mark.
         EndpointId.fromString(value.id).destroy()
@@ -66,7 +69,7 @@ internal object IrohIdentity {
         val store = keys()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         val key = store.getKey(ALIAS, null) as? SecretKey
-        if (file.baseFile.exists()) {
+        if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) {
             checkNotNull(key) { "NET_IROH_KEY_UNAVAILABLE" }
             val encrypted = file.readFully()
             require(encrypted.size == 60)

@@ -16,7 +16,7 @@ typedef AlchemistBytesResponse = ({
 /// Cookies/authorization are not installed on the pool; each request is fresh.
 class AlchemistHttp {
   const AlchemistHttp({
-    this.responseTimeout = const Duration(seconds: 120),
+    this.responseTimeout = const Duration(seconds: 90),
     this.reuseConnections = true,
     this.routing,
   });
@@ -69,8 +69,12 @@ class AlchemistHttp {
       _clients.clear();
       _networkRevision = route.revision;
     }
-    final mode = route?.transportMode ?? 'HTTPS_ONLY';
-    final proxy = mode == 'HTTPS_ONLY' ? null : await route!.selectProxy!(uri);
+    // Iroh is only an ONREZA transport, never a proxy for Google/Drive.
+    final onreza = uri.scheme == 'https' && uri.host ==
+        'protocol22-staging-protokol22.onreza.app' && uri.port == 443;
+    final mode = onreza ? route?.transportMode ?? 'HTTPS_ONLY' : 'HTTPS_ONLY';
+    final proxy = mode == 'HTTPS_ONLY' ? null :
+        await route!.selectProxy!(Uri(scheme: 'https', host: uri.host));
     if (mode == 'IROH_ONLY' && proxy == null) {
       throw const SocketException('NET_IROH_UNAVAILABLE');
     }
@@ -108,9 +112,14 @@ class AlchemistHttp {
     }
 
     try {
-      request = await client
-          .openUrl(method, uri)
-          .timeout(connectTimeout);
+      var expired = false;
+      request = await client.openUrl(method, uri).then((opened) {
+        if (expired) opened.abort();
+        return opened;
+      }).timeout(connectTimeout, onTimeout: () {
+        expired = true;
+        throw TimeoutException('NET_CONNECT_TIMEOUT');
+      });
       measure('connect_including_dns_tls');
       request.followRedirects = false;
       headers.forEach(request.headers.set);
@@ -118,10 +127,12 @@ class AlchemistHttp {
         if (envelope == null) request.contentLength = bytes.length;
         request.add(bytes);
       }
-      final response = await request.close().timeout(responseTimeout);
+      final response = await request.close().timeout(
+        onreza && responseTimeout == const Duration(seconds: 90)
+          ? const Duration(seconds: 120) : responseTimeout);
       measure('headers');
       final received = <int>[];
-      await for (final chunk in response.timeout(const Duration(seconds: 120))) {
+      await for (final chunk in response.timeout(Duration(seconds: onreza ? 120 : 30))) {
         if (received.length + chunk.length > maxBytes) {
           throw const DiaryApiException('Слишком большой ответ сервера');
         }

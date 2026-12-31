@@ -103,7 +103,7 @@ void main() {
     await NetworkRouting.instance.setTransport('IROH_ONLY');
     const transport = AlchemistHttp(routing: NetworkRouting());
     await expectLater(
-      transport.request('POST', Uri.https('example.invalid', '/mutation'), {}, '{}'),
+      transport.request('POST', Uri.https('protocol22-staging-protokol22.onreza.app', '/mutation'), {}, '{}'),
       throwsA(isA<SocketException>()),
     );
     expect(calls.where((c) => c.method == 'network.select').length, 1);

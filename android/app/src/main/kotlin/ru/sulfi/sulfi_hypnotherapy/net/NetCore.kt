@@ -31,7 +31,9 @@ internal object NetCore {
     private val slots = Semaphore(8)
     @Volatile private var pool: IrohConnectionPool? = null
     private var endpoint: Endpoint? = null
-    private var gateway: IrohGateway? = null
+    @Volatile private var gateway: IrohGateway? = null
+    private val policyGeneration = AtomicLong()
+    private var preparedGeneration = -1L
     @Volatile private var listener: ServerSocket? = null
     @Volatile private var active = "NONE"
     @Volatile private var failure = "NONE"
@@ -61,6 +63,15 @@ internal object NetCore {
             var revision = (state["revision"] as Number).toLong()
             val port = if (mode == "IROH_ONLY") {
                 val p = prepare(context)
+                if (successRevision != revision || last != "IROH" ||
+                    android.os.SystemClock.elapsedRealtime() - successAt >= 15000) {
+                    val start = android.os.SystemClock.elapsedRealtime()
+                    probe(p)
+                    latency = android.os.SystemClock.elapsedRealtime() - start
+                    successRevision = revision
+                    successAt = android.os.SystemClock.elapsedRealtime()
+                    last = "IROH"
+                }
                 active = "IROH"
                 p
             } else {
@@ -94,16 +105,19 @@ internal object NetCore {
                                     results.send(name to p)
                                 } catch (e: CancellationException) { throw e }
                                 catch (e: SSLException) { results.send("TLS_REJECTED" to null) }
+                                catch (e: SecurityException) { results.send("TLS_REJECTED" to null) }
                                 catch (_: Exception) { results.send("FAILED" to null) }
                             }
                         }
                         try {
-                            repeat(2) {
-                                if (chosen == null) {
-                                    val (name, p) = results.receive()
-                                    if (name == "TLS_REJECTED") error("NET_TLS_REJECTED")
-                                    if (name != "FAILED") { chosen = name; chosenPort = p }
-                                }
+                            var received = 0
+                            while (chosen == null && received < 2) {
+                                check(needed()) { "NETWORK_CANCELLED" }
+                                val pair = withTimeoutOrNull(1000) { results.receive() } ?: continue
+                                received++
+                                val (name, p) = pair
+                                if (name == "TLS_REJECTED") error("NET_TLS_REJECTED")
+                                if (name != "FAILED") { chosen = name; chosenPort = p }
                             }
                         } finally {
                             jobs.forEach { it.cancel() }
@@ -137,18 +151,22 @@ internal object NetCore {
 
     fun policyChanged() {
         active = "NONE"
+        val generation = policyGeneration.incrementAndGet()
         listener?.close()
         scope.launch {
             endpointLock.withLock {
-                listener?.close(); listener = null
-                pool?.retire(); pool = null
-                endpoint?.shutdown(); endpoint = null; gateway = null
+                if (preparedGeneration < generation) {
+                    listener?.close(); listener = null
+                    pool?.retire(); pool = null
+                    endpoint?.shutdown(); endpoint = null; gateway = null
+                }
             }
         }
     }
     private suspend fun prepare(context: Context): Int = endpointLock.withLock {
         val trusted = IrohIdentity.config(context)
-        if (gateway != trusted) {
+        val policy = policyGeneration.get()
+        if (gateway != trusted || preparedGeneration != policy) {
             listener?.close()
             listener = null
             pool?.retire()
@@ -162,6 +180,7 @@ internal object NetCore {
             endpoint = ep
             pool = IrohConnectionPool(ep, trusted.address())
             gateway = trusted
+            preparedGeneration = policy
         }
         listener?.takeIf { !it.isClosed }?.localPort ?: startListener().localPort
     }
@@ -178,7 +197,9 @@ internal object NetCore {
             conn.readTimeout = IDLE.toInt()
             conn.setRequestProperty("Cache-Control", "no-store")
             conn.setRequestProperty("Connection", "close")
-            check(conn.responseCode == 200) { "NET_NOT_READY" }
+            val code = conn.responseCode
+            if (code == 401 || code == 403) throw SecurityException("NET_READY_DENIED")
+            check(code == 200) { "NET_NOT_READY" }
         } finally { conn.disconnect() }
     }
 
@@ -205,7 +226,11 @@ internal object NetCore {
         val output = socket.getOutputStream()
         // Read exactly the CONNECT header; do not consume following TLS bytes.
         val header = StringBuilder()
+        val headerDeadline = android.os.SystemClock.elapsedRealtime() + 10000
         while (!header.endsWith("\r\n\r\n")) {
+            val remaining = headerDeadline - android.os.SystemClock.elapsedRealtime()
+            if (remaining <= 0) return
+            socket.soTimeout = remaining.toInt()
             val b = input.read()
             if (b < 0 || header.length >= 8192) return
             header.append(b.toChar())
