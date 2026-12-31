@@ -61,6 +61,7 @@ internal object NetCore {
         val mode = state["transportMode"] as? String ?: "HTTPS_ONLY"
         if (mode == "HTTPS_ONLY") {
             active = "HTTPS"
+            failure = "NONE"
             return null
         }
         check(uri.protocol == "https" && uri.host == IrohGateway.HOST && (uri.port == -1 || uri.port == 443)) {
@@ -70,7 +71,7 @@ internal object NetCore {
             val revision = (state["revision"] as Number).toLong()
             val port = if (mode == "IROH_ONLY") {
                 val p = prepare(context)
-                if (successRevision != revision || last != "IROH" ||
+                if (successAt == 0L || successRevision != revision || last != "IROH" ||
                     android.os.SystemClock.elapsedRealtime() - successAt >= 15000) {
                     val start = android.os.SystemClock.elapsedRealtime()
                     probe(p)
@@ -83,7 +84,7 @@ internal object NetCore {
                 p
             } else {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - successAt
-                if (successRevision == revision && elapsed < 15000) {
+                if (state["ready"] == true && successAt > 0 && successRevision == revision && elapsed < 15000) {
                     if (last == "IROH") prepare(context) else null
                 } else {
                     val selection = NetSearch.find(
@@ -184,7 +185,7 @@ internal object NetCore {
                 conn.instanceFollowRedirects = false
                 if (port != null) authorizeProxy(conn, port)
                 conn.connectTimeout = if (port == null) 30000 else (CONNECT + 60000).toInt()
-                conn.readTimeout = IDLE.toInt()
+                conn.readTimeout = if (port == null) IDLE.toInt() else (CONNECT + 60000).toInt()
                 conn.setRequestProperty("Cache-Control", "no-store")
                 conn.setRequestProperty("Connection", "close")
                 val code = conn.responseCode

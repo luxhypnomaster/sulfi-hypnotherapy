@@ -114,9 +114,14 @@ object AppNetworkPolicy {
         ) + NetCore.diagnostics()
     }
 
+    // AUTO may retain demand through loss of the system network. Explicit DIRECT
+    // must not acquire an unbound lease or fall back to the VPN.
+    private fun canSelect(state: Map<String, Any?>) = state["ready"] == true ||
+        (state["transportMode"] == "AUTO" && state["mode"] == SYSTEM && state["state"] == "NETWORK_UNAVAILABLE")
+
     @Synchronized fun begin(owner: String = "native-http"): Map<String, Any?> {
         val state = status()
-        check(state["ready"] == true) { state["state"].toString() }
+        check(canSelect(state)) { state["state"].toString() }
         val id = ++serial
         leases[id] = owner
         return state + mapOf("lease" to id)
@@ -157,7 +162,7 @@ object AppNetworkPolicy {
                     selections[owner] ?: CoroutineScope(SupervisorJob() + Dispatchers.Main).also { selections[owner] = it }
                 }
                 val state = status()
-                check(state["ready"] == true)
+                check(canSelect(state))
                 val c = checkNotNull(context)
                 val running = job.launch(start = CoroutineStart.LAZY) {
                     try {

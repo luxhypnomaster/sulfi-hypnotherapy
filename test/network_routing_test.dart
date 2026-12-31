@@ -101,6 +101,14 @@ void main() {
     }, _RealHttpOverrides());
   });
 
+  test('HTTPS_ONLY obtains native transport selection before opening ONREZA request', () async {
+    final lease = await NetworkRouting.instance.begin();
+    expect(lease.transportMode, 'HTTPS_ONLY');
+    expect(await lease.selectProxy!(Uri.https('protocol22-staging-protokol22.onreza.app', '/')), isNull);
+    expect(calls.where((c) => c.method == 'network.select').length, 1);
+    await lease.end();
+  });
+
   test('forced Iroh fails closed when native dispatcher returns no tunnel', () async {
     await NetworkRouting.instance.setTransport('IROH_ONLY');
     const transport = AlchemistHttp(routing: NetworkRouting());

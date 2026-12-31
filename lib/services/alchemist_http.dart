@@ -73,8 +73,9 @@ class AlchemistHttp {
     final onreza = uri.scheme == 'https' && uri.host ==
         'protocol22-staging-protokol22.onreza.app' && uri.port == 443;
     final mode = onreza ? route?.transportMode ?? 'HTTPS_ONLY' : 'HTTPS_ONLY';
-    final proxy = mode == 'HTTPS_ONLY' ? null :
-        await route!.selectProxy!(Uri(scheme: 'https', host: uri.host));
+    final selected = onreza && route?.selectProxy != null
+        ? await route!.selectProxy!(Uri(scheme: 'https', host: uri.host)) : null;
+    final proxy = mode == 'HTTPS_ONLY' ? null : selected;
     if (mode == 'IROH_ONLY' && proxy == null) {
       throw const SocketException('NET_IROH_UNAVAILABLE');
     }

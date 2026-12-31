@@ -187,7 +187,7 @@ object R1Native {
         try {
             if(port!=null) NetCore.authorizeProxy(conn, port)
             conn.instanceFollowRedirects=false; conn.requestMethod="POST"
-            conn.connectTimeout=if(port==null)30000 else 180000; conn.readTimeout=120000; conn.doOutput=true; conn.useCaches=false
+            conn.connectTimeout=if(port==null)30000 else 180000; conn.readTimeout=if(port==null)120000 else 180000; conn.doOutput=true; conn.useCaches=false
             conn.setRequestProperty("Content-Type","application/json")
             conn.setRequestProperty("Cache-Control","no-store")
             conn.setRequestProperty("Connection","close")
@@ -217,6 +217,9 @@ object R1Native {
                 out.toByteArray()
             }
             return JSONObject(String(reply,Charsets.UTF_8))
+        } catch (e: java.io.IOException) {
+            NetCore.transportFailure(if(e is javax.net.ssl.SSLException) "TLS_REJECTED" else "REQUEST_FAILED")
+            throw e
         } finally { conn.disconnect() }
         } finally { ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy.end(lease) }
     }
