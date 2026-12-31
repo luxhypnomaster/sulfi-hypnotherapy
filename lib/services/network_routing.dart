@@ -65,7 +65,10 @@ class NetworkRouting {
             throw const FormatException('NETWORK_SELECTION_INVALID');
           }
           final password = selected['proxyPassword'];
-          if (password is! String || !RegExp(r'^[A-Za-z0-9_-]{43}
+          if (password is! String || !RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(password)) {
+            throw const FormatException('NETWORK_PROXY_INVALID');
+          }
+          return (port: port, password: password);
         });
     } on PlatformException catch (error) {
       if (RegExp(r'^NETWORK_[A-Z_]{1,48}$').hasMatch(error.code)) {
@@ -87,39 +90,6 @@ class NetworkRouteLease {
   final String transportMode;
   final Future<({int port, String password})?> Function(Uri)? selectProxy;
   final Future<void> Function(String)? reportFailure;
-  final int revision;
-  final Future<void> Function() _release;
-  bool _ended = false;
-  Future<void> end() async {
-    if (_ended) return;
-    _ended = true;
-    await _release();
-  }
-}
-).hasMatch(password)) {
-            throw const FormatException('NETWORK_PROXY_INVALID');
-          }
-          return (port: port, password: password);
-        });
-    } on PlatformException catch (error) {
-      if (RegExp(r'^NETWORK_[A-Z_]{1,48}$').hasMatch(error.code)) {
-        // Reuse the queue's network-wait policy. No socket/request exists yet.
-        throw SocketException(error.code);
-      }
-      rethrow;
-    }
-  }
-
-  static Future<NetworkRouteLease?> beginForDevice() async =>
-      Platform.isAndroid ? instance.begin() : null;
-}
-
-class NetworkRouteLease {
-  NetworkRouteLease(this.revision, this._release, {
-    this.transportMode = 'HTTPS_ONLY', this.selectProxy,
-  });
-  final String transportMode;
-  final Future<int?> Function(Uri)? selectProxy;
   final int revision;
   final Future<void> Function() _release;
   bool _ended = false;
