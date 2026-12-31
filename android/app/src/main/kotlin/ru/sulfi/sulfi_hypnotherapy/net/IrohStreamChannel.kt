@@ -29,7 +29,7 @@ internal class IrohStreamChannel(
                             check(streams.size + opening < 2)
                             opening++
                             try {
-                                val stream = withTimeout(30000) { openTrusted() }
+                                val stream = withTimeout(120000) { openTrusted() }
                                 val key = ids.incrementAndGet()
                                 streams[key] = stream
                                 key
@@ -37,12 +37,12 @@ internal class IrohStreamChannel(
                         }
                         "write" -> {
                             val bytes = requireNotNull(call.argument<ByteArray>("bytes"))
-                            withTimeout(30000) { requireNotNull(streams[id]).write(bytes) }
+                            withTimeout(120000) { requireNotNull(streams[id]).write(bytes) }
                             null
                         }
-                        "read" -> withTimeout(30000) { requireNotNull(streams[id]).read() }
+                        "read" -> withTimeout(120000) { requireNotNull(streams[id]).read() }
                         "finish" -> {
-                            withTimeout(30000) { requireNotNull(streams[id]).finish() }
+                            withTimeout(120000) { requireNotNull(streams[id]).finish() }
                             null
                         }
                         "close" -> { if (id != null) streams.remove(id)?.close(); null }
@@ -50,7 +50,9 @@ internal class IrohStreamChannel(
                     }
                     result.success(value)
                 } catch (failure: Exception) {
-                    call.argument<Int>("id")?.let { streams.remove(it)?.close() }
+                    withContext(NonCancellable) {
+                        call.argument<Int>("id")?.let { streams.remove(it)?.let { stream -> runCatching { stream.close() } } }
+                    }
                     result.error("NET_IROH_STREAM", "Transport operation failed", null)
                 }
             }
@@ -59,8 +61,11 @@ internal class IrohStreamChannel(
 
     override fun close() {
         channel.setMethodCallHandler(null)
-        scope.cancel()
-        streams.values.forEach { it.close() }
+        val pending = streams.values.toList()
         streams.clear()
+        scope.cancel()
+        CoroutineScope(Dispatchers.IO).launch {
+            pending.forEach { runCatching { it.close() } }
+        }
     }
 }
