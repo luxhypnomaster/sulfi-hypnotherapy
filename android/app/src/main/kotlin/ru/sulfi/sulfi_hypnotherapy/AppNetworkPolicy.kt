@@ -6,6 +6,9 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.embedding.engine.FlutterEngine
+import kotlinx.coroutines.*
+import ru.sulfi.sulfi_hypnotherapy.net.NetCore
+import java.net.URL
 
 /**
  * NET-VPN-01. One process policy shared by foreground and headless engines.
@@ -18,6 +21,7 @@ object AppNetworkPolicy {
     private var lastRoute = ""
     private var serial = 0L
     private val leases = mutableMapOf<Long, String>()
+    private val selections = mutableMapOf<String, CoroutineScope>()
     private const val SYSTEM = "system"
     private const val DIRECT = "direct"
     private fun prefs(c: Context) = c.getSharedPreferences("sulfi_network_v1", Context.MODE_PRIVATE)
@@ -29,6 +33,7 @@ object AppNetworkPolicy {
 
     fun engineOwner(engine: FlutterEngine): String {
         val owner = java.util.UUID.randomUUID().toString()
+        synchronized(this) { selections[owner] = CoroutineScope(SupervisorJob() + Dispatchers.Main) }
         engine.addEngineLifecycleListener(object : FlutterEngine.EngineLifecycleListener {
             override fun onPreEngineRestart() { releaseOwner(owner) }
             override fun onEngineWillDestroy() { releaseOwner(owner) }
@@ -37,6 +42,7 @@ object AppNetworkPolicy {
     }
     @Synchronized private fun releaseOwner(owner: String) {
         leases.entries.removeAll { it.value == owner }
+        selections.remove(owner)?.cancel()
     }
 
     private fun directCap(cm: ConnectivityManager, n: Network): NetworkCapabilities? {
@@ -104,7 +110,7 @@ object AppNetworkPolicy {
             },
             "metered" to (cap?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true),
             "activeRequests" to leases.size
-        )
+        ) + NetCore.diagnostics()
     }
 
     @Synchronized fun begin(owner: String = "native-http"): Map<String, Any?> {
@@ -114,6 +120,9 @@ object AppNetworkPolicy {
         leases[id] = owner
         return state + mapOf("lease" to id)
     }
+    suspend fun selectNative(state: Map<String, Any?>, uri: URL, needed: () -> Boolean): Int? =
+        NetCore.select(checkNotNull(context), state, uri, needed)
+
     @Synchronized fun end(id: Long) { leases.remove(id) }
 
     @Synchronized private fun setMode(value: String): Map<String, Any?> {
@@ -121,6 +130,7 @@ object AppNetworkPolicy {
         val c = context ?: throw IllegalStateException("NETWORK_NOT_INITIALIZED")
         check(leases.isEmpty()) { "NETWORK_BUSY" }
         check(prefs(c).edit().putString("mode", value).commit()) { "NETWORK_SAVE_FAILED" }
+        NetCore.policyChanged()
         // Keep the requested preference even when Android/VPN refuses binding.
         // DIRECT failure never silently falls back to system/VPN.
         return status()
@@ -130,11 +140,33 @@ object AppNetworkPolicy {
         val c = context ?: throw IllegalStateException("NETWORK_NOT_INITIALIZED")
         check(leases.isEmpty()) { "NETWORK_BUSY" }
         check(prefs(c).edit().putString("transportMode", value).commit()) { "NETWORK_SAVE_FAILED" }
+        NetCore.policyChanged()
         revision++
         return status()
     }
     fun handle(method: String, arguments: Any?, result: MethodChannel.Result, owner: String): Boolean {
         if (!method.startsWith("network.")) return false
+        if (method == "network.select") {
+            try {
+                val args = arguments as Map<*, *>
+                val lease = (args["lease"] as Number).toLong()
+                val uri = URL(args["url"] as String)
+                val job = synchronized(this) {
+                    check(leases[lease] == owner)
+                    selections[owner] ?: CoroutineScope(SupervisorJob() + Dispatchers.Main).also { selections[owner] = it }
+                }
+                val state = status()
+                check(state["ready"] == true)
+                val c = checkNotNull(context)
+                job.launch {
+                    try {
+                        result.success(mapOf("proxyPort" to withContext(Dispatchers.IO) { NetCore.select(c, state, uri) { synchronized(this@AppNetworkPolicy) { leases[lease] == owner } } }))
+                    } catch (e: CancellationException) { result.error("NETWORK_CANCELLED", "NETWORK_CANCELLED", null) }
+                    catch (_: Exception) { result.error("NETWORK_TRANSPORT_UNAVAILABLE", "NETWORK_TRANSPORT_UNAVAILABLE", null) }
+                }
+            } catch (_: Exception) { result.error("NETWORK_TRANSPORT_UNAVAILABLE", "NETWORK_TRANSPORT_UNAVAILABLE", null) }
+            return true
+        }
         try {
             val value: Any? = when (method) {
                 "network.status" -> status()

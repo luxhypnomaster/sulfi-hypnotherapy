@@ -15,14 +15,16 @@ void main() {
   const channel = MethodChannel('ru.sulfi/device_files');
   final calls = <MethodCall>[];
   var mode = 'system';
+  var transportMode = 'HTTPS_ONLY';
+  int? proxyPort;
   var blocked = false;
   Map<String, dynamic> state() => {
     'mode': mode, 'state': mode == 'direct' ? 'DIRECT_NETWORK_UNAVAILABLE' : 'SYSTEM',
     'ready': mode != 'direct', 'revision': mode == 'direct' ? 2 : 1,
-    'transport': 'vpn',
+    'transport': 'vpn', 'transportMode': transportMode,
   };
   setUp(() {
-    calls.clear(); mode = 'system'; blocked = false;
+    calls.clear(); mode = 'system'; blocked = false; transportMode = 'HTTPS_ONLY'; proxyPort = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
@@ -31,6 +33,9 @@ void main() {
         case 'network.set':
           if (blocked) throw PlatformException(code: 'NETWORK_BUSY');
           mode = call.arguments as String; return state();
+        case 'network.setTransport':
+          transportMode = call.arguments as String; return state();
+        case 'network.select': return {'proxyPort': proxyPort};
         case 'network.begin':
           if (blocked) throw PlatformException(code: 'NETWORK_BUSY');
           return {...state(), 'lease': 71};
@@ -92,6 +97,17 @@ void main() {
       await server.close(force: true);
     }
     }, _RealHttpOverrides());
+  });
+
+  test('forced Iroh fails closed when native dispatcher returns no tunnel', () async {
+    await NetworkRouting.instance.setTransport('IROH_ONLY');
+    const transport = AlchemistHttp(routing: NetworkRouting());
+    await expectLater(
+      transport.request('POST', Uri.https('example.invalid', '/mutation'), {}, '{}'),
+      throwsA(isA<SocketException>()),
+    );
+    expect(calls.where((c) => c.method == 'network.select').length, 1);
+    expect(calls.where((c) => c.method == 'network.end').length, 1);
   });
 
   test('Android network refusal uses the existing retryable queue policy', () async {

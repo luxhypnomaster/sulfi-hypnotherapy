@@ -17,6 +17,10 @@ class NetworkRouting {
       await channel.invokeMapMethod<String, dynamic>('network.set', mode) ??
       (throw const FormatException('NETWORK_STATUS_INVALID'));
 
+  Future<Map<String, dynamic>> setTransport(String mode) async =>
+      await channel.invokeMapMethod<String, dynamic>('network.setTransport', mode) ??
+      (throw const FormatException('NETWORK_STATUS_INVALID'));
+
   Future<NetworkRouteLease> begin() async {
     try {
       final state = await channel.invokeMapMethod<String, dynamic>('network.begin');
@@ -25,7 +29,18 @@ class NetworkRouting {
       }
       return NetworkRouteLease(state['revision'] as int, () async {
         await channel.invokeMethod<void>('network.end', state['lease']);
-      });
+      }, transportMode: state['transportMode'] as String? ?? 'HTTPS_ONLY',
+        selectProxy: (uri) async {
+          final selected = await channel.invokeMapMethod<String, dynamic>(
+            'network.select', {'lease': state['lease'], 'url': uri.toString()});
+          if (selected == null) throw const FormatException('NETWORK_SELECTION_INVALID');
+          final port = selected['proxyPort'];
+          if (port == null) return null;
+          if (port is! int || port < 1 || port > 65535) {
+            throw const FormatException('NETWORK_SELECTION_INVALID');
+          }
+          return port;
+        });
     } on PlatformException catch (error) {
       if (RegExp(r'^NETWORK_[A-Z_]{1,48}$').hasMatch(error.code)) {
         // Reuse the queue's network-wait policy. No socket/request exists yet.
@@ -40,7 +55,11 @@ class NetworkRouting {
 }
 
 class NetworkRouteLease {
-  NetworkRouteLease(this.revision, this._release);
+  NetworkRouteLease(this.revision, this._release, {
+    this.transportMode = 'HTTPS_ONLY', this.selectProxy,
+  });
+  final String transportMode;
+  final Future<int?> Function(Uri)? selectProxy;
   final int revision;
   final Future<void> Function() _release;
   bool _ended = false;

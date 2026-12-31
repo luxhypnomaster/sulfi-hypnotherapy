@@ -16,14 +16,14 @@ typedef AlchemistBytesResponse = ({
 /// Cookies/authorization are not installed on the pool; each request is fresh.
 class AlchemistHttp {
   const AlchemistHttp({
-    this.responseTimeout = const Duration(seconds: 90),
+    this.responseTimeout = const Duration(seconds: 120),
     this.reuseConnections = true,
     this.routing,
   });
   final Duration responseTimeout;
   final bool reuseConnections;
   final NetworkRouting? routing;
-  static final Map<HttpOverrides?, HttpClient> _clients = {};
+  static final Map<(HttpOverrides?, int?), HttpClient> _clients = {};
   static int? _networkRevision;
 
   Future<DiaryResponse> request(
@@ -69,12 +69,22 @@ class AlchemistHttp {
       _clients.clear();
       _networkRevision = route.revision;
     }
-    HttpClient create() => HttpClient()
-      ..connectionTimeout = const Duration(seconds: 30)
-      ..idleTimeout = const Duration(seconds: 30)
-      ..maxConnectionsPerHost = 2;
+    final mode = route?.transportMode ?? 'HTTPS_ONLY';
+    final proxy = mode == 'HTTPS_ONLY' ? null : await route!.selectProxy!(uri);
+    if (mode == 'IROH_ONLY' && proxy == null) {
+      throw const SocketException('NET_IROH_UNAVAILABLE');
+    }
+    final connectTimeout = Duration(seconds: proxy == null ? 30 : 150);
+    HttpClient create() {
+      final client = HttpClient()
+        ..connectionTimeout = connectTimeout
+        ..idleTimeout = const Duration(seconds: 120)
+        ..maxConnectionsPerHost = 2;
+      if (proxy != null) client.findProxy = (_) => 'PROXY 127.0.0.1:$proxy';
+      return client;
+    }
     final client = reuseConnections
-        ? _clients.putIfAbsent(HttpOverrides.current, create)
+        ? _clients.putIfAbsent((HttpOverrides.current, proxy), create)
         : create();
     HttpClientRequest? request;
     final clock = Stopwatch()..start();
@@ -100,7 +110,7 @@ class AlchemistHttp {
     try {
       request = await client
           .openUrl(method, uri)
-          .timeout(const Duration(seconds: 30));
+          .timeout(connectTimeout);
       measure('connect_including_dns_tls');
       request.followRedirects = false;
       headers.forEach(request.headers.set);
@@ -111,7 +121,7 @@ class AlchemistHttp {
       final response = await request.close().timeout(responseTimeout);
       measure('headers');
       final received = <int>[];
-      await for (final chunk in response.timeout(const Duration(seconds: 30))) {
+      await for (final chunk in response.timeout(const Duration(seconds: 120))) {
         if (received.length + chunk.length > maxBytes) {
           throw const DiaryApiException('Слишком большой ответ сервера');
         }

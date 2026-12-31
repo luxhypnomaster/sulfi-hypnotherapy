@@ -44,6 +44,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
+import kotlinx.coroutines.runBlocking
+import ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy
+import ru.sulfi.sulfi_hypnotherapy.net.NetCore
 
 /** Opt-in R1 credential coordinator. One executor for both Flutter engines.
  * Only short-lived access tokens and one-use proofs cross the native channel.
@@ -174,12 +177,16 @@ object R1Native {
     }
     private fun post(path: String, body: JSONObject, bearer: String? = null): JSONObject {
         demand(path in setOf("enroll/challenge","enroll/complete","resume/challenge","resume/complete","session/logout"))
-        val lease = ru.sulfi.sulfi_hypnotherapy.AppNetworkPolicy.begin()["lease"] as Long
+        val state = AppNetworkPolicy.begin()
+        val lease = state["lease"] as Long
         try {
-        val conn = URL(host+"/_iam/r1/"+path).openConnection() as HttpsURLConnection
+        val url = URL(host+"/_iam/r1/"+path)
+        val expectedGeneration = generation.get()
+        val port = runBlocking { AppNetworkPolicy.selectNative(state, url) { generation.get() == expectedGeneration } }
+        val conn = (if (port == null) url.openConnection() else url.openConnection(NetCore.proxy(port))) as HttpsURLConnection
         try {
             conn.instanceFollowRedirects=false; conn.requestMethod="POST"
-            conn.connectTimeout=30000; conn.readTimeout=30000; conn.doOutput=true; conn.useCaches=false
+            conn.connectTimeout=if(port==null)30000 else 150000; conn.readTimeout=120000; conn.doOutput=true; conn.useCaches=false
             conn.setRequestProperty("Content-Type","application/json")
             conn.setRequestProperty("Cache-Control","no-store")
             conn.setRequestProperty("Connection","close")

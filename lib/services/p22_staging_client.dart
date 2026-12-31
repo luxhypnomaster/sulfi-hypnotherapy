@@ -250,12 +250,6 @@ class P22StagingClient implements CatalogSnapshotTransport {
     );
   }
 
-  static Duration _timeout(String route) => route == '/_iam/r1/p22/admin/release-prepare' ||
-      route == 'capsules/v2/run' ||
-      route == '/_iam/r1/p22/capsules/v2/run'
-      ? const Duration(seconds: 135)
-      : const Duration(seconds: 30);
-
   Future<Map<String, dynamic>> _post(
     String route,
     Map<String, dynamic> parameters,
@@ -278,7 +272,7 @@ class P22StagingClient implements CatalogSnapshotTransport {
       Uri.https(host, route.startsWith('/') ? route : '/_staging/$route'),
       {'Authorization': 'Bearer $bearer', 'Content-Type': 'application/json'},
       jsonEncode(parameters),
-    ).timeout(_timeout(route));
+    );
     await requireNetworkLease?.call();
     _check(binding);
     if (r1Enabled) {

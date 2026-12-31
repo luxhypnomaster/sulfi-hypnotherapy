@@ -54,6 +54,11 @@ class _NetworkModePanelState extends State<NetworkModePanel> {
     if (mounted) setState(() => state = value);
   });
 
+  Future<void> setTransport(String mode) => run(() async {
+    final value = await NetworkRouting.instance.setTransport(mode);
+    if (mounted) setState(() => state = value);
+  });
+
   Future<void> probe() => run(() async {
     final before = await NetworkRouting.instance.status();
     if (mounted) setState(() => state = before);
@@ -64,11 +69,11 @@ class _NetworkModePanelState extends State<NetworkModePanel> {
     String result;
     try {
       final reply = await const AlchemistHttp(
-        responseTimeout: Duration(seconds: 10), reuseConnections: false,
+        responseTimeout: Duration(seconds: 120), reuseConnections: false,
       ).request('GET', Uri.https(P22StagingClient.host, '/readyz'),
           const {'Cache-Control': 'no-store'}, null, maxBytes: 16384);
       result = reply.status == 200
-          ? 'Сервер доступен по HTTPS. Проверка не подтверждает вход или права.'
+          ? 'Сервер доступен через выбранный транспорт с TLS. Проверка не подтверждает вход, права или обход VPN.'
           : 'Сервер ответил HTTP ${reply.status}; готовность не подтверждена.';
     } catch (_) {
       result = 'Сервер недоступен в выбранном режиме: возможны ограничения сети, VPN, DNS или TLS.';
@@ -111,6 +116,21 @@ class _NetworkModePanelState extends State<NetworkModePanel> {
         value: state?['mode'] == 'direct',
         onChanged: busy || state == null ? null : setMode,
       ),
+      DropdownButton<String>(
+        value: state?['transportMode'] as String? ?? 'HTTPS_ONLY',
+        items: const [
+          DropdownMenuItem(value: 'HTTPS_ONLY', child: Text('Только HTTPS')),
+          DropdownMenuItem(value: 'IROH_ONLY', child: Text('Только Iroh')),
+          DropdownMenuItem(value: 'AUTO', child: Text('Автоматически')),
+        ],
+        onChanged: busy || state == null ? null : (value) {
+          if (value != null) setTransport(value);
+        },
+      ),
+      Text('Активный транспорт: ${state?['activeTransport'] ?? 'UNKNOWN'}, '
+          'путь Iroh: ${state?['irohPath'] ?? 'UNKNOWN'}, '
+          'VPN: ${state?['vpnOnDefault'] == true ? 'активен' : 'не обнаружен'}.'),
+      Text('Маршрут относительно VPN: ${state?['vpnRouteEvidence'] ?? 'UNKNOWN'}.'),
       Text(description),
       const Text(
         'VPN может запрещать прямое подключение. Google-вход использует также отдельные сервисы Google: этот переключатель не меняет их сеть.',

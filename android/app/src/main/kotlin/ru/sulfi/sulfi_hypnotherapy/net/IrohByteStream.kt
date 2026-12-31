@@ -7,9 +7,20 @@ import kotlinx.coroutines.sync.withLock
 /** Connection ownership is separate from individual TLS streams. */
 internal class IrohConnectionPool(private val endpoint: Endpoint, private val trustedAddress: EndpointAddr) {
     private val lock = Mutex()
-    private var connection: Connection? = null
+    @Volatile private var connection: Connection? = null
+
+    fun path(): String = runCatching {
+        val selected = connection?.paths().orEmpty().filter { it.isSelected }
+        when {
+            selected.any { it.isIp } && selected.any { it.isRelay } -> "MIXED"
+            selected.any { it.isIp } -> "DIRECT"
+            selected.any { it.isRelay } -> "RELAY"
+            else -> "UNKNOWN"
+        }
+    }.getOrDefault("UNKNOWN")
 
     suspend fun open(): IrohByteStream = lock.withLock {
+        if (connection?.closeReason() != null) connection = null
         val current = connection ?: endpoint.connect(trustedAddress, IrohByteStream.ALPN.encodeToByteArray()).also {
             if (!it.remoteId().toBytes().contentEquals(trustedAddress.id().toBytes())) {
                 it.close(1L, byteArrayOf())

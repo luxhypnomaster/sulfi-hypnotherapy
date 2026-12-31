@@ -1,27 +1,28 @@
 import 'package:flutter_test/flutter_test.dart';
-
-// Synthetic policy prototype, not wired to production HTTP or native R1.
-enum Stage { connect, tlsRejected, iamRejected, requestStarted, unknown }
-bool maySwitch({required bool enabled, required bool networkAllowed,
-    required Stage stage, required bool provenNoRequestBytes}) =>
-    enabled && networkAllowed && stage == Stage.connect && provenNoRequestBytes;
+import 'package:sulfi_hypnotherapy/services/net_transport_policy.dart';
 
 void main() {
   test('only proven pre-request connection failure allows alternate transport', () {
-    for (final stage in Stage.values) {
-      for (final enabled in [false, true]) {
+    for (final mode in NetTransportMode.values) {
+      final policy = NetTransportPolicy(mode);
+      expect(NetTransportMode.parse(mode.wire), mode);
+      for (final stage in NetFailureStage.values) {
         for (final allowed in [false, true]) {
           for (final noBytes in [false, true]) {
-            expect(maySwitch(enabled: enabled, networkAllowed: allowed,
-                stage: stage, provenNoRequestBytes: noBytes),
-                enabled && allowed && noBytes && stage == Stage.connect);
+            expect(
+              policy.canSwitch(stage: stage, networkAllowed: allowed,
+                provenNoRequestBytes: noBytes),
+              mode == NetTransportMode.auto &&
+                  allowed && noBytes && stage == NetFailureStage.connect,
+            );
           }
         }
       }
     }
   });
-  test('uncertain mutation cannot be replayed', () {
-    expect(maySwitch(enabled: true, networkAllowed: true,
-        stage: Stage.unknown, provenNoRequestBytes: false), isFalse);
+  test('default is HTTPS only; forced Iroh does not select HTTPS', () {
+    expect(NetTransportMode.parse(null), NetTransportMode.httpsOnly);
+    expect(const NetTransportPolicy(NetTransportMode.httpsOnly).irohEnabled, false);
+    expect(const NetTransportPolicy(NetTransportMode.irohOnly).initial, NetTransport.iroh);
   });
 }
