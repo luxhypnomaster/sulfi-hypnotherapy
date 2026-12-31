@@ -36,3 +36,32 @@ jobs:
       - run: flutter test test/net_tls_tunnel_test.dart test/net_rpd01_transport_policy_test.dart test/network_routing_test.dart test/task4_migration_test.dart test/v42_migration_test.dart test/session_storage_test.dart --dart-define=SULFI_GOOGLE_WEB_CLIENT_ID=325102995568-07pk1fcqvfnkp27kkmv7ple39enin31d.apps.googleusercontent.com --dart-define=SULFI_ALCHEMIST_API=https://protocol22-staging-protokol22.onreza.app --dart-define=SULFI_PROJECT22=true --dart-define=SULFI_P22_IAM_R1=true --dart-define=SULFI_P22_CATALOG_READ=true --dart-define=SULFI_P22_PACKAGE_MEDIA=true --dart-define=SULFI_P22_FILES_V2=true --dart-define=SULFI_P22_IAM_ENVIRONMENT=staging --dart-define=SULFI_P22_IAM_AUDIENCE=protocol22-staging --dart-define=SULFI_GAS7_RELEASE_UPDATE=false --dart-define=SULFI_P22_ADMIN_IAM_WRITES=false --dart-define=SULFI_TRANSFER_PROBE=false --dart-define=SULFI_AUTH19_STAGING=false --dart-define=SULFI_GAS7_R1=false --dart-define=SULFI_EDITION=${{ matrix.edition }} --dart-define=SULFI_P22_ADMIN_READ=${{ matrix.edition == 'master' }} --dart-define=SULFI_P22_ADMIN_V1=${{ matrix.edition == 'master' }}
       - run: flutter build apk --debug --dart-define=SULFI_GOOGLE_WEB_CLIENT_ID=325102995568-07pk1fcqvfnkp27kkmv7ple39enin31d.apps.googleusercontent.com --dart-define=SULFI_ALCHEMIST_API=https://protocol22-staging-protokol22.onreza.app --dart-define=SULFI_PROJECT22=true --dart-define=SULFI_P22_IAM_R1=true --dart-define=SULFI_P22_CATALOG_READ=true --dart-define=SULFI_P22_PACKAGE_MEDIA=true --dart-define=SULFI_P22_FILES_V2=true --dart-define=SULFI_P22_IAM_ENVIRONMENT=staging --dart-define=SULFI_P22_IAM_AUDIENCE=protocol22-staging --dart-define=SULFI_GAS7_RELEASE_UPDATE=false --dart-define=SULFI_P22_ADMIN_IAM_WRITES=false --dart-define=SULFI_TRANSFER_PROBE=false --dart-define=SULFI_AUTH19_STAGING=false --dart-define=SULFI_GAS7_R1=false --dart-define=SULFI_EDITION=${{ matrix.edition }} --dart-define=SULFI_P22_ADMIN_READ=${{ matrix.edition == 'master' }} --dart-define=SULFI_P22_ADMIN_V1=${{ matrix.edition == 'master' }}
       - run: cd android && ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+  iroh-native:
+    if: github.ref == 'refs/heads/prep/net-rpd01-b01'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: ./.github/actions/setup-flutter
+      - run: flutter pub get
+      - run: flutter build apk --debug --target-platform android-x64
+      - name: Enable KVM for the disposable Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader -no-snapshot -noaudio -no-boot-anim
+          script: cd android && ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=ru.sulfi.sulfi_hypnotherapy.net.IrohLifecycleTest --no-daemon --console=plain

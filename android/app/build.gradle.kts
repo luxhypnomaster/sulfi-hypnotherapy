@@ -47,9 +47,9 @@ android {
         manifestPlaceholders["sulfiAppLabel"] = if (sulfiClientTest) "Алхимик — CLIENT" else "Алхимик — MASTER"
         manifestPlaceholders["sulfiLauncherIcon"] = if (sulfiClientTest) "@mipmap/ic_launcher_client" else "@mipmap/ic_launcher"
         minSdk = 24
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = flutter.targetSdkVersion
         if (sulfiAuth19) {
-            testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
             manifestPlaceholders["sulfiAppLabel"] = if (sulfiClientTest) "Сульфи Auth19 CLIENT" else "Сульфи Auth19 MASTER"
             manifestPlaceholders["auth19Scheme"] = if (sulfiClientTest) "sulfiauth19client" else "sulfiauth19master"
         }
@@ -119,8 +119,6 @@ dependencies {
         implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
         implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     }
-    if (sulfiAuth19) {
-        androidTestImplementation("androidx.test:runner:1.6.2")
-        androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    }
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

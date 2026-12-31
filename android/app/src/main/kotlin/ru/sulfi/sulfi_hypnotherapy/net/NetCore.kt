@@ -3,6 +3,7 @@ package ru.sulfi.sulfi_hypnotherapy.net
 import android.content.Context
 import computer.iroh.Endpoint
 import computer.iroh.EndpointOptions
+import computer.iroh.IrohAndroid
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -137,6 +138,7 @@ internal object NetCore {
         }
     }
     private suspend fun prepare(context: Context): Int = endpointLock.withLock {
+        IrohAndroid.installAndroidContext(context.applicationContext)
         val trusted = IrohIdentity.config(context)
         val policy = policyGeneration.get()
         if (gateway != trusted || preparedGeneration != policy) {
