@@ -8,9 +8,9 @@ import javax.net.ssl.SSLException
 internal object NetSearch {
     fun backoffSeconds(cycle: Int) = listOf(5, 10, 20, 30, 60)[cycle.coerceIn(0, 4)]
     data class Network(val revision: Long, val ready: Boolean)
-    data class Selection(val name: String, val port: Int?, val revision: Long)
+    data class Selection<T>(val name: String, val value: T, val revision: Long)
 
-    suspend fun find(
+    suspend fun <T> find(
         network: () -> Network,
         order: (Long) -> List<String>,
         needed: () -> Boolean,
@@ -19,8 +19,8 @@ internal object NetSearch {
         poll: Long = 1000,
         jitter: () -> Long = { kotlin.random.Random.nextLong(1000) },
         sleep: suspend (Long) -> Unit = { delay(it) },
-        probe: suspend (String) -> Int?
-    ): Selection {
+        probe: suspend (String) -> T
+    ): Selection<T> {
         var previous = Long.MIN_VALUE
         var cycle = 0
         while (true) {
@@ -50,27 +50,25 @@ internal object NetSearch {
         }
     }
 
-    suspend fun race(
+    suspend fun <T> race(
         order: List<String>,
         alternateDelay: Long = 5000,
         poll: Long = 1000,
         needed: () -> Boolean,
         sameNetwork: () -> Boolean,
-        probe: suspend (String) -> Int?
-    ): Pair<String, Int?>? = coroutineScope {
-        val results = Channel<Pair<String, Int?>>(order.size)
+        probe: suspend (String) -> T
+    ): Pair<String, T>? = coroutineScope {
+        val results = Channel<Result<Pair<String, T>>>(order.size)
         val jobs = order.mapIndexed { index, name ->
             launch {
                 try {
                     if (index != 0) delay(alternateDelay)
-                    results.send(name to probe(name))
-                } catch (_: TimeoutCancellationException) {
+                    results.send(Result.success(name to probe(name)))
+                } catch (e: TimeoutCancellationException) {
                     currentCoroutineContext().ensureActive()
-                    results.send("FAILED" to null)
+                    results.send(Result.failure(e))
                 } catch (e: CancellationException) { throw e }
-                catch (_: SSLException) { results.send("TLS_REJECTED" to null) }
-                catch (_: SecurityException) { results.send("TLS_REJECTED" to null) }
-                catch (_: Exception) { results.send("FAILED" to null) }
+                catch (e: Exception) { results.send(Result.failure(e)) }
             }
         }
         try {
@@ -80,8 +78,9 @@ internal object NetSearch {
                 if (!sameNetwork()) return@coroutineScope null
                 val result = withTimeoutOrNull(poll) { results.receive() } ?: continue
                 received++
-                if (result.first == "TLS_REJECTED") error("NET_TLS_REJECTED")
-                if (result.first != "FAILED" && sameNetwork()) return@coroutineScope result
+                val failure = result.exceptionOrNull()
+                if (failure is SSLException || failure is SecurityException) error("NET_TLS_REJECTED")
+                if (result.isSuccess && sameNetwork()) return@coroutineScope result.getOrThrow()
             }
             null
         } finally {

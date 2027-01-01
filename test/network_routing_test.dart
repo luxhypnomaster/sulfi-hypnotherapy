@@ -18,16 +18,19 @@ void main() {
   var mode = 'system';
   var transportMode = 'HTTPS_ONLY';
   int? proxyPort;
+  String? selectedId;
+  var modules = ['HTTPS', 'IROH'];
   var blocked = false;
   Map<String, dynamic> state() => {
     'mode': mode, 'state': mode == 'direct' ? 'DIRECT_NETWORK_UNAVAILABLE' : 'SYSTEM',
     'ready': mode != 'direct', 'revision': mode == 'direct' ? 2 : 1,
     'transport': 'vpn', 'transportMode': transportMode,
+    'availableTransports': modules, 'lastSuccessfulTransport': 'HTTPS', 'transportSelectionResult': 'SELECTED',
     'transportFailure': 'CONNECT_FAILED', 'transportSwitchReason': 'READINESS_SELECTED',
     'irohCloseReason': 'TERMINAL_FAILURE',
   };
   setUp(() {
-    calls.clear(); mode = 'system'; blocked = false; transportMode = 'HTTPS_ONLY'; proxyPort = null;
+    calls.clear(); mode = 'system'; blocked = false; transportMode = 'HTTPS_ONLY'; proxyPort = null; selectedId = null; modules = ['HTTPS', 'IROH'];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
@@ -38,7 +41,8 @@ void main() {
           mode = call.arguments as String; return state();
         case 'network.setTransport':
           transportMode = call.arguments as String; return state();
-        case 'network.select': return {'proxyPort': proxyPort, 'proxyPassword': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'};
+        case 'network.select': return {'transportId': selectedId ?? (proxyPort == null ? 'HTTPS' : 'IROH'), 'proxyPort': proxyPort, 'proxyPassword': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'};
+        case 'network.success': return null;
         case 'network.failure': return null;
         case 'network.begin':
           if (blocked) throw PlatformException(code: 'NETWORK_BUSY');
@@ -163,6 +167,28 @@ void main() {
     }, _RealHttpOverrides());
   });
 
+  test('new registered transport uses the same authenticated route contract', () async {
+    modules = ['HTTPS', 'THIRD'];
+    transportMode = 'AUTO';
+    selectedId = 'THIRD';
+    proxyPort = 12345;
+    final lease = await NetworkRouting.instance.begin();
+    final selected = await lease.selectProxy!(Uri.https('protocol22-staging-protokol22.onreza.app', '/'));
+    expect(selected?.port, 12345);
+    await lease.end();
+  });
+
+  testWidgets('absent Iroh is not offered and a persisted forced mode stays visible', (tester) async {
+    modules = ['HTTPS'];
+    transportMode = 'IROH_ONLY';
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(
+      body: SingleChildScrollView(child: NetworkModePanel()))));
+    await tester.pumpAndSettle();
+    expect(find.text('Только IROH (нет в сборке)'), findsOneWidget);
+    expect(find.textContaining('Модули: HTTPS;'), findsOneWidget);
+    expect(transportMode, 'IROH_ONLY');
+  });
+
   test('Android network refusal uses the existing retryable queue policy', () async {
     blocked = true;
     try {
@@ -182,6 +208,7 @@ void main() {
     expect(find.text('Сеть приложения'), findsOneWidget);
     expect(find.text('Проверить сервер'), findsOneWidget);
     expect(find.textContaining('закрытие Iroh: TERMINAL_FAILURE'), findsOneWidget);
+    expect(find.textContaining('Модули: HTTPS, IROH; последний успешный: HTTPS'), findsOneWidget);
     await tester.tap(find.byType(SwitchListTile));
     await tester.pumpAndSettle();
     expect(mode, 'direct');

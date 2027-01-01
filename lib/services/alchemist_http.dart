@@ -69,16 +69,11 @@ class AlchemistHttp {
       _clients.clear();
       _networkRevision = route.revision;
     }
-    // Iroh is only an ONREZA transport, never a proxy for Google/Drive.
+    // Registered alternate routes are restricted to ONREZA, never Google/Drive.
     final onreza = uri.scheme == 'https' && uri.host ==
         'protocol22-staging-protokol22.onreza.app' && uri.port == 443;
-    final mode = onreza ? route?.transportMode ?? 'HTTPS_ONLY' : 'HTTPS_ONLY';
-    final selected = onreza && route?.selectProxy != null
+    final proxy = onreza && route?.selectProxy != null
         ? await route!.selectProxy!(Uri(scheme: 'https', host: uri.host)) : null;
-    final proxy = mode == 'HTTPS_ONLY' ? null : selected;
-    if (mode == 'IROH_ONLY' && proxy == null) {
-      throw const SocketException('NET_IROH_UNAVAILABLE');
-    }
     final connectTimeout = Duration(seconds: proxy == null ? 30 : 180);
     HttpClient create() {
       final client = HttpClient()
@@ -144,6 +139,9 @@ class AlchemistHttp {
         received.addAll(chunk);
       }
       measure('body');
+      if (onreza && response.statusCode >= 200 && response.statusCode < 300) {
+        try { await route?.reportSuccess?.call(); } catch (_) {}
+      }
       return (
         status: response.statusCode,
         bytes: received,
@@ -159,7 +157,7 @@ class AlchemistHttp {
       );
     } catch (e) {
       request?.abort();
-      if (mode != 'HTTPS_ONLY') {
+      if (onreza) {
         final code = e is HandshakeException ? 'TLS_REJECTED' :
           request == null ? 'CONNECT_FAILED' : 'REQUEST_FAILED';
         try { await route?.reportFailure?.call(code); } catch (_) {}

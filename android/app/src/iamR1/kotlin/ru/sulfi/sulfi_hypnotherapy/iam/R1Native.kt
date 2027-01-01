@@ -183,15 +183,17 @@ object R1Native {
         try {
         val url = URL(host+"/_iam/r1/"+path)
         val expectedGeneration = generation.get()
-        val port = runBlocking { AppNetworkPolicy.selectNative(state, url) { generation.get() == expectedGeneration } }
+        val route = runBlocking { AppNetworkPolicy.selectNative(state, url) { generation.get() == expectedGeneration } }
+        val proxy = route.proxy
         val payload=bytes(body.toString()); demand(payload.size<=128*1024)
         try {
-            if (port != null) {
+            if (proxy != null) {
                 val request = okhttp3.Request.Builder().url(url)
                     .header("Cache-Control", "no-store").header("Connection", "close")
                     .post(NativeTunnelHttp.jsonMutation(payload))
                 if (bearer != null) request.header("Authorization", "Bearer "+bearer)
-                return NetCore.nativeCall(port, request.build()).execute().use {
+                return NativeTunnelHttp.call(proxy.port, proxy.password, request.build()).execute().use {
+                    if (it.code in 200..299) AppNetworkPolicy.recordSuccess(lease)
                     decodePost(path, it.code, it.body?.byteStream())
                 }
             }
@@ -206,6 +208,7 @@ object R1Native {
                 conn.setFixedLengthStreamingMode(payload.size)
                 conn.outputStream.use { it.write(payload) }
                 val status=conn.responseCode
+                if (status in 200..299) AppNetworkPolicy.recordSuccess(lease)
                 return decodePost(path,status,if(status==200)conn.inputStream else conn.errorStream)
             } finally { conn.disconnect() }
         } catch (e: java.io.IOException) {

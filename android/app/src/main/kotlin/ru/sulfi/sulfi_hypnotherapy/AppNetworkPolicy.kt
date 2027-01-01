@@ -8,6 +8,7 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.embedding.engine.FlutterEngine
 import kotlinx.coroutines.*
 import ru.sulfi.sulfi_hypnotherapy.net.NetCore
+import ru.sulfi.sulfi_hypnotherapy.net.TransportSelection
 import java.net.URL
 
 /**
@@ -21,6 +22,7 @@ object AppNetworkPolicy {
     private var lastRoute = ""
     private var serial = 0L
     private val leases = mutableMapOf<Long, String>()
+    private val selectedRoutes = mutableMapOf<Long, TransportSelection>()
     private val selections = mutableMapOf<String, CoroutineScope>()
     private val selectionJobs = mutableMapOf<Long, Job>()
     private const val SYSTEM = "system"
@@ -28,9 +30,10 @@ object AppNetworkPolicy {
     private fun prefs(c: Context) = c.getSharedPreferences("sulfi_network_v1", Context.MODE_PRIVATE)
     private fun manager(c: Context) = c.getSystemService(ConnectivityManager::class.java)
     private fun mode(c: Context) = if (prefs(c).getString("mode", SYSTEM) == DIRECT) DIRECT else SYSTEM
-    private val transportModes = setOf("HTTPS_ONLY", "IROH_ONLY", "AUTO")
+    // Keep an existing forced-Iroh preference fail-closed in builds without that module.
+    private val transportModes get() = NetCore.availableModes() + "IROH_ONLY"
     private fun transportMode(c: Context) = prefs(c).getString("transportMode", "HTTPS_ONLY").let { if (it in transportModes) it else "HTTPS_ONLY" }
-    @Synchronized fun initialize(c: Context) { context = c.applicationContext }
+    @Synchronized fun initialize(c: Context) { context = c.applicationContext; NetCore.initialize(c) }
 
     fun engineOwner(engine: FlutterEngine): String {
         val owner = java.util.UUID.randomUUID().toString()
@@ -126,10 +129,19 @@ object AppNetworkPolicy {
         leases[id] = owner
         return state + mapOf("lease" to id)
     }
-    suspend fun selectNative(state: Map<String, Any?>, uri: URL, needed: () -> Boolean): Int? =
-        NetCore.select(checkNotNull(context), state, uri, needed)
-
-    @Synchronized fun end(id: Long) { selectionJobs.remove(id)?.cancel(); leases.remove(id) }
+    internal suspend fun selectNative(state: Map<String, Any?>, uri: URL, needed: () -> Boolean): TransportSelection {
+        val selected = NetCore.select(state, uri, needed)
+        synchronized(this) {
+            val lease = state["lease"] as Long
+            check(leases.containsKey(lease)) { "NETWORK_CANCELLED" }
+            selectedRoutes[lease] = selected
+        }
+        return selected
+    }
+    @Synchronized internal fun recordSuccess(lease: Long) {
+        selectedRoutes[lease]?.let { NetCore.recordSuccess(it) }
+    }
+    @Synchronized fun end(id: Long) { selectionJobs.remove(id)?.cancel(); leases.remove(id); selectedRoutes.remove(id) }
 
     @Synchronized private fun setMode(value: String): Map<String, Any?> {
         require(value == SYSTEM || value == DIRECT) { "NETWORK_MODE_INVALID" }
@@ -163,13 +175,17 @@ object AppNetworkPolicy {
                 }
                 val state = status()
                 check(canSelect(state))
-                val c = checkNotNull(context)
                 val running = job.launch(start = CoroutineStart.LAZY) {
                     try {
-                        val port = withContext(Dispatchers.IO) {
-                            NetCore.select(c, state, uri) { synchronized(this@AppNetworkPolicy) { leases[lease] == owner } }
+                        val selected = withContext(Dispatchers.IO) {
+                            NetCore.select(state, uri) { synchronized(this@AppNetworkPolicy) { leases[lease] == owner } }
                         }
-                        result.success(mapOf("proxyPort" to port, "proxyPassword" to port?.let { NetCore.password(it) }))
+                        synchronized(this@AppNetworkPolicy) {
+                            check(leases[lease] == owner) { "NETWORK_CANCELLED" }
+                            selectedRoutes[lease] = selected
+                        }
+                        result.success(mapOf("transportId" to selected.id, "proxyPort" to selected.proxy?.port,
+                            "proxyPassword" to selected.proxy?.password))
                     } catch (e: CancellationException) { result.error("NETWORK_CANCELLED", "NETWORK_CANCELLED", null) }
                     catch (e: Exception) {
                         val code = if (e.message == "NET_TLS_REJECTED" || e is javax.net.ssl.SSLException || e is SecurityException)
@@ -194,6 +210,11 @@ object AppNetworkPolicy {
                 "network.setTransport" -> setTransportMode(arguments as String)
                 "network.begin" -> begin(owner)
                 "network.end" -> { end((arguments as Number).toLong()); null }
+                "network.success" -> {
+                    val id = (arguments as Number).toLong()
+                    synchronized(this) { if (leases[id] == owner) recordSuccess(id) }
+                    null
+                }
                 "network.failure" -> {
                     val args = arguments as Map<*, *>
                     val id = (args["lease"] as Number).toLong()

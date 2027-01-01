@@ -111,6 +111,10 @@ class _NetworkModePanelState extends State<NetworkModePanel> {
     };
   }
 
+  List<String> get available => (state?['availableTransports'] as List?)?.cast<String>() ?? ['HTTPS', 'IROH'];
+  List<String> get choices => {...available.map((id) => '${id}_ONLY'), 'AUTO',
+    if (state?['transportMode'] is String) state!['transportMode'] as String}.toList();
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -125,15 +129,17 @@ class _NetworkModePanelState extends State<NetworkModePanel> {
       ),
       DropdownButton<String>(
         value: state?['transportMode'] as String? ?? 'HTTPS_ONLY',
-        items: const [
-          DropdownMenuItem(value: 'HTTPS_ONLY', child: Text('Только HTTPS')),
-          DropdownMenuItem(value: 'IROH_ONLY', child: Text('Только Iroh')),
-          DropdownMenuItem(value: 'AUTO', child: Text('Автоматически')),
-        ],
+        items: choices.map((mode) => DropdownMenuItem(
+          value: mode, enabled: mode == 'AUTO' || available.any((id) => '${id}_ONLY' == mode),
+          child: Text(mode == 'AUTO' ? 'Автоматически' :
+            'Только ${mode.replaceFirst('_ONLY', '')}${available.any((id) => '${id}_ONLY' == mode) ? '' : ' (нет в сборке)'}'),
+        )).toList(),
         onChanged: busy || state == null ? null : (value) {
           if (value != null) setTransport(value);
         },
       ),
+      Text('Модули: ${available.join(', ')}; последний успешный: ${state?['lastSuccessfulTransport'] ?? 'NONE'}; '
+          'результат выбора: ${state?['transportSelectionResult'] ?? 'NONE'}.'),
       Text('Активный транспорт: ${state?['activeTransport'] ?? 'UNKNOWN'}, '
           'путь Iroh: ${state?['irohPath'] ?? 'UNKNOWN'}, '
           'VPN: ${state?['vpnOnDefault'] == true ? 'активен' : 'не обнаружен'}.'),

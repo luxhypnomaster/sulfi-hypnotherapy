@@ -16,6 +16,7 @@ val sulfiClientTest = sulfiDefines.contains("SULFI_EDITION=client")
 val sulfiTransferProbe = sulfiDefines.contains("SULFI_TRANSFER_PROBE=true")
 val sulfiAuth19 = sulfiDefines.contains("SULFI_AUTH19_STAGING=true")
 val sulfiIamR1 = sulfiDefines.contains("SULFI_P22_IAM_R1=true")
+val sulfiIroh = !sulfiDefines.contains("SULFI_NET_IROH=false") && project.findProperty("sulfiNetIroh") != "false"
 check(!sulfiIamR1 || (!sulfiAuth19 && !sulfiTransferProbe)) { "R1 is a separate opt-in candidate" }
 check(!(sulfiAuth19 && sulfiTransferProbe)) { "Separate isolated probes cannot be combined" }
 if (sulfiAuth19) {
@@ -61,6 +62,11 @@ android {
         versionName = flutter.versionName
     }
 
+    sourceSets.getByName("main").java.srcDir(if (sulfiIroh) "src/netIroh/kotlin" else "src/netNoIroh/kotlin")
+    if (sulfiIroh) {
+        sourceSets.getByName("test").java.srcDir("src/netIrohTest/kotlin")
+        sourceSets.getByName("androidTest").java.srcDir("src/netIrohAndroidTest/kotlin")
+    }
     if (sulfiIamR1) {
         sourceSets.getByName("main").java.srcDir("src/iamR1/kotlin")
     }
@@ -111,7 +117,7 @@ flutter {
 }
 
 dependencies {
-    implementation("computer.iroh:iroh-android:1.2.0")
+    if (sulfiIroh) implementation("computer.iroh:iroh-android:1.2.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

@@ -18,8 +18,8 @@ import javax.crypto.spec.GCMParameterSpec
 /** Public configuration is supplied solely by the signed APK, never discovery or IPC. */
 internal data class IrohGateway(val id: String, val generation: Long, val validUntil: Long) {
     companion object {
-        const val HOST = "protocol22-staging-protokol22.onreza.app"
-        const val ORIGIN = "https://$HOST"
+        const val HOST = NetOrigin.HOST
+        const val ORIGIN = NetOrigin.ORIGIN
         fun parse(json: JSONObject, now: Long): IrohGateway {
             require(json.getInt("version") == 1)
             require(json.getString("environment") == "staging")

@@ -65,3 +65,26 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader -no-snapshot -noaudio -no-boot-anim
           script: cd android && ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=ru.sulfi.sulfi_hypnotherapy.net.IrohLifecycleTest --no-daemon --console=plain
+  android-no-iroh:
+    if: github.ref == 'refs/heads/prep/net-rpd01-b01'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: ./.github/actions/setup-flutter
+      - run: flutter pub get
+      - run: flutter build apk --debug --dart-define=SULFI_GOOGLE_WEB_CLIENT_ID=325102995568-07pk1fcqvfnkp27kkmv7ple39enin31d.apps.googleusercontent.com --dart-define=SULFI_ALCHEMIST_API=https://protocol22-staging-protokol22.onreza.app --dart-define=SULFI_PROJECT22=true --dart-define=SULFI_P22_IAM_R1=true --dart-define=SULFI_P22_CATALOG_READ=true --dart-define=SULFI_P22_PACKAGE_MEDIA=true --dart-define=SULFI_P22_FILES_V2=true --dart-define=SULFI_P22_IAM_ENVIRONMENT=staging --dart-define=SULFI_P22_IAM_AUDIENCE=protocol22-staging --dart-define=SULFI_GAS7_RELEASE_UPDATE=false --dart-define=SULFI_P22_ADMIN_IAM_WRITES=false --dart-define=SULFI_TRANSFER_PROBE=false --dart-define=SULFI_AUTH19_STAGING=false --dart-define=SULFI_GAS7_R1=false --dart-define=SULFI_EDITION=client --dart-define=SULFI_P22_ADMIN_READ=false --dart-define=SULFI_P22_ADMIN_V1=false --dart-define=SULFI_NET_IROH=false
+      - name: Verify the FFI is absent from the disabled build
+        run: |
+          cd android
+          ./gradlew :app:dependencies --configuration debugRuntimeClasspath -PsulfiNetIroh=false --no-daemon --console=plain | tee /tmp/net-no-iroh-dependencies.txt
+          if grep -F 'computer.iroh:iroh-android' /tmp/net-no-iroh-dependencies.txt; then exit 1; fi
+          cd ..
+          unzip -Z1 build/app/outputs/flutter-apk/app-debug.apk > /tmp/net-no-iroh-apk.txt
+          if grep -Ei '^lib/.*iroh.*\.so$' /tmp/net-no-iroh-apk.txt; then exit 1; fi
+      - run: cd android && ./gradlew :app:testDebugUnitTest -PsulfiNetIroh=false --no-daemon --console=plain

@@ -31,6 +31,7 @@ class NetworkRouting {
       return NetworkRouteLease(state['revision'] as int, () async {
         await channel.invokeMethod<void>('network.end', state['lease']);
       }, transportMode: state['transportMode'] as String? ?? 'HTTPS_ONLY',
+        reportSuccess: () => channel.invokeMethod<void>('network.success', state['lease']),
         reportFailure: (code) => channel.invokeMethod<void>('network.failure',
           {'lease': state['lease'], 'code': code}),
         selectProxy: (uri) async {
@@ -59,6 +60,11 @@ class NetworkRouting {
             checkStop?.cancel();
           }
           if (selected == null) throw const FormatException('NETWORK_SELECTION_INVALID');
+          final id = selected['transportId'];
+          final mode = state['transportMode'] as String? ?? 'HTTPS_ONLY';
+          if (id is! String || id.isEmpty || (mode != 'AUTO' && mode != '${id}_ONLY')) {
+            throw const SocketException('NETWORK_TRANSPORT_UNAVAILABLE');
+          }
           final port = selected['proxyPort'];
           if (port == null) return null;
           if (port is! int || port < 1 || port > 65535) {
@@ -85,11 +91,12 @@ class NetworkRouting {
 
 class NetworkRouteLease {
   NetworkRouteLease(this.revision, this._release, {
-    this.transportMode = 'HTTPS_ONLY', this.selectProxy, this.reportFailure,
+    this.transportMode = 'HTTPS_ONLY', this.selectProxy, this.reportFailure, this.reportSuccess,
   });
   final String transportMode;
   final Future<({int port, String password})?> Function(Uri)? selectProxy;
   final Future<void> Function(String)? reportFailure;
+  final Future<void> Function()? reportSuccess;
   final int revision;
   final Future<void> Function() _release;
   bool _ended = false;
