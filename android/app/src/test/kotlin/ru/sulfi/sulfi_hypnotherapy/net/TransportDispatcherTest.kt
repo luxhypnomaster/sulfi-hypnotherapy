@@ -19,7 +19,7 @@ class TransportDispatcherTest {
 
     @Test fun thirdModuleSelectedViaProductionRegistryAndRemembered() = runBlocking {
         var current = state("AUTO")
-        var tick = 100L
+        val tick = 100L
         val second = Fake("IROH", LocalProxy(1234, "test"))
         val third = Fake("THIRD", LocalProxy(5678, "test"))
         val attempts = mutableListOf<Int?>()
@@ -47,7 +47,6 @@ class TransportDispatcherTest {
         core.policyChanged()
         assertEquals(1, third.retired)
         assertEquals(1, second.retired)
-        tick++
     }
 
     @Test fun missingIrohFailsClosedAndHttpsStillWorks() = runBlocking {
