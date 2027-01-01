@@ -51,6 +51,13 @@ internal class TransportDispatcher(
         registry.values.forEach { it.policyChanged() }
     }
 
+    private suspend fun open(id: String, uri: URL): LocalProxy? {
+        val route = registry.getValue(id).open(uri)
+        // Only the ordinary HTTPS module can return direct HTTP routing.
+        check((id == "HTTPS") == (route == null)) { "NET_ROUTE_INVALID" }
+        return route
+    }
+
     suspend fun select(initial: Map<String, Any?>, uri: URL, needed: () -> Boolean): TransportSelection {
         val mode = initial["transportMode"] as? String ?: "HTTPS_ONLY"
         val revision = (initial["revision"] as Number).toLong()
@@ -68,12 +75,12 @@ internal class TransportDispatcher(
                 val cached = history?.takeIf { it.revision == revision && it.id in allowed &&
                     it.at > 0 && now() - it.at < 15000 && initial["ready"] == true }
                 val selection = if (mode == "HTTPS_ONLY") {
-                    TransportSelection("HTTPS", registry.getValue("HTTPS").open(uri), revision)
+                    TransportSelection("HTTPS", open("HTTPS", uri), revision)
                 } else if (cached != null) {
-                    TransportSelection(cached.id, registry.getValue(cached.id).open(uri), revision)
+                    TransportSelection(cached.id, open(cached.id, uri), revision)
                 } else if (mode != "AUTO") {
                     val id = allowed.single()
-                    val route = registry.getValue(id).open(uri)
+                    val route = open(id, uri)
                     val start = now()
                     probe(route)
                     latency = now() - start
@@ -97,7 +104,7 @@ internal class TransportDispatcher(
                         onWait = { failure = it; result = "WAITING" },
                         alternateDelay = alternateDelay
                     ) { id ->
-                        val route = registry.getValue(id).open(uri)
+                        val route = open(id, uri)
                         val start = now()
                         probe(route)
                         route to (now() - start)

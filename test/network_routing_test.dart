@@ -126,6 +126,15 @@ void main() {
     expect(calls.where((c) => c.method == 'network.end').length, 1);
   });
 
+  test('forced Iroh cannot masquerade as direct HTTPS even with matching id', () async {
+    transportMode = 'IROH_ONLY';
+    selectedId = 'IROH';
+    final lease = await NetworkRouting.instance.begin();
+    await expectLater(lease.selectProxy!(Uri.https('protocol22-staging-protokol22.onreza.app', '/')),
+        throwsA(isA<SocketException>()));
+    await lease.end();
+  });
+
   test('forced Iroh sends authenticated CONNECT and no mutation to refused proxy', () async {
     await HttpOverrides.runWithHttpOverrides(() async {
       final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);

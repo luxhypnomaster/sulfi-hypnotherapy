@@ -66,6 +66,9 @@ class NetworkRouting {
             throw const SocketException('NETWORK_TRANSPORT_UNAVAILABLE');
           }
           final port = selected['proxyPort'];
+          if ((id == 'HTTPS') != (port == null)) {
+            throw const SocketException('NETWORK_TRANSPORT_UNAVAILABLE');
+          }
           if (port == null) return null;
           if (port is! int || port < 1 || port > 65535) {
             throw const FormatException('NETWORK_SELECTION_INVALID');

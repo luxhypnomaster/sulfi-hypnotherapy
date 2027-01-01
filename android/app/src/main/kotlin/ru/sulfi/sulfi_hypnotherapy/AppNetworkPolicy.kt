@@ -32,7 +32,9 @@ object AppNetworkPolicy {
     private fun mode(c: Context) = if (prefs(c).getString("mode", SYSTEM) == DIRECT) DIRECT else SYSTEM
     // Keep an existing forced-Iroh preference fail-closed in builds without that module.
     private val transportModes get() = NetCore.availableModes() + "IROH_ONLY"
-    private fun transportMode(c: Context) = prefs(c).getString("transportMode", "HTTPS_ONLY").let { if (it in transportModes) it else "HTTPS_ONLY" }
+    private fun transportMode(c: Context) = prefs(c).getString("transportMode", "HTTPS_ONLY").let {
+        if (it != null && (it == "AUTO" || it.matches(Regex("[A-Z][A-Z0-9_]{0,31}_ONLY")))) it else "HTTPS_ONLY"
+    }
     @Synchronized fun initialize(c: Context) { context = c.applicationContext; NetCore.initialize(c) }
 
     fun engineOwner(engine: FlutterEngine): String {
@@ -139,7 +141,7 @@ object AppNetworkPolicy {
         return selected
     }
     @Synchronized internal fun recordSuccess(lease: Long) {
-        selectedRoutes[lease]?.let { NetCore.recordSuccess(it) }
+        selectedRoutes[lease]?.takeIf { it.revision == status()["revision"] }?.let { NetCore.recordSuccess(it) }
     }
     @Synchronized fun end(id: Long) { selectionJobs.remove(id)?.cancel(); leases.remove(id); selectedRoutes.remove(id) }
 

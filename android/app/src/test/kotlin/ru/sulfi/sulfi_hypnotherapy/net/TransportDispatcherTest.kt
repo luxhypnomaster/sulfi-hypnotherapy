@@ -73,6 +73,20 @@ class TransportDispatcherTest {
         assertEquals(1, probed)
     }
 
+    @Test fun invalidAlternateRouteCannotBecomeDirectHttps() = runBlocking {
+        val current = state("THIRD_ONLY")
+        val invalid = object : TransportModule {
+            override val id = "THIRD"
+            override suspend fun open(origin: URL): LocalProxy? = null
+        }
+        val core = TransportDispatcher(listOf(HttpsTransport, invalid), { current }, { 100L },
+            { fail("must not probe a mismatched route") })
+        try {
+            core.select(current, url) { true }
+            fail("must reject direct fallback")
+        } catch (e: IllegalStateException) { assertEquals("NET_ROUTE_INVALID", e.message) }
+    }
+
     @Test fun tlsRejectionDoesNotSelectThirdTransport() = runBlocking {
         val current = state("AUTO")
         val third = Fake("THIRD", LocalProxy(5678, "test"))
